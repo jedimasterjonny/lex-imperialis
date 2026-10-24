@@ -20,7 +20,7 @@ the NAS repos and the Hetzner storage box. It is hinted to `weur` — the storag
 box is in Finland, so the two off-site copies do not share a region. Two DSM
 Hyper Backup tasks write to it, with a hand-minted S3 credential held in the NAS
 task config — not here, where it would land in state, and not in the vault,
-which holds only the `r2_mirror` probe's read-only pair. Both provider tokens
+which holds only the `r2_mirror` probe's read-only pair. Both Cloudflare tokens
 need Account | Workers R2 Storage — Edit to apply, Read to plan.
 
 `firewall-rogue-trader.tf` and an `hcloud_server` data source (in
@@ -49,18 +49,30 @@ billing changes, which stay local operator applies). The pool/provider trust the
 whole owner; per-SA bindings pin the exact repo. `outputs.tf` exposes the
 provider resource name and the SA emails for the workflows' `auth` steps.
 
+`vercel-exactis.tf` and `github-exactis.tf` are the exactis app's hosting and repo: two
+Vercel Hobby projects (`exactis` from `main`, `exactis-dev` from `dev`) and the
+`jedimasterjonny/exactis` repo, built by hand and adopted by the `import` blocks
+beside them — ids are the project names, and `exactis` for the repo and its
+default branch. The file headers list what stays unmanaged and why. These
+settings change only on purpose: drift is the weekly plan's to catch, or a `make
+tofu-plan` on demand. Fold a deliberate dashboard change into the config before
+the next terraform merge, since its apply, a renovate automerge included, reverts
+any managed setting the config does not match.
+
 State lives in a GCS bucket (`google_storage_bucket.tofu_state` in
 `infra-shared.tf` — `EUROPE-NORTH1`, versioned, UBLA + public-access-prevention),
 wired by the `backend "gcs"` in `main.tf`: remote state and locking, local
 CLI-driven execution. The backend authenticates like the google provider — your
 gcloud ADC locally, WIF in CI — so there is no state token, and the read-only
 `tofu-plan` SA can read state while only the write `tofu-apply` SA can write it.
-Only the Cloudflare and Hetzner provider tokens come from the vault (locally —
-in CI the read-only plan tokens are plain repo secrets, and only the write apply
-tokens are `Segmentum Obscurus` environment secrets):
+Only the provider tokens come from the vault (locally — in CI the read-only plan
+tokens and Vercel's one token are plain repo secrets, and the other write tokens
+are `Segmentum Obscurus` environment secrets):
 
     export TF_VAR_cloudflare_api_token="$(bin/vault-var.sh terraform_cloudflare_api_token)"
     export TF_VAR_hcloud_token="$(bin/vault-var.sh hcloud_token_emmas_edit)"
+    export TF_VAR_vercel_api_token="$(bin/vault-var.sh terraform_vercel_api_token)"
+    export TF_VAR_github_token="$(bin/vault-var.sh terraform_github_token)"
     export GODEBUG=tlsmlkem=1
     tofu -chdir=terraform init
     tofu -chdir=terraform plan
@@ -111,8 +123,8 @@ Gates (also enforced in CI and pre-commit):
 
 `make tofu-fmt` / `tofu-validate` / `tofu-lint` wrap these (fmt writes); `make
 tofu-init` / `tofu-plan` / `tofu-apply` set `GODEBUG` and reach GCS state
-through your ADC, plan and apply sourcing the two provider tokens from the vault
-via `bin/vault-var.sh`.
+through your ADC, plan and apply sourcing the provider tokens from the vault via
+`bin/vault-var.sh`.
 
 PRs touching `terraform/` (or this workflow) get a `tofu plan` in CI
 (`.github/workflows/terraform.yml`), posted as a PR comment; a merge to main
@@ -122,8 +134,8 @@ plan is scanned for a delete or replace: finding one fails the required
 on a merge — so a destructive plan never applies unattended, while a routine
 in-place bump flows through. A weekly scheduled run plans `main` against live
 infra and fails on any drift. State (GCS) and GCP are keyless via WIF; in CI the
-plan authenticates with read-only Cloudflare/Hetzner tokens (plain repo secrets —
-a PR can't mutate with them), while the apply's write tokens are environment
+plan authenticates with read-only Cloudflare/Hetzner/GitHub tokens (plain repo secrets —
+a PR can't mutate with them), while their write counterparts are environment
 secrets gated to the main-only `Segmentum Obscurus` environment, so no PR can read one
 and CI never touches the vault. `make tofu-apply` still
 applies locally for the rare change CI won't: project creation, billing, the

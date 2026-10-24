@@ -5,13 +5,15 @@ name: terraform
 # read-only tofu-plan SA) and comments the plan; a merge to main applies (as the
 # write tofu-apply SA). State lives in a GCS bucket in the infra-shared project,
 # so the backend authenticates keylessly via WIF alongside the google provider —
-# the plan SA can read state, only the apply SA can write it. The Cloudflare and
-# Hetzner provider tokens split by privilege: a PR plans with read-only counterparts
+# the plan SA can read state, only the apply SA can write it. The Cloudflare,
+# Hetzner and GitHub tokens split by privilege: a PR plans with read-only counterparts
 # held as plain repo secrets (safe for any same-repo PR — they can't mutate); the
 # write tokens live in the main-only `Segmentum Obscurus` environment, so only a
 # push can read them, and its plan bakes them into the saved plan the apply runs. So a
 # same-repo PR that edits this workflow can plan but never apply or read a write
-# token. CI holds no Ansible vault secret at all — the vault is operator-only.
+# token. Vercel is the exception: it has no read-only scope, so one write token,
+# a plain repo secret, serves every event. CI holds no Ansible vault secret at
+# all — the vault is operator-only.
 # Offline fmt/validate/tflint stay in the lint workflow.
 #
 # No PR paths filter: the workflow runs on every PR so terraform-gate (a required
@@ -115,7 +117,8 @@ jobs:
     # The write provider tokens live in the main-only `Segmentum Obscurus` environment,
     # so only a push (which feeds the apply step) can read them. A PR/schedule run
     # resolves the expression to the empty string — no environment, no write
-    # tokens — and plans with the read-only repo-secret tokens instead.
+    # tokens — and plans with the read-only repo-secret tokens instead (Vercel's
+    # one token aside).
     environment: ${{ github.event_name == 'push' && 'Segmentum Obscurus' || '' }}
     permissions:
       contents: read
@@ -155,7 +158,8 @@ jobs:
       # saved plan reuses the plan's recorded variable values, so on a push the plan
       # must carry the WRITE provider tokens — the apply then authenticates with
       # them. A PR/schedule/dispatch plan only reads, and never enters the
-      # environment that holds them, so it uses the read-only ones. The GCS
+      # environment that holds them, so it uses the read-only ones (bar Vercel's
+      # one token, a repo secret). The GCS
       # backend reads state via the WIF credentials the auth step set up. -lock=false:
       # the plan doesn't write state (apply re-locks and re-checks the saved plan),
       # and cancel-in-progress could otherwise kill it mid-run and orphan the GCS
@@ -169,6 +173,9 @@ jobs:
           HCLOUD_PLAN_TOKEN: ${{ secrets.HCLOUD_PLAN_TOKEN }}
           CF_APPLY_TOKEN: ${{ secrets.CLOUDFLARE_APPLY_API_TOKEN }}
           HCLOUD_APPLY_TOKEN: ${{ secrets.HCLOUD_APPLY_TOKEN }}
+          GH_PLAN_TOKEN: ${{ secrets.GH_PLAN_TOKEN }}
+          GH_APPLY_TOKEN: ${{ secrets.GH_APPLY_TOKEN }}
+          TF_VAR_vercel_api_token: ${{ secrets.VERCEL_API_TOKEN }}
         run: |
           set +e
           # Scheduled runs only: -detailed-exitcode makes plan exit 2 on any diff,
@@ -179,17 +186,24 @@ jobs:
           # push feeds the apply → the saved plan must carry the write tokens, which
           # only a push can read; every other event reads only and uses the
           # read-only ones. Fail loudly if the environment secrets are missing —
-          # otherwise an empty token surfaces as an opaque provider auth error.
+          # otherwise an empty token surfaces as an opaque provider auth error —
+          # and on every event if GitHub's or Vercel's is: an empty GitHub token
+          # plans anonymously, which hides the merge settings and reads as drift.
+          : "${TF_VAR_vercel_api_token:?not set — add the VERCEL_API_TOKEN repo secret}"
           if [ "$EVENT" = "push" ]; then
             : "${CF_APPLY_TOKEN:?not set — add it to the Segmentum Obscurus environment}"
             : "${HCLOUD_APPLY_TOKEN:?not set — add it to the Segmentum Obscurus environment}"
+            : "${GH_APPLY_TOKEN:?not set — add it to the Segmentum Obscurus environment}"
             TF_VAR_cloudflare_api_token="$CF_APPLY_TOKEN"
             TF_VAR_hcloud_token="$HCLOUD_APPLY_TOKEN"
+            TF_VAR_github_token="$GH_APPLY_TOKEN"
           else
+            : "${GH_PLAN_TOKEN:?not set — add the GH_PLAN_TOKEN repo secret}"
             TF_VAR_cloudflare_api_token="$CF_PLAN_TOKEN"
             TF_VAR_hcloud_token="$HCLOUD_PLAN_TOKEN"
+            TF_VAR_github_token="$GH_PLAN_TOKEN"
           fi
-          export TF_VAR_cloudflare_api_token TF_VAR_hcloud_token
+          export TF_VAR_cloudflare_api_token TF_VAR_hcloud_token TF_VAR_github_token
           # -no-color on both: the combined output is teed into the PR comment.
           { tofu -chdir=terraform init -input=false -no-color \
             && tofu -chdir=terraform plan -input=false -no-color -lock=false $detail -out=tfplan; } 2>&1 | tee plan.txt
