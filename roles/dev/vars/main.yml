@@ -7,3 +7,12 @@ dev_tflint_version: "v0.66.0"
 # (.github/workflows/firebase-hosting-*.yml), kept in sync by one renovate custom
 # manager. See roles/dev/README.md.
 dev_firebase_tools_version: "15.37.0"
+
+# Boot-start Remote Control user units, one per CLI; each is a template of the
+# same name.
+dev_remote_control_units:
+  - claude-remote-control.service
+  - antigravity-cli-daemon.service
+
+# The units' PATH, so their sessions find the owner's ~/.local/bin tools.
+dev_remote_control_path: "{{ dev_user_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

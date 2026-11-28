@@ -297,10 +297,10 @@
 
 # Remote Control runs under the owner's own `systemd --user` manager, not a
 # system unit: on the SELinux-enforcing fleet PID 1 (init_t) cannot read or exec
-# the claude binary under the owner's home (home_bin_t), so a system service
-# restart-storms with 203/EXEC. The user manager runs in the owner's unconfined
-# domain, where the binary execs.
-- name: Configure the Claude Code Remote Control session
+# the claude and agy binaries under the owner's home (home_bin_t), so a system
+# service restart-storms with 203/EXEC. The user manager runs in the owner's
+# unconfined domain, where the binaries exec.
+- name: Configure the Remote Control sessions
   become: true
   become_user: "{{ dev_user }}"
   block:
@@ -322,28 +322,30 @@
         - "{{ dev_user_home }}/.config/systemd/user"
         - "{{ dev_user_home }}/.config/systemd/user/default.target.wants"
 
-    - name: Render the Claude Code Remote Control user unit
+    - name: Render the Remote Control user units
       ansible.builtin.template:
-        src: claude-remote-control.service.j2
-        dest: "{{ dev_user_home }}/.config/systemd/user/claude-remote-control.service"
+        src: "{{ item }}.j2"
+        dest: "{{ dev_user_home }}/.config/systemd/user/{{ item }}"
         owner: "{{ dev_user }}"
         group: users
         mode: "0644"
+      loop: "{{ dev_remote_control_units }}"
 
     # Enabled only, never started here: enablement is just the
     # default.target.wants symlink the lingering user manager pulls in at boot.
     # Dropping it in directly rather than via `systemctl --user enable` means the
     # role needs no running user manager at converge — nothing to race, no bus to
-    # reach. The session needs the owner's claude.ai credentials from a one-time
-    # interactive /login (absent in molecule), so the role never starts it;
-    # starting it credential-less would crash-loop. There is deliberately no
+    # reach. Each session needs the owner's credentials from a one-time
+    # interactive sign-in (absent in molecule), so the role never starts them;
+    # Claude's would crash-loop credential-less. There is deliberately no
     # restart handler, so applying a change never tears down a live remote session
     # — edits take effect at the next start after a user-manager reload.
-    - name: Enable the Claude Code Remote Control user service for boot
+    - name: Enable the Remote Control user services for boot
       ansible.builtin.file:
-        src: ../claude-remote-control.service
-        dest: "{{ dev_user_home }}/.config/systemd/user/default.target.wants/claude-remote-control.service"
+        src: "../{{ item }}"
+        dest: "{{ dev_user_home }}/.config/systemd/user/default.target.wants/{{ item }}"
         state: link
+      loop: "{{ dev_remote_control_units }}"
 
     # Claude refuses to run in an untrusted directory, so without this the boot
     # session exits "Workspace not trusted" and Restart=always crash-loops the

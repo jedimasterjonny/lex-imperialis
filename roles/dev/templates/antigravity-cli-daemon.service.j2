@@ -1,0 +1,22 @@
+# {{ ansible_managed }}
+# The unit `agy remote-control start` writes (1.5.19), plus Claude's unit's
+# working directory and PATH.
+[Unit]
+Description=antigravity remote-control daemon
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory={{ dev_remote_control_workdir }}
+Environment=PATH={{ dev_remote_control_path }}
+ExecStart={{ dev_agy_bin }} remote-control serve
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=3
+TimeoutStopSec=30s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

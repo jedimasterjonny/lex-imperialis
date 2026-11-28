@@ -141,35 +141,45 @@ alone.
 
 ## Remote Control
 
-The role runs `claude remote-control` as `dev_user` at boot, so the host is
-steerable from claude.ai/code or the Claude app the moment it is up. Server
-mode makes outbound HTTPS only — no inbound port, no firewall change. The
-session is auto-named after the machine's hostname;
-`dev_remote_control_workdir` is its working directory (default the owner's home).
+The role runs `claude remote-control` and `agy remote-control serve` as
+`dev_user` at boot, so the host is steerable from claude.ai/code, the Claude app
+or antigravity.google.com the moment it is up. Both make outbound HTTPS only —
+nothing listens off localhost, no firewall change. Claude's session is
+auto-named after the machine's hostname; `dev_remote_control_workdir` is the
+working directory of both (default the owner's home).
 
-It runs under the owner's own `systemd --user` manager, not a system unit:
-Claude installs under `~/.local`, and on the SELinux-enforcing fleet PID 1
+Both run under the owner's own `systemd --user` manager, not a system unit:
+the CLIs install under `~/.local`, and on the SELinux-enforcing fleet PID 1
 (`init_t`) cannot read or exec a binary there — a system unit restart-storms with
 `203/EXEC`. The role enables lingering (`loginctl enable-linger`) so the user
-manager runs without a login session, and installs the unit at
-`~/.config/systemd/user/claude-remote-control.service`. `Restart=always` with no
-start-limit recovers it after the ~10-minute network-outage timeout.
+manager runs without a login session, and installs each unit under
+`~/.config/systemd/user/`. `claude-remote-control.service` has
+`Restart=always` with no start-limit, which recovers it after the ~10-minute
+network-outage timeout.
 
-The unit sends stdout to `/dev/null`: the redrawn status display floods the
+Claude's unit sends stdout to `/dev/null`: the redrawn status display floods the
 journal and exposes the session links to anyone who can read it. Runtime notices
 and the give-up reason go with it, so the journal keeps only stderr, where startup
 failures land, and systemd's exit and restart records.
 
-The role pre-seeds workspace trust for `dev_remote_control_workdir` (a per-project
-key in the owner's `~/.claude.json`), so the one step it cannot automate is the
-owner's claude.ai login. The unit is enabled for boot but never started by the
-role. One-time, on the host as `dev_user`:
+agy's unit is `antigravity-cli-daemon.service`, the name
+`agy remote-control start` registers, so `status` and `stop` act on it; the next
+converge reinstates it after a `stop`. The instance names itself
+`<hostname>-<two words>`.
+
+The role pre-seeds Claude's workspace trust for `dev_remote_control_workdir` (a
+per-project key in the owner's `~/.claude.json`), so the steps it cannot
+automate are the two sign-ins. Both units are enabled for boot but never started
+by the role. One-time, on the host as `dev_user`:
 
 1. `claude` then `/login` (claude.ai OAuth — a Pro or Max plan; API keys and
    `setup-token`/`CLAUDE_CODE_OAUTH_TOKEN` are rejected).
-2. `systemctl --user start claude-remote-control.service` to bring it up now; the
-   lingering manager starts it on every subsequent boot.
+2. `agy`, then its Google device-code sign-in.
+3. `systemctl --user daemon-reload`, then
+   `systemctl --user start claude-remote-control.service antigravity-cli-daemon.service`
+   to bring them up now; the lingering manager starts them on every subsequent
+   boot.
 
-Unit edits apply once the user manager rereads the unit — at boot, or on
-`systemctl --user daemon-reload` — and the service next starts. The role never
-reloads or restarts it, so a converge never drops a live session.
+Unit edits apply once the user manager rereads the units — at boot, or on
+`systemctl --user daemon-reload` — and a service next starts. The role never
+reloads or restarts them, so a converge never drops a live session.
