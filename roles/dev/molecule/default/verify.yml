@@ -269,9 +269,9 @@
         # Enablement is the default.target.wants symlink `systemctl --user enable`
         # drops, so a pure stat proves the boot contract without the session
         # needing the owner's credentials (absent in CI, provisioned only by a
-        # one-time interactive /login on the real host). The role lingers the user
-        # manager, installs and enables the unit, but deliberately never starts it.
-        - name: Stat the linger marker, user unit, and enable symlink
+        # one-time interactive sign-in on the real host). The role lingers the user
+        # manager, installs and enables the units, but deliberately never starts them.
+        - name: Stat the linger marker, user units, and enable symlinks
           ansible.builtin.stat:
             path: "{{ item }}"
           become: true
@@ -279,9 +279,11 @@
             - "/var/lib/systemd/linger/{{ dev_user }}"
             - "{{ dev_user_home }}/.config/systemd/user/claude-remote-control.service"
             - "{{ dev_user_home }}/.config/systemd/user/default.target.wants/claude-remote-control.service"
+            - "{{ dev_user_home }}/.config/systemd/user/antigravity-cli-daemon.service"
+            - "{{ dev_user_home }}/.config/systemd/user/default.target.wants/antigravity-cli-daemon.service"
           register: dev_remote_control_files
 
-        - name: Linger is on and the user unit is installed and enabled
+        - name: Linger is on and the user units are installed and enabled
           ansible.builtin.assert:
             that:
               - item.stat.exists

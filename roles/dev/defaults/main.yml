@@ -46,8 +46,8 @@ dev_herdr_bin: "{{ dev_user_home }}/.local/bin/herdr"
 dev_npm_prefix: "{{ dev_user_home }}/.local"
 dev_npmrc: "{{ dev_user_home }}/.npmrc"
 
-# Working directory of the boot-start Remote Control session, whose workspace
-# trust the role pre-seeds. The one-time interactive login is in the README.
+# Working directory of the boot-start Remote Control sessions; the role
+# pre-seeds Claude's workspace trust for it. The one-time logins are in the README.
 dev_remote_control_workdir: "{{ dev_user_home }}"
 
 # The owner's Claude Code config; the role seeds workspace trust into its projects
