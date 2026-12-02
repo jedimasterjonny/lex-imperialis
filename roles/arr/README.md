@@ -251,9 +251,18 @@ local traffic does not.
   proxies every webui at its alias without touching the VPN.
 - **Lifecycle** — each joiner is `Requires`/`After`/`PartOf` the wireguard
   service: it starts after the tunnel exists and restarts whenever wireguard
-  does. A config change notifies `Restart wireguard for arr`; PartOf carries every
-  joiner with it.
-- **Auto-recovery** — wireguard carries a healthcheck (`ping` through wg0);
+  does. Quadlet's `--sdnotify=conmon` signals ready as soon as `/init` starts,
+  ahead of s6 init and `wg-quick`, so `wireguard.service` gates active state on
+  `ExecStartPost` (`arr-wireguard-ready`, 30s monotonic bound). It fails hard if
+  `table inet killswitch` never loads; once the kill-switch is active, it waits
+  within the remaining budget for `1.1.1.1` to route via `wg0`, then warns and
+  succeeds if a WAN/DNS outage prevents tunnel bring-up so joiners stay active
+  behind the drop-all firewall and recover via `HealthCmd` + `PartOf`.
+  `Notify=healthy` cannot replace this because `HealthCmd` fails by design on
+  the blackhole config. A config or kill-switch change notifies `Restart
+  wireguard for arr`; PartOf carries every joiner with it.
+- **Auto-recovery** — wireguard carries a healthcheck (`ping -I wg0`, bound to
+  the tunnel so a downed `wg0` cannot fail open over `eth0`);
   sustained failure kills the container so systemd's `Restart=on-failure`
   rebuilds it and PartOf bounces every joiner into the fresh netns. The
   template forces it off when `arr_wireguard_conf` is empty, so the blackhole
@@ -276,13 +285,22 @@ local traffic does not.
   argues the gates and their order. A tick logs only a re-point
   (`journalctl -t arr-wireguard-refresh`) or a failure (`-u`);
   `systemctl list-timers` shows it is still ticking.
-- **Kill-switch** — with `arr_wireguard_conf` empty, the role generates a
-  blackhole config: random keys, `AllowedIPs = 0.0.0.0/0`, a TEST-NET
-  endpoint. wg0 comes up with a dead default route, so no confined app's
-  traffic can leak from first boot. The real config arrives whole from vault
-  via `arr_wireguard_conf`, installed under `no_log`. Molecule converges the
-  blackhole and proves containment: a real egress attempt from inside the netns
-  must time out.
+- **Kill-switch** — two layers. First, `wireguard-killswitch.sh` mounts at
+  `/custom-cont-init.d/10-killswitch` and loads `table inet killswitch` (`policy
+  drop` on `output` and `forward`) ahead of `svc-wireguard`. It permits `lo`,
+  `wg0`, the discovered `caddy.network` IPv4 subnet on `eth0` (with TCP/UDP port
+  53 dropped for `skuid != 0` so joiners cannot leak DNS via `aardvark-dns`
+  while root `wg-quick` can still resolve endpoints), and `fwmark`-tagged UDP
+  packets (honouring `[Interface]` `FwMark` last-wins within 32-bit non-zero
+  bounds, defaulting to `51820`, so `arr-wireguard-refresh` re-points pass).
+  `arr_wireguard_conf` must include an explicit `DNS =` outside `caddy.network`,
+  as non-root queries to `aardvark-dns` are dropped. Because `wg-quick` manages
+  only `wg-quick-wg0`, this holds for both IPv4 and IPv6 if `wg-quick up` fails
+  or `wg0` later drops, under the existing capability set. Second, an empty
+  `arr_wireguard_conf` generates a blackhole config (`AllowedIPs = 0.0.0.0/0`,
+  TEST-NET endpoint) so `wg0` comes up dead from first boot; real config arrives
+  from vault under `no_log`. Molecule converges the blackhole and proves TCP,
+  unmarked UDP, and non-root DNS containment with `wg0` both up and torn down.
 - **Kernel module** — persisted via `/etc/modules-load.d/wireguard.conf`,
   modprobed only when `/sys/module/wireguard` is absent. The molecule
   instance is unprivileged with no kmod; prepare loads the module on the host

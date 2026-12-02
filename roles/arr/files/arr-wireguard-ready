@@ -1,0 +1,85 @@
+#!/bin/sh
+# Block wireguard.service from becoming active until the container has loaded
+# its nftables kill-switch, then wait up to the remaining budget for wg0 to
+# take the default route.
+#
+# Quadlet runs with --sdnotify=conmon, signalling ready as soon as /init starts
+# (before s6 runs custom-cont-init.d or wg-quick, and concurrently with podman
+# committing State.Status=running). Notify=healthy cannot replace this: it
+# waits on HealthCmd, which intentionally fails under the blackhole config and
+# would wedge startup until TimeoutStartSec.
+#
+# Separating the two invariants avoids stranding netns joiners during a WAN/DNS
+# outage: a missing kill-switch fails hard (joiners must never start unconfined),
+# whereas an unreachable tunnel with the kill-switch active logs a warning and
+# returns 0 so joiners start safely behind the drop-all firewall and HealthCmd's
+# kill + PartOf bounces them once WAN recovers.
+set -eu
+
+[ $# -eq 3 ] || {
+    echo "usage: arr-wireguard-ready <container> <interface> <timeout-seconds>" >&2
+    exit 2
+}
+container=$1
+iface=$2
+timeout=$3
+
+case "$iface" in
+    '' | *[!a-zA-Z0-9._-]*)
+        echo "arr-wireguard-ready: invalid interface: ${iface}" >&2
+        exit 2
+        ;;
+esac
+case "$timeout" in
+    '' | 0* | *[!0-9]*)
+        echo "arr-wireguard-ready: invalid timeout: ${timeout}" >&2
+        exit 2
+        ;;
+esac
+
+IFS=. read -r now _ </proc/uptime
+deadline=$((now + timeout))
+killswitch_ready=0
+
+while :; do
+    status=$(podman inspect --format '{{.State.Status}}' "$container" 2>/dev/null || true)
+    case "$status" in
+        exited | stopped | dead | removing)
+            echo "arr-wireguard-ready: container ${container} is ${status}" >&2
+            exit 1
+            ;;
+        running)
+            rc=0
+            podman exec "$container" sh -c '
+                nft list chain inet killswitch output 2>/dev/null | grep -Fq "policy drop;" || exit 10
+                ip -4 route get 1.1.1.1 2>/dev/null | awk -v d="$1" '\''
+                    { for (i = 1; i <= NF; i++) if ($i == "dev" && $(i + 1) == d) found = 1 }
+                    END { exit !found }
+                '\'' || exit 20
+            ' _ "$iface" || rc=$?
+            case "$rc" in
+                0) exit 0 ;;
+                20) killswitch_ready=1 ;;
+                *) killswitch_ready=0 ;;
+            esac
+            ;;
+        *)
+            # Container still starting or transient inspect/DB contention: retry until deadline.
+            killswitch_ready=0
+            ;;
+    esac
+    IFS=. read -r now _ </proc/uptime
+    if [ "$now" -ge "$deadline" ]; then
+        if [ "$killswitch_ready" -eq 1 ]; then
+            echo "arr-wireguard-ready: warning: ${iface} route not ready after ${timeout}s; proceeding with killswitch active" >&2
+            exit 0
+        fi
+        echo "arr-wireguard-ready: timed out after ${timeout}s waiting for killswitch" >&2
+        exit 1
+    fi
+    if [ "$killswitch_ready" -eq 1 ]; then
+        sleep 2
+    else
+        sleep 1
+    fi
+done

@@ -119,6 +119,13 @@ HealthOnFailure=kill
 {# systemd would otherwise record as a failed stop. #}
 SuccessExitStatus=143
 {% endif %}
+{% if item.key == 'wireguard' %}
+{# Quadlet's --sdnotify=conmon signals ready as soon as /init starts, before s6 #}
+{# loads the kill-switch and wg-quick brings wg0 up. Gate active here so joiners #}
+{# cannot start during that window; Notify=healthy cannot replace this because #}
+{# HealthCmd fails by design under the blackhole config. #}
+ExecStartPost=/usr/local/sbin/arr-wireguard-ready wireguard wg0 30
+{% endif %}
 Restart=on-failure
 TimeoutStartSec=900
 

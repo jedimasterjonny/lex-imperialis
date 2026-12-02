@@ -359,10 +359,72 @@
       loop_control:
         label: "{{ item.item }}"
 
-    - name: Wireguard carries the auto-recovery healthcheck
-      ansible.builtin.command: grep -q '^HealthCmd=' /etc/containers/systemd/wireguard.container
+    - name: Wireguard carries the wg0-bound auto-recovery healthcheck
+      ansible.builtin.command: grep -qxF 'HealthCmd=ping -I wg0 -c1 -W5 1.1.1.1' /etc/containers/systemd/wireguard.container
       become: true
       changed_when: false
+
+    - name: Wireguard gates active state on the readiness script
+      ansible.builtin.command: grep -q '^ExecStartPost=/usr/local/sbin/arr-wireguard-ready ' /etc/containers/systemd/wireguard.container
+      become: true
+      changed_when: false
+
+    # Probe ping -I wg0 directly inside the container to prove iputils accepts
+    # -I under the minimal capability set (no NET_RAW): a blackholed tunnel must
+    # fail with packet loss (rc 1), not a permission error or unknown option.
+    - name: Run the wg0-bound healthcheck ping inside wireguard
+      ansible.builtin.command: podman exec wireguard ping -I wg0 -c1 -W2 1.1.1.1
+      become: true
+      register: arr_wg_ping_up
+      changed_when: false
+      failed_when: false
+
+    - name: The wg0-bound ping fails on blackhole packet loss, not capabilities or flags
+      ansible.builtin.assert:
+        that:
+          - arr_wg_ping_up.rc == 1
+          - "'wg0' in arr_wg_ping_up.stdout"
+          - "'Operation not permitted' not in arr_wg_ping_up.stderr"
+        fail_msg: >-
+          ping -I wg0 failed unexpectedly: rc={{ arr_wg_ping_up.rc }},
+          stdout={{ arr_wg_ping_up.stdout }}, stderr={{ arr_wg_ping_up.stderr }}
+        quiet: true
+
+    - name: Read wg0's live fwmark inside wireguard
+      ansible.builtin.command: podman exec wireguard wg show wg0 fwmark
+      become: true
+      register: arr_wg_fwmark
+      changed_when: false
+
+    - name: Read wireguard's local bridge subnet
+      ansible.builtin.command: podman exec wireguard ip -4 route show dev eth0 scope link
+      become: true
+      register: arr_wg_subnet
+      changed_when: false
+
+    - name: Read the nftables kill-switch inside wireguard
+      ansible.builtin.command: podman exec wireguard nft list table inet killswitch
+      become: true
+      register: arr_wg_killswitch
+      changed_when: false
+
+    - name: The kill-switch enforces drop policies, non-root DNS drop, subnet allow, and exact fwmark
+      vars:
+        arr_wg_fwmark_nft: "{{ '0x%08x' | format(arr_wg_fwmark.stdout | trim | int(base=16)) }}"
+        arr_wg_subnet_cidr: "{{ arr_wg_subnet.stdout.split()[0] }}"
+      ansible.builtin.assert:
+        that:
+          - "'type filter hook output priority filter; policy drop;' in arr_wg_killswitch.stdout"
+          - "'type filter hook forward priority filter; policy drop;' in arr_wg_killswitch.stdout"
+          - "'oifname \"lo\" accept' in arr_wg_killswitch.stdout"
+          - "'oifname \"wg0\" accept' in arr_wg_killswitch.stdout"
+          - >-
+            ('oifname "eth0" ip daddr ' ~ arr_wg_subnet_cidr ~
+            ' meta l4proto { tcp, udp } th dport 53 meta skuid != 0 drop') in arr_wg_killswitch.stdout
+          - "('oifname \"eth0\" ip daddr ' ~ arr_wg_subnet_cidr ~ ' accept') in arr_wg_killswitch.stdout"
+          - "('oifname \"eth0\" meta l4proto udp meta mark ' ~ arr_wg_fwmark_nft ~ ' accept') in arr_wg_killswitch.stdout"
+        fail_msg: "kill-switch ruleset missing expected policy/rules: {{ arr_wg_killswitch.stdout }}"
+        quiet: true
 
     # Only the script: a unit file that does not exist could not be enabled and
     # active, which the next pair asserts, and starting the service below proves
@@ -967,6 +1029,232 @@
         state: absent
       loop: "{{ arr_beets_parked_albums }}"
       become: true
+
+    # Kill-switch and readiness-gate proof: tear wg0 down so eth0's default route
+    # is exposed, prove the real podman healthcheck fails, confined TCP/UDP WAN
+    # egress and non-root DNS to aardvark-dns stay blocked while root DNS (needed
+    # by wg-quick) and caddy proxying still work, and exercise arr-wireguard-ready's
+    # degraded-allow vs missing-killswitch-fail semantics. Wrapped in block/always
+    # so wireguard.service is always restored even on an assertion failure.
+    - name: Exercise kill-switch fallback and readiness gate with wg0 down
+      block:
+        - name: Tear down wg0 inside wireguard to test kill-switch fallback
+          ansible.builtin.command: podman exec wireguard wg-quick down /config/wg_confs/wg0.conf
+          become: true
+          changed_when: true
+
+        - name: Confirm the default route fell back to eth0 after wg0 teardown
+          ansible.builtin.command: podman exec wireguard ip -4 route get 1.1.1.1
+          become: true
+          register: arr_route_down
+          changed_when: false
+
+        - name: Run the configured wireguard healthcheck while wg0 is down
+          ansible.builtin.command: podman healthcheck run wireguard
+          become: true
+          register: arr_wg_hc_down
+          changed_when: false
+          failed_when: false
+
+        - name: Probe TCP internet egress from transmission while wg0 is down
+          ansible.builtin.command: podman exec transmission curl --max-time 3 -sS https://1.1.1.1
+          become: true
+          register: arr_egress_down
+          changed_when: false
+          failed_when: false
+
+        # Probe unmarked UDP to WAN (1.1.1.1:53) and non-root DNS to podman's
+        # aardvark-dns (<gw>:53) from transmission's runtime uid (abc): Linux
+        # returns EPERM synchronously from sendto() when local OUTPUT NF_DROP
+        # drops a UDP packet.
+        - name: Probe unmarked UDP WAN egress and non-root aardvark-dns while wg0 is down
+          ansible.builtin.command:
+            argv:
+              - podman
+              - exec
+              - --user
+              - abc
+              - transmission
+              - python3
+              - -c
+              - |
+                import socket, sys
+                pkt = b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03one\x03one\x03one\x03one\x00\x00\x01\x00\x01'
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.settimeout(2.0)
+                s.sendto(pkt, (sys.argv[1], 53))
+                s.recvfrom(512)
+              - "{{ item }}"
+          loop:
+            - 1.1.1.1
+            - "{{ arr_route_down.stdout.split()[2] }}"
+          loop_control:
+            label: "{{ item }}"
+          become: true
+          register: arr_udp_down
+          changed_when: false
+          failed_when: false
+
+        # Probe non-root TCP port 53 to podman's aardvark-dns (<gw>:53) too:
+        # local OUTPUT NF_DROP blocks TCP SYNs (EPERM or timeout).
+        - name: Probe non-root TCP DNS to aardvark-dns while wg0 is down
+          ansible.builtin.command:
+            argv:
+              - podman
+              - exec
+              - --user
+              - abc
+              - transmission
+              - python3
+              - -c
+              - |
+                import socket, sys
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(2.0)
+                s.connect((sys.argv[1], 53))
+              - "{{ arr_route_down.stdout.split()[2] }}"
+          become: true
+          register: arr_tcp_dns_down
+          changed_when: false
+          failed_when: false
+
+        # Root inside wireguard must still reach aardvark-dns so wg-quick can
+        # resolve hostname endpoints on boot — this also proves the non-root
+        # drops above came from the rule rather than a dead resolver.
+        - name: Confirm root inside wireguard can still query aardvark-dns
+          ansible.builtin.command:
+            argv:
+              - podman
+              - exec
+              - wireguard
+              - nslookup
+              - one.one.one.one
+              - "{{ arr_route_down.stdout.split()[2] }}"
+          become: true
+          register: arr_root_dns_down
+          changed_when: false
+
+        - name: Probe a joiner webui through caddy while wg0 is down
+          ansible.builtin.uri:
+            url: http://127.0.0.1/
+            headers:
+              Host: "radarr.{{ arr_domain }}"
+            follow_redirects: none
+            status_code: [200, 301, 302]
+          register: arr_proxy_down
+
+        # With kill-switch active and wg0 down, arr-wireguard-ready must warn
+        # and exit 0 so a transient WAN outage does not strand netns joiners.
+        - name: Test arr-wireguard-ready degraded-ok path when kill-switch holds without wg0
+          ansible.builtin.command: /usr/local/sbin/arr-wireguard-ready wireguard wg0 2
+          become: true
+          register: arr_ready_degraded
+          changed_when: false
+          failed_when: false
+
+        - name: With wg0 down, TCP/UDP/non-root-DNS stay blocked, healthcheck fails, and readiness degrades safely
+          ansible.builtin.assert:
+            that:
+              - "'dev eth0' in arr_route_down.stdout"
+              - arr_wg_hc_down.rc != 0
+              - arr_egress_down.rc == 28
+              - arr_udp_down.results[0].rc != 0
+              - "'Operation not permitted' in arr_udp_down.results[0].stderr"
+              - arr_udp_down.results[1].rc != 0
+              - "'Operation not permitted' in arr_udp_down.results[1].stderr"
+              - arr_tcp_dns_down.rc != 0
+              - "'Operation not permitted' in arr_tcp_dns_down.stderr or 'timed out' in arr_tcp_dns_down.stderr"
+              - arr_root_dns_down.rc == 0
+              - arr_proxy_down.status in [200, 301, 302]
+              - arr_ready_degraded.rc == 0
+              - "'warning:' in arr_ready_degraded.stderr"
+            fail_msg: >-
+              kill-switch/readiness check failed with wg0 down: route={{ arr_route_down.stdout }},
+              hc_rc={{ arr_wg_hc_down.rc }}, curl_rc={{ arr_egress_down.rc }},
+              udp_wan={{ arr_udp_down.results[0].rc }}/{{ arr_udp_down.results[0].stderr }},
+              udp_dns={{ arr_udp_down.results[1].rc }}/{{ arr_udp_down.results[1].stderr }},
+              tcp_dns={{ arr_tcp_dns_down.rc }}/{{ arr_tcp_dns_down.stderr }},
+              proxy={{ arr_proxy_down.status }},
+              ready_degraded={{ arr_ready_degraded.rc }}/{{ arr_ready_degraded.stderr }}
+            quiet: true
+
+        # Exercise the fail-hard path directly on wireguard right before always
+        # restarts it: deleting table inet killswitch must make arr-wireguard-ready
+        # exit non-zero (alongside a missing container).
+        - name: Delete table inet killswitch inside wireguard to test fail-hard readiness
+          ansible.builtin.command: podman exec wireguard nft delete table inet killswitch
+          become: true
+          changed_when: true
+
+        - name: Test arr-wireguard-ready fails hard without kill-switch or container
+          ansible.builtin.command: /usr/local/sbin/arr-wireguard-ready {{ item }} wg0 1
+          loop:
+            - wireguard
+            - nonexistent-container
+          become: true
+          register: arr_ready_fail
+          changed_when: false
+          failed_when: false
+
+        - name: Readiness fails hard when kill-switch or container is absent
+          ansible.builtin.assert:
+            that:
+              - arr_ready_fail.results[0].rc != 0
+              - arr_ready_fail.results[1].rc != 0
+            fail_msg: "arr-wireguard-ready did not fail hard: {{ arr_ready_fail.results | map(attribute='rc') | list }}"
+            quiet: true
+      always:
+        - name: Restart wireguard to restore wg0 and exercise the ExecStartPost readiness gate
+          ansible.builtin.systemd_service:
+            name: wireguard
+            state: restarted
+          become: true
+
+    - name: Read the tunnel route immediately after wireguard.service reports active
+      ansible.builtin.command: podman exec wireguard ip -4 route get 1.1.1.1
+      become: true
+      register: arr_route_restored
+      changed_when: false
+
+    - name: Read the kill-switch table immediately after wireguard.service reports active
+      ansible.builtin.command: podman exec wireguard nft list table inet killswitch
+      become: true
+      register: arr_killswitch_restored
+      changed_when: false
+
+    - name: Wireguard is only marked active once wg0 and the kill-switch are up
+      ansible.builtin.assert:
+        that:
+          - "'dev wg0' in arr_route_restored.stdout"
+          - "'type filter hook output priority filter; policy drop;' in arr_killswitch_restored.stdout"
+        fail_msg: >-
+          wireguard.service returned active before wg0/kill-switch were ready:
+          route={{ arr_route_restored.stdout }}
+        quiet: true
+
+    - name: Wait for every netns joiner to return active after wireguard restart
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      loop: >-
+        {{ arr_apps | dict2items | selectattr('key', 'in', arr_enabled)
+        | selectattr('value.netns', 'defined') | map(attribute='key') | list }}
+      register: arr_joiners_restored
+      until: arr_joiners_restored.status.ActiveState == 'active'
+      retries: 15
+      delay: 1
+      become: true
+
+    - name: Wait for a restarted joiner webui to answer through caddy
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "radarr.{{ arr_domain }}"
+        follow_redirects: none
+        status_code: [200, 301, 302]
+      register: arr_proxy_restored
+      until: arr_proxy_restored.status in [200, 301, 302]
+      retries: 30
+      delay: 2
 
     # Decommission path: the converge enables every app, so nothing above
     # exercises the removal loop. Re-apply with flaresolverr dropped and prove its

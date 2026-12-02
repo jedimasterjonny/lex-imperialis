@@ -38,6 +38,10 @@ arr_media_access:
 # Mounted over the image's s6 service dir so s6-rc compiles it in at start.
 arr_transmission_timeout_finish: /etc/arr/transmission-timeout-finish
 
+# Mounted into wireguard's /custom-cont-init.d so s6 loads the nftables
+# kill-switch ahead of svc-wireguard bringing wg0 up.
+arr_wireguard_killswitch_script: /etc/arr/wireguard-killswitch.sh
+
 arr_apps:
   radarr:
     image: lscr.io/linuxserver/radarr:7.0.3@sha256:77dff080a4596fc5d13ed3af0753aa34747d7b600b8d7b831b6f5bb9e1cbeb9b
@@ -171,12 +175,17 @@ arr_apps:
     uid: 3009
     caps: [CHOWN, NET_ADMIN, SETGID, SETUID]
     sysctls: [net.ipv4.conf.all.src_valid_mark=1]
-    # arr-wireguard-refresh reads the host file too, but as unconfined_service_t,
-    # which :Z's private MCS label does not shut out.
-    binds: ["{{ arr_wireguard_conf_path }}:/config/wg_confs/wg0.conf:ro,Z"]
-    # Auto-recover a dropped tunnel: probe connectivity through wg0 and, on
+    # arr-wireguard-refresh reads the host wg0.conf too, but as
+    # unconfined_service_t, which :Z's private MCS label does not shut out.
+    # The kill-switch mounts into /custom-cont-init.d so s6 loads it before
+    # svc-wireguard runs wg-quick.
+    binds:
+      - "{{ arr_wireguard_conf_path }}:/config/wg_confs/wg0.conf:ro,Z"
+      - "{{ arr_wireguard_killswitch_script }}:/custom-cont-init.d/10-killswitch:ro,Z"
+    # Auto-recover a dropped tunnel: probe connectivity through wg0 (-I wg0
+    # keeps the check from failing open over eth0 if wg0 drops) and, on
     # sustained failure, kill the container so systemd restarts it (PartOf
-    # bounces transmission into the fresh netns). The template forces on_failure
+    # bounces the joiners into the fresh netns). The template forces on_failure
     # to 'none' when there's no real config, so the blackhole kill-switch is
     # never restart-looped.
     #
@@ -200,7 +209,7 @@ arr_apps:
     # egress being down, and re-point on every tick. No `%` either — it reaches
     # the unit's ExecStart, where systemd would expand it as a specifier.
     healthcheck:
-      cmd: ping -c1 -W5 1.1.1.1
+      cmd: ping -I wg0 -c1 -W5 1.1.1.1
       interval: 90s
       retries: 2
 
