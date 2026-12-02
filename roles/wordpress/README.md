@@ -156,36 +156,47 @@ Caddy forwards plain HTTP to `wordpress:80`, terminating TLS at the edge when
 so WordPress detects HTTPS behind the proxy and stops emitting `http://` URLs. The role writes a
 `sites-public/wordpress.caddy` block routing every name in `wordpress_domains`;
 with `wordpress_tls` (default) the caddy global `acme_dns` certifies them via
-DNS-01. The block sets `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and
-a `Permissions-Policy` on every response, strips the upstream `X-Powered-By`, and
+DNS-01. The block sets deferred `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: SAMEORIGIN`,
+`Content-Security-Policy: frame-ancestors 'self'`, `Referrer-Policy`, and
+`Permissions-Policy` headers (deferred so Caddy replaces headers WordPress
+itself emits on `wp-login.php` and `wp-admin/` rather than duplicating them),
+strips the upstream `X-Powered-By`, and
 on the TLS vhost adds a one-year `Strict-Transport-Security` header with
 `includeSubDomains`. Static assets (matched by extension) carry a one-year
 immutable `Cache-Control`; `readme.html` and `license.txt` 404 so they can't
 leak the core version. A read-only must-use plugin
-(`files/wordpress-hardening.php`, mounted at `wp-content/mu-plugins/`) drops the
-generator meta for the same reason, narrows the user-disclosure surface —
-denying anonymous `/wp-json/wp/v2/users` enumeration and redirecting `?author=N`
-and the `/author/<slug>/` archives home before they leak a login slug — and
-neuters the XML-RPC pingback vector by stripping its methods and their
-`X-Pingback` header (XML-RPC itself stays on for Jetpack). It also pins Jetpack
+(`files/wordpress-hardening.php`, mounted at `wp-content/mu-plugins/`) sets
+`DISALLOW_FILE_EDIT` and denies `edit_files`/`edit_plugins`/`edit_themes` via
+`map_meta_cap` (covering migrated `wp-config.php` installs too), drops the
+generator meta and feed `<generator>` elements, narrows the user-disclosure
+surface — denying anonymous `/wp-json/wp/v2/users` enumeration, dropping the
+users sitemap provider, stripping `author_name`/`author_url` from oEmbed
+responses, and redirecting `?author=N` and the `/author/<slug>/` archives home
+before they leak a login slug — and neuters XML-RPC pingback (stripping its
+methods and `X-Pingback` header) and `system.multicall` (subclassing
+`wp_xmlrpc_server` via `wp_xmlrpc_server_class`, since
+`IXR_Server::setCallbacks()` adds `system.multicall` after `xmlrpc_methods`
+runs; XML-RPC itself stays on for Jetpack). It also pins Jetpack
 Boost's concatenated CSS/JS to Boost's static cache: behind Cloudflare the
 plugin's loopback 404 tester never reaches the origin, and every Boost update
 deletes the option a hand fix left set, so without the
 `jetpack_boost_minify_use_static_cache_urls` filter the bundles silently fall
 back to PHP delivery at `/_jb_static/`. Point DNS for each name at the host.
 
-`wordpress_origin_pull` adds Cloudflare's Authenticated Origin Pulls to the
-block: `client_auth` in `require_and_verify` mode against the published origin
-pull CA (`files/`, deployed to `/etc/caddy/cloudflare-origin-pull-ca.pem`,
-expires 2029-11-01), so the origin refuses any handshake that did not come from
-the edge. An origin firewall scoped to Cloudflare's ranges cannot do that —
-every Cloudflare account shares them, so a leaked origin IP is enough to proxy
-past the zone's WAF and rate limit. Caddy also enforces SNI/Host agreement once
-client auth is configured. It needs `wordpress_tls` — asserted, because caddy
-will not parse TLS policies on an `http://` site and an unparsable Caddyfile
-crash-loops every site on the host — and the zone's `tls_client_auth` setting
-live first: on here while the edge still sends no certificate takes the site
-down, 520 on every request.
+`wordpress_origin_pull` adds Cloudflare's zone-level Authenticated Origin Pulls
+to the block: `client_auth` in `require_and_verify` mode against Cloudflare's
+published global origin pull CA (`files/`, deployed to
+`/etc/caddy/cloudflare-origin-pull-ca.pem`, expires 2029-11-01). Because that CA
+is shared across all Cloudflare accounts rather than exclusive to one zone, it
+acts as defence-in-depth alongside an IP-range origin firewall (tenant-exclusive
+origin auth would require per-hostname AOP with a custom CA), while configuring
+`client_auth` also makes Caddy enforce SNI/Host agreement and reject
+mismatched-SNI requests from foreign zones. It needs `wordpress_tls` — asserted,
+because caddy will not parse TLS policies on an `http://` site and an unparsable
+Caddyfile crash-loops every site on the host — and the zone's `tls_client_auth`
+setting live first: on here while the edge still sends no certificate takes the
+site down, 520 on every request.
 
 ## wp-cli
 
@@ -220,9 +231,11 @@ webshell written into that equally writable tree.
 
 The caddy block 404s the rest of what core only includes — `wp-settings.php`,
 `wp-admin/includes/`, the `wp-content` cache drop-ins — along with
-`wp-config-sample.php` and the installer, so scanners can no longer run them out
-of context into a 500. Install a fresh site with `wp core install`, not the web
-installer.
+`wp-config-sample.php`, the installer, `wp-cron.php` (replaced by
+`wordpress-cron.timer`), `wp-content/debug.log`, and the Apache `PATH_INFO`
+forms of `wp-login.php` and `xmlrpc.php` (`/file.php/*`), so scanners can no
+longer run include-only files out of context into a 500 or slip past exact-path
+rules. Install a fresh site with `wp core install`, not the web installer.
 
 ## Deploy
 
