@@ -87,7 +87,7 @@ jobs:
       - name: Set up Hugo
         uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3.3.0
         with:
-          hugo-version: "0.170.1"
+          hugo-version: "0.171.0"
           extended: true
 
       # Build exactly as the live merge deploy does — no -E -F, so hugo.toml's
@@ -137,7 +137,7 @@ jobs:
       - name: Set up Hugo
         uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3.3.0
         with:
-          hugo-version: "0.170.1"
+          hugo-version: "0.171.0"
           extended: true
 
       # -E -F: unlike the gate build and the live deploy, the preview includes
