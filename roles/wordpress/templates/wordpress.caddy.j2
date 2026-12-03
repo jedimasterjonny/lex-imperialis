@@ -1,11 +1,11 @@
 {% set scheme = '' if wordpress_tls else 'http://' %}
 {{ wordpress_domains | map('regex_replace', '^', scheme) | join(', ') }} {
 {% if wordpress_origin_pull %}
-	# Only Cloudflare's edge holds a certificate signed by this CA, so the origin
-	# refuses the handshake to anyone who found its IP — which an origin firewall
-	# scoped to Cloudflare's published ranges cannot do, as every Cloudflare
-	# account shares them. Caddy also enforces SNI/Host agreement once client auth
-	# is configured.
+	# Verify Cloudflare's shared global Origin Pull client certificate (valid
+	# across Cloudflare accounts, not exclusive to this zone) as defence-in-depth
+	# alongside the IP-range firewall. Configuring client_auth also makes Caddy
+	# enforce SNI/Host agreement, rejecting mismatched-SNI requests from foreign
+	# zones.
 	tls {
 		client_auth {
 			mode require_and_verify
@@ -18,23 +18,37 @@
 	# HSTS only applies over HTTPS.
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 {% endif %}
-	header X-Content-Type-Options nosniff
-	header Referrer-Policy strict-origin-when-cross-origin
-	header Permissions-Policy "camera=(), microphone=(), geolocation=(), browsing-topics=()"
-	# Don't advertise the PHP version the upstream tacks on.
-	header -X-Powered-By
+	# Defer so Caddy replaces headers WordPress itself emits on wp-login.php and
+	# wp-admin/ (X-Frame-Options, Content-Security-Policy, Referrer-Policy,
+	# X-Content-Type-Options) instead of duplicating them.
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Content-Security-Policy "frame-ancestors 'self'"
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), browsing-topics=()"
+		# Don't advertise the PHP version the upstream tacks on.
+		-X-Powered-By
+		defer
+	}
 
 	# readme.html and license.txt just broadcast the exact core version.
 	@version_files path /readme.html /license.txt
 	respond @version_files 404
 
-	# The installer, the sample config, and files core only ever includes: no
-	# legitimate request names them once the site is installed, and executed out
-	# of context they fatal — setup-config.php reaching for the object cache at
-	# its 127.0.0.1 default on the way. Prefixes, so the /file.php/x PATH_INFO
-	# form that mod_php also runs is caught too.
-	@internal_files path /wp-config-sample.php* /wp-settings.php* /wp-admin/install.php* /wp-admin/setup-config.php* /wp-admin/includes/* /wp-content/advanced-cache.php* /wp-content/object-cache.php*
+	# The installer, the sample config, wp-cron (driven by wordpress-cron.timer
+	# via wp-cli with DISABLE_WP_CRON), debug.log, and files core only ever
+	# includes: no legitimate request names them once the site is installed, and
+	# executed out of context they fatal — setup-config.php reaching for the
+	# object cache at its 127.0.0.1 default on the way. Prefixes, so the
+	# /file.php/x PATH_INFO form that mod_php also runs is caught too.
+	@internal_files path /wp-config-sample.php* /wp-settings.php* /wp-cron.php* /wp-content/debug.log /wp-admin/install.php* /wp-admin/setup-config.php* /wp-admin/includes/* /wp-content/advanced-cache.php* /wp-content/object-cache.php*
 	respond @internal_files 404
+
+	# Trailing slash so exact /wp-login.php and /xmlrpc.php stay reachable while
+	# their Apache PATH_INFO forms (/file.php/x) 404 at the proxy.
+	@endpoint_path_info path /wp-login.php/* /xmlrpc.php/*
+	respond @endpoint_path_info 404
 
 	# Cache static assets for a year, deferred so it beats any Cache-Control the
 	# upstream sets. WordPress ?ver=-busts its css/js and renames re-uploaded

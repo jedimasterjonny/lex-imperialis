@@ -24,6 +24,8 @@
       ansible.builtin.assert:
         that:
           - wordpress_proxied.x_content_type_options | default('') == 'nosniff'
+          - wordpress_proxied.x_frame_options | default('') == 'SAMEORIGIN'
+          - "\"frame-ancestors 'self'\" in (wordpress_proxied.content_security_policy | default(''))"
           - wordpress_proxied.referrer_policy | default('') == 'strict-origin-when-cross-origin'
           - "'camera=()' in (wordpress_proxied.permissions_policy | default(''))"
         fail_msg: "a security header is missing from the proxied response"
@@ -49,25 +51,53 @@
         - /readme.html
         - /license.txt
 
+    # Plant a dummy debug.log so the 404 below proves caddy blocked it rather
+    # than apache reporting a missing file.
+    - name: Plant a dummy debug.log under wp-content
+      ansible.builtin.command: >-
+        podman exec wordpress sh -c
+        'printf "secret-trace\n" > /var/www/html/wp-content/debug.log'
+      become: true
+      changed_when: true
+
     # Unfollowed, so the 404 is caddy's: on this uninstalled site apache would
     # answer the files present 200 or 500, PATH_INFO form included, and rewrite
     # the two absent drop-ins through index.php into a redirect to the installer.
-    - name: The installer and include-only files are blocked
+    - name: The installer, cron, debug log, PATH_INFO, and include-only files are blocked
       ansible.builtin.uri:
         url: "http://127.0.0.1{{ item }}"
         headers:
           Host: "{{ wordpress_domains[0] }}"
         follow_redirects: none
+        return_content: true
         status_code: [404]
+      register: wordpress_blocked_files
       loop:
         - /wp-config-sample.php
         - /wp-settings.php
         - /wp-settings.php/x
+        - /wp-cron.php
+        - /wp-cron.php/x
+        - /wp-content/debug.log
         - /wp-admin/install.php
         - /wp-admin/setup-config.php
         - /wp-admin/includes/admin.php
         - /wp-content/advanced-cache.php
         - /wp-content/object-cache.php
+        - /wp-login.php/
+        - /wp-login.php/x
+        - /xmlrpc.php/
+        - /xmlrpc.php/x
+
+    - name: The planted debug.log body did not leak
+      ansible.builtin.assert:
+        that:
+          - "'secret-trace' not in (item.content | default(''))"
+        fail_msg: "wp-content/debug.log leaked its content"
+        quiet: true
+      loop: "{{ wordpress_blocked_files.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     # Prove PHP never executes under uploads, across every vector the drop-in must
     # cover: a dropped .php, the evil.php/x.jpg PATH_INFO form, and an attacker
@@ -756,16 +786,256 @@
         headers:
           Host: "{{ wordpress_domains[0] }}"
         follow_redirects: none
+        return_content: true
       register: wordpress_post
       until: wordpress_post.status == 200
       retries: 10
       delay: 3
 
     # Stock WordPress advertises the pingback endpoint via X-Pingback on singular
-    # posts; the mu-plugin strips it so the pingback vector is not advertised.
-    - name: The X-Pingback advertisement is stripped from a singular post
+    # posts and prints <meta name="generator"> in <head>; the mu-plugin strips both.
+    - name: The X-Pingback header and generator meta are stripped from a singular post
       ansible.builtin.assert:
         that:
           - wordpress_post.x_pingback is not defined
-        fail_msg: "X-Pingback leaked on a singular post"
+          - "'name=\"generator\"' not in wordpress_post.content"
+        fail_msg: "X-Pingback or generator meta leaked on a singular post"
+        quiet: true
+
+    # Exact /wp-login.php must stay reachable (not caught by the /wp-login.php/*
+    # PATH_INFO block), and Caddy's deferred header block must replace — not
+    # duplicate — the X-Frame-Options: SAMEORIGIN WordPress emits on login_init.
+    # ansible.builtin.uri joins duplicate response headers with ', ', so an exact
+    # equality match fails if X-Frame-Options is sent twice.
+    - name: Fetch /wp-login.php through the proxy
+      ansible.builtin.uri:
+        url: http://127.0.0.1/wp-login.php
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+        follow_redirects: none
+        status_code: [200]
+      register: wordpress_login
+
+    - name: The login page carries single, non-duplicated security headers
+      ansible.builtin.assert:
+        that:
+          - wordpress_login.x_frame_options | default('') == 'SAMEORIGIN'
+          - wordpress_login.content_security_policy | default('') == "frame-ancestors 'self'"
+          - wordpress_login.referrer_policy | default('') == 'strict-origin-when-cross-origin'
+          - wordpress_login.x_content_type_options | default('') == 'nosniff'
+        fail_msg: >-
+          /wp-login.php security headers were missing or duplicated:
+          X-Frame-Options={{ wordpress_login.x_frame_options | default('missing') }},
+          CSP={{ wordpress_login.content_security_policy | default('missing') }},
+          Referrer-Policy={{ wordpress_login.referrer_policy | default('missing') }},
+          X-Content-Type-Options={{ wordpress_login.x_content_type_options | default('missing') }}
+        quiet: true
+
+    # the_generator filter strips WordPress version disclosure from RSS feeds as
+    # well as the HTML <head>.
+    - name: Fetch the RSS2 feed through the proxy
+      ansible.builtin.uri:
+        url: http://127.0.0.1/feed/
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+        return_content: true
+        status_code: [200]
+      register: wordpress_feed
+
+    - name: The RSS2 feed omits the WordPress generator element
+      ansible.builtin.assert:
+        that:
+          - "'<rss' in wordpress_feed.content"
+          - "'<generator>' not in wordpress_feed.content"
+          - "'wordpress.org/?v=' not in wordpress_feed.content"
+        fail_msg: "RSS2 feed still discloses the WordPress generator tag"
+        quiet: true
+
+    # Dropping the users sitemap provider keeps /wp-sitemap.xml working while
+    # removing the users sub-sitemap and 404ing /wp-sitemap-users-1.xml.
+    - name: Fetch the sitemap index through the proxy
+      ansible.builtin.uri:
+        url: http://127.0.0.1/wp-sitemap.xml
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+        return_content: true
+        status_code: [200]
+      register: wordpress_sitemap
+
+    - name: The sitemap index omits the users sitemap
+      ansible.builtin.assert:
+        that:
+          - "'<sitemapindex' in wordpress_sitemap.content"
+          - "'wp-sitemap-users' not in wordpress_sitemap.content"
+        fail_msg: "wp-sitemap.xml still advertises the users sitemap"
+        quiet: true
+
+    - name: The users sitemap itself returns 404
+      ansible.builtin.uri:
+        url: http://127.0.0.1/wp-sitemap-users-1.xml
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+        follow_redirects: none
+        status_code: [404]
+
+    # oEmbed discovery otherwise exposes author_name and author_url for posts.
+    - name: Fetch the sample post oEmbed response
+      ansible.builtin.uri:
+        url: "http://127.0.0.1/?rest_route=/oembed/1.0/embed&url=http://{{ wordpress_domains[0] }}/hello-world/"
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+        return_content: true
+        status_code: [200]
+      register: wordpress_oembed
+
+    - name: The oEmbed response omits author_name and author_url
+      vars:
+        oembed: "{{ wordpress_oembed.content | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - "'title' in oembed"
+          - "'author_name' not in oembed"
+          - "'author_url' not in oembed"
+        fail_msg: "oEmbed response leaked author_name or author_url"
+        quiet: true
+
+    # DISALLOW_FILE_EDIT and map_meta_cap in the mu-plugin strip edit_files,
+    # edit_plugins, and edit_themes even for the administrator account.
+    - name: Check DISALLOW_FILE_EDIT and file-edit capabilities via wp-cli
+      ansible.builtin.command: >-
+        /usr/local/bin/wp eval
+        'echo json_encode(["disallow" => defined("DISALLOW_FILE_EDIT") && DISALLOW_FILE_EDIT,
+        "edit_files" => user_can(1, "edit_files"),
+        "edit_plugins" => user_can(1, "edit_plugins"),
+        "edit_themes" => user_can(1, "edit_themes")]);'
+      register: wordpress_file_edit
+      changed_when: false
+      become: true
+
+    - name: The dashboard file editor is disabled for administrators
+      vars:
+        caps: "{{ wordpress_file_edit.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - caps.disallow | bool
+          - not (caps.edit_files | bool)
+          - not (caps.edit_plugins | bool)
+          - not (caps.edit_themes | bool)
+        fail_msg: "DISALLOW_FILE_EDIT did not disable edit_files/edit_plugins/edit_themes: {{ wordpress_file_edit.stdout }}"
+        quiet: true
+
+    # Exact /xmlrpc.php stays reachable for Jetpack (demo.sayHello and
+    # system.listMethods work), while system.multicall is rejected with -32601
+    # and omitted from system.listMethods (along with pingback.ping).
+    - name: Call demo.sayHello over XML-RPC
+      ansible.builtin.uri:
+        url: http://127.0.0.1/xmlrpc.php
+        method: POST
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+          Content-Type: text/xml
+        body: >-
+          <?xml version="1.0"?>
+          <methodCall><methodName>demo.sayHello</methodName><params/></methodCall>
+        return_content: true
+        status_code: [200]
+      register: wordpress_xmlrpc_hello
+
+    - name: Standard XML-RPC methods remain operational
+      ansible.builtin.assert:
+        that:
+          - "'Hello!' in wordpress_xmlrpc_hello.content"
+        fail_msg: "XML-RPC demo.sayHello did not succeed: {{ wordpress_xmlrpc_hello.content }}"
+        quiet: true
+
+    - name: Call system.listMethods over XML-RPC
+      ansible.builtin.uri:
+        url: http://127.0.0.1/xmlrpc.php
+        method: POST
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+          Content-Type: text/xml
+        body: >-
+          <?xml version="1.0"?>
+          <methodCall><methodName>system.listMethods</methodName><params/></methodCall>
+        return_content: true
+        status_code: [200]
+      register: wordpress_xmlrpc_methods
+
+    - name: The XML-RPC system.listMethods response omits system.multicall and pingback.ping
+      ansible.builtin.assert:
+        that:
+          - "'demo.sayHello' in wordpress_xmlrpc_methods.content"
+          - "'system.multicall' not in wordpress_xmlrpc_methods.content"
+          - "'pingback.ping' not in wordpress_xmlrpc_methods.content"
+        fail_msg: "system.listMethods still exposes system.multicall or pingback.ping"
+        quiet: true
+
+    - name: Call system.getCapabilities over XML-RPC
+      ansible.builtin.uri:
+        url: http://127.0.0.1/xmlrpc.php
+        method: POST
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+          Content-Type: text/xml
+        body: >-
+          <?xml version="1.0"?>
+          <methodCall><methodName>system.getCapabilities</methodName><params/></methodCall>
+        return_content: true
+        status_code: [200]
+      register: wordpress_xmlrpc_caps
+
+    - name: The XML-RPC system.getCapabilities response omits system.multicall
+      ansible.builtin.assert:
+        that:
+          - "'xmlrpc' in wordpress_xmlrpc_caps.content"
+          - "'system.multicall' not in wordpress_xmlrpc_caps.content"
+        fail_msg: "system.getCapabilities still advertises system.multicall"
+        quiet: true
+
+    - name: Call system.multicall over XML-RPC
+      ansible.builtin.uri:
+        url: http://127.0.0.1/xmlrpc.php
+        method: POST
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+          Content-Type: text/xml
+        body: >-
+          <?xml version="1.0"?>
+          <methodCall>
+            <methodName>system.multicall</methodName>
+            <params>
+              <param>
+                <value>
+                  <array>
+                    <data>
+                      <value>
+                        <struct>
+                          <member>
+                            <name>methodName</name>
+                            <value><string>demo.sayHello</string></value>
+                          </member>
+                          <member>
+                            <name>params</name>
+                            <value><array><data/></array></value>
+                          </member>
+                        </struct>
+                      </value>
+                    </data>
+                  </array>
+                </value>
+              </param>
+            </params>
+          </methodCall>
+        return_content: true
+        status_code: [200]
+      register: wordpress_xmlrpc_multicall
+
+    - name: The XML-RPC system.multicall method is rejected as non-existent
+      ansible.builtin.assert:
+        that:
+          - "'-32601' in wordpress_xmlrpc_multicall.content"
+          - "'does not exist' in wordpress_xmlrpc_multicall.content"
+          - "'Hello!' not in wordpress_xmlrpc_multicall.content"
+        fail_msg: "system.multicall was not rejected: {{ wordpress_xmlrpc_multicall.content }}"
         quiet: true

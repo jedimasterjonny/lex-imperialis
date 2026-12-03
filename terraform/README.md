@@ -8,8 +8,8 @@ for its non-DNS config (settings and rulesets): canonical-redirect rulesets for 
 three zones, and `emmasedit.com`'s WordPress TLS, security, caching, and
 request-filtering posture — the last a WAF block on backup-file and dotfile
 scans, a WAF challenge on the login/XML-RPC, a per-IP rate limit on the login,
-and Authenticated Origin Pulls so the origin can refuse anything that did not
-come through this edge. Not
+and zone-level Authenticated Origin Pulls (Cloudflare's shared global Origin
+Pull CA, as defence-in-depth alongside the origin IP-range firewall). Not
 every record or setting is managed: an origin IP with no Terraform-visible source,
 or a setting the provider reports read-only (Email Routing, Tiered Cache on Free),
 is left out and noted in the file's header.

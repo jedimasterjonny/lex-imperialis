@@ -197,7 +197,7 @@ resource "cloudflare_ruleset" "emmas_cache" {
     {
       ref         = "bypass_wp_dynamic"
       description = "Never cache wp-admin, login, or logged-in/commenter responses"
-      expression  = "starts_with(http.request.uri.path, \"/wp-admin/\") or http.request.uri.path eq \"/wp-login.php\" or http.cookie contains \"wordpress_logged_in\" or http.cookie contains \"comment_author\" or http.cookie contains \"wp-postpass\""
+      expression  = "http.request.uri.path eq \"/wp-admin\" or starts_with(http.request.uri.path, \"/wp-admin/\") or http.request.uri.path eq \"/wp-login.php\" or starts_with(http.request.uri.path, \"/wp-login.php/\") or http.cookie contains \"wordpress_logged_in\" or http.cookie contains \"comment_author\" or http.cookie contains \"wp-postpass\""
       action      = "set_cache_settings"
       enabled     = true
       action_parameters = {
@@ -231,39 +231,40 @@ resource "cloudflare_ruleset" "emmas_waf" {
     # podman killed it. A minute of downtime, all of it spent serving 404s.
     #
     # path.extension is the LAST extension, so /x.tar.gz matches on "gz" and
-    # /x.sql.bz2 on "bz2"; the dotfile clause takes the extensionless probes
-    # (/.env, /.git/config, /.aws/credentials). /.well-known/ stays exempt: it is
-    # the RFC 8615 namespace, and although caddy issues this zone's certificate
-    # over DNS-01 (every challenge in its journal is dns-01), a block here would
-    # fail an HTTP-01 fallback or a future security.txt silently. Evidence for
-    # the list, from the origin journals since 2026-08-03: nothing matching either
-    # clause has ever returned 2xx, and the only non-404s are WordPress canonical
-    # 301s on the probe paths themselves. zip is an allowed WordPress upload type,
-    # so a media-library archive would be blocked too; none has ever been served.
+    # /x.sql.bz2 on "bz2"; the dotfile clause takes extensionless and nested
+    # dotfile probes (/.env, /.git/config, /wp-content/.htaccess). /.well-known/
+    # stays exempt: it is the RFC 8615 namespace, and although caddy issues this
+    # zone's certificate over DNS-01 (every challenge in its journal is dns-01),
+    # a block here would fail an HTTP-01 fallback or a future security.txt
+    # silently. Evidence for the list, from the origin journals since 2026-08-03:
+    # nothing matching either clause has ever returned 2xx, and the only non-404s
+    # are WordPress canonical 301s on the probe paths themselves. zip is an
+    # allowed WordPress upload type, so a media-library archive would be blocked
+    # too; none has ever been served.
     {
       ref         = "block_backup_and_dotfile_probes"
       description = "Block archive, backup-copy, and dotfile probing; /.well-known/ exempt"
-      expression  = "http.request.uri.path.extension in {\"7z\" \"bz2\" \"gz\" \"rar\" \"sql\" \"tar\" \"tgz\" \"xz\" \"zip\" \"zst\" \"bak\" \"backup\" \"old\"} or (starts_with(http.request.uri.path, \"/.\") and not starts_with(http.request.uri.path, \"/.well-known/\"))"
+      expression  = "http.request.uri.path.extension in {\"7z\" \"bz2\" \"gz\" \"rar\" \"sql\" \"tar\" \"tgz\" \"xz\" \"zip\" \"zst\" \"bak\" \"backup\" \"old\"} or (http.request.uri.path contains \"/.\" and not starts_with(http.request.uri.path, \"/.well-known/\"))"
       action      = "block"
       enabled     = true
     },
     {
       ref         = "challenge_wp_login_post"
       description = "Managed-challenge credential POSTs to wp-login.php; GET renders clean"
-      expression  = "http.request.method eq \"POST\" and http.request.uri.path eq \"/wp-login.php\""
+      expression  = "http.request.method eq \"POST\" and (http.request.uri.path eq \"/wp-login.php\" or starts_with(http.request.uri.path, \"/wp-login.php/\"))"
       action      = "managed_challenge"
       enabled     = true
     },
-    # challenge, not block: the conservative posture — automated brute-force and
-    # pingback/multicall abuse can't solve it, and a hard block is avoided.
-    # Jetpack/WP.com (AS2635) can't solve any challenge, so exclude it inline
-    # (KISS: only one consumer needs the bypass) by ASN — its IPs churn, and an
-    # ASN keeps origin topology out of this public repo.
+    # managed_challenge, not block: the conservative posture — automated
+    # brute-force and pingback/multicall abuse can't solve it, and a hard block
+    # is avoided. Jetpack/WP.com (AS2635) can't solve any challenge, so exclude
+    # exact /xmlrpc.php inline (KISS: only one consumer needs the bypass) by ASN
+    # — its IPs churn, and an ASN keeps origin topology out of this public repo.
     {
       ref         = "challenge_xmlrpc"
-      description = "Challenge xmlrpc.php, excluding Jetpack/WP.com (AS2635)"
-      expression  = "http.request.uri.path eq \"/xmlrpc.php\" and not (http.request.uri.query contains \"for=jetpack\" and ip.src.asnum eq 2635)"
-      action      = "challenge"
+      description = "Managed-challenge xmlrpc.php, excluding Jetpack/WP.com (AS2635)"
+      expression  = "(http.request.uri.path eq \"/xmlrpc.php\" or starts_with(http.request.uri.path, \"/xmlrpc.php/\")) and not (http.request.uri.path eq \"/xmlrpc.php\" and http.request.uri.query contains \"for=jetpack\" and ip.src.asnum eq 2635)"
+      action      = "managed_challenge"
       enabled     = true
     },
   ]
@@ -285,7 +286,7 @@ resource "cloudflare_ruleset" "emmas_ratelimit" {
     {
       ref         = "ratelimit_wp_login"
       description = "Throttle wp-login.php per IP"
-      expression  = "http.request.uri.path eq \"/wp-login.php\""
+      expression  = "http.request.uri.path eq \"/wp-login.php\" or starts_with(http.request.uri.path, \"/wp-login.php/\")"
       action      = "block"
       enabled     = true
       ratelimit = {
@@ -300,12 +301,15 @@ resource "cloudflare_ruleset" "emmas_ratelimit" {
 
 # --- Authenticated Origin Pulls ---
 
-# Make Cloudflare present its Origin Pull client certificate on every connection
-# to rogue-trader, which caddy then requires (roles/wordpress's
-# wordpress_origin_pull). firewall-rogue-trader.tf already narrows callers to
-# Cloudflare's published ranges, but those ranges are shared by every Cloudflare
-# account: without this, anyone who learns the origin IP can proxy their own zone
-# at it and walk past the WAF and rate limit above.
+# Make Cloudflare present its shared global Origin Pull client certificate on
+# every connection to rogue-trader, which caddy then requires (roles/wordpress's
+# wordpress_origin_pull). Because zone-level tls_client_auth uses Cloudflare's
+# global Origin Pull CA (shared across all Cloudflare accounts, not exclusive to
+# this zone), this is defence-in-depth alongside firewall-rogue-trader.tf's
+# IP-range filter rather than tenant-exclusive origin auth (which would need
+# per-hostname AOP with a custom CA). Configuring client_auth in caddy also
+# enforces SNI/Host agreement, rejecting mismatched-SNI requests from foreign
+# Cloudflare zones.
 #
 # Zone-level, so it covers the apex and www alike. Turning it off while the
 # origin still demands the certificate takes the site down — every request 520s.

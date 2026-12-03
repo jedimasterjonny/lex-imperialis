@@ -10,11 +10,12 @@ wordpress_domains:
 # plain HTTP with no ACME.
 wordpress_tls: true
 
-# Require Cloudflare's Authenticated Origin Pulls client certificate on the TLS
-# handshake, so only the edge can reach the site and a leaked origin IP buys
-# nothing. Needs wordpress_tls, and the zone's own AOP setting on first — turned
-# on here while the edge still sends no certificate takes the site down. Off by
-# default: it locks out every caller that is not Cloudflare.
+# Require Cloudflare's global Authenticated Origin Pulls client certificate on
+# the TLS handshake (defence-in-depth alongside the IP-range firewall; also
+# makes Caddy enforce SNI/Host agreement). Needs wordpress_tls, and the zone's
+# own tls_client_auth setting on first — turned on here while the edge still
+# sends no certificate takes the site down. Off by default: it locks out every
+# caller that is not Cloudflare.
 wordpress_origin_pull: false
 
 # Container only: the site's own timezone is a database option, so this moves log
