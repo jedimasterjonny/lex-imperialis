@@ -105,6 +105,14 @@
       no_log: true
       notify: Restart wireguard for arr
 
+    - name: Install the wireguard readiness script
+      ansible.builtin.copy:
+        src: arr-wireguard-ready
+        dest: /usr/local/sbin/arr-wireguard-ready
+        owner: root
+        group: root
+        mode: "0755"
+
     # Re-points the peer when the provider retires the pool member the tunnel
     # resolved at start; files/arr-wireguard-refresh carries the reasoning.
     - name: Install the tooling the wireguard endpoint refresh needs
@@ -256,6 +264,19 @@
   become: true
   when: "'transmission' in arr_enabled"
   notify: Restart transmission for arr
+
+# Runs in wireguard's /custom-cont-init.d ahead of svc-wireguard so non-tunnel
+# egress over eth0 is blocked even if wg-quick fails on boot or wg0 later drops.
+- name: Deploy wireguard's kill-switch init script
+  ansible.builtin.copy:
+    src: wireguard-killswitch.sh
+    dest: "{{ arr_wireguard_killswitch_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: "'wireguard' in arr_enabled"
+  notify: Restart wireguard for arr
 
 # A daily timer catalogs the music library into the standing beets DB so it
 # tracks what lidarr adds — catalog only, no re-tag and no media writes. The
