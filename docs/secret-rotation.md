@@ -154,7 +154,7 @@ with the mint → `ansible-vault edit` → verify → revoke order.
 will not catch a Hetzner token minted read-only or a Cloudflare token short a
 ruleset permission, and it never touches the CI copies — so land a real terraform
 change and watch that apply go green before revoking. Run
-`tofu -chdir=terraform init` first: a merged provider bump leaves `.terraform/`
+`make tofu-init` first: a merged provider bump leaves `.terraform/`
 stale, and a `Required plugins`/`invalid_grant` failure there is that or expired
 gcloud ADC, not the new token.
 
