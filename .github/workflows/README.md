@@ -215,8 +215,9 @@ the apply replays, so no PR can read one. No workflow holds a vault password: th
 Ansible vault is operator-only. State (GCS) and GCP are keyless via Workload Identity Federation —
 a PR impersonates the read-only `tofu-plan` SA (which can read state but not write
 it), a merge the write `tofu-apply` SA. Fork PRs skip the plan cleanly (they can't
-read the repo-secret plan tokens or mint the WIF token). `terraform/README.md`
-covers the OpenTofu config itself.
+read the repo-secret plan tokens or mint the WIF token). The `plan` job sets
+`GODEBUG=tlsmlkem=1`; `terraform/README.md` says why, and covers the OpenTofu
+config itself.
 
 ### terraform-gate
 

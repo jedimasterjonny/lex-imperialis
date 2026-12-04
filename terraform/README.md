@@ -71,7 +71,7 @@ tokens are `Segmentum Obscurus` environment secrets):
 OpenTofu builds with `tlsmlkem=0`, so without `GODEBUG=tlsmlkem=1` tofu core —
 the state backend, the token exchange, the registry — offers no X25519MLKEM768
 key share; the provider plugins already do. Every credentialed `tofu` run needs
-it until `go version -m "$(command -v tofu)"` no longer
+it, locally and in CI, until `go version -m "$(command -v tofu)"` no longer
 shows `tlsmlkem=0`.
 
 The Google provider reads credentials by execution context: locally it uses your
