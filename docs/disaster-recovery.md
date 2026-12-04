@@ -262,8 +262,8 @@ throwaway, never on this server.** So step 7 is mandatory, not optional, and ste
    and rescue mode is on the same closed port. Then `make tofu-apply`: it
    attaches the firewall, and from zero it also re-points the A/AAAA records at
    the new IP. That runs locally, so it needs `tofu`, `gcloud`, a current
-   `gcloud auth application-default login` and a prior `tofu -chdir=terraform
-   init`; see [`terraform/README.md`](../terraform/README.md).
+   `gcloud auth application-default login` and a prior `make tofu-init`; see
+   [`terraform/README.md`](../terraform/README.md).
 4. The play does not wait on this path. The rehearsal came back up on its own —
    `hcloud server poweron rogue-trader` if this one does not. Then drop the
    old host keys, which went with the disk, and confirm it is up in one step:

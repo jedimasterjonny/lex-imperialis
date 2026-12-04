@@ -61,11 +61,18 @@ tokens are `Segmentum Obscurus` environment secrets):
 
     export TF_VAR_cloudflare_api_token="$(bin/vault-var.sh terraform_cloudflare_api_token)"
     export TF_VAR_hcloud_token="$(bin/vault-var.sh hcloud_token_emmas_edit)"
+    export GODEBUG=tlsmlkem=1
     tofu -chdir=terraform init
     tofu -chdir=terraform plan
 
 `TF_VAR_hcloud_token` is the emmas-edit project's Hetzner token — it backs the
 `hcloud_server` data source and `vpc-firewall` above.
+
+OpenTofu builds with `tlsmlkem=0`, so without `GODEBUG=tlsmlkem=1` tofu core —
+the state backend, the token exchange, the registry — offers no X25519MLKEM768
+key share; the provider plugins already do. Every credentialed `tofu` run needs
+it, locally and in CI, until `go version -m "$(command -v tofu)"` no longer
+shows `tlsmlkem=0`.
 
 The Google provider reads credentials by execution context: locally it uses your
 own Application Default Credentials — run `gcloud auth application-default login`
@@ -103,8 +110,9 @@ Gates (also enforced in CI and pre-commit):
     tflint --chdir=terraform      # bundled terraform ruleset; see .tflint.hcl
 
 `make tofu-fmt` / `tofu-validate` / `tofu-lint` wrap these (fmt writes); `make
-tofu-plan` / `tofu-apply` reach GCS state through your ADC, sourcing the two
-provider tokens from the vault via `bin/vault-var.sh`.
+tofu-init` / `tofu-plan` / `tofu-apply` set `GODEBUG` and reach GCS state
+through your ADC, plan and apply sourcing the two provider tokens from the vault
+via `bin/vault-var.sh`.
 
 PRs touching `terraform/` (or this workflow) get a `tofu plan` in CI
 (`.github/workflows/terraform.yml`), posted as a PR comment; a merge to main

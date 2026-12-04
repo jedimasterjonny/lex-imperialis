@@ -44,7 +44,7 @@ PLAY ?= scholam
 # remote ones converge concurrently; any other PLAY is one host, run directly.
 FLEET_RUN = $(if $(filter site,$(PLAY)),bin/fleet-apply.sh,ansible-playbook playbooks/$(PLAY).yml)
 
-.PHONY: lint ansible-lint yamllint codespell ruff setup hooks pre-commit converge verify destroy test test-vm test-hetzner destroy-hetzner check apply tofu-fmt tofu-validate tofu-lint tofu-plan tofu-apply packer-fmt packer-validate image hugo-serve hugo-build
+.PHONY: lint ansible-lint yamllint codespell ruff setup hooks pre-commit converge verify destroy test test-vm test-hetzner destroy-hetzner check apply tofu-fmt tofu-validate tofu-lint tofu-init tofu-plan tofu-apply packer-fmt packer-validate image hugo-serve hugo-build
 
 # ansible-lint last: it is ~107s against yamllint's 3.5s and codespell's 0.4s,
 # so running the cheap gates first surfaces their failures in seconds rather
@@ -133,11 +133,19 @@ tofu-lint:
 # from the vault via bin/vault-var.sh. See terraform/README.md.
 TOFU_VAULT_TOKENS = TF_VAR_cloudflare_api_token="$$(bin/vault-var.sh terraform_cloudflare_api_token)" TF_VAR_hcloud_token="$$(bin/vault-var.sh hcloud_token_emmas_edit)"
 
+# OpenTofu builds with tlsmlkem=0, so tofu core — the state backend, the ADC
+# token exchange, the registry — offers no X25519MLKEM768 key share unless told
+# to. The provider plugins are separate binaries and already do.
+TOFU = GODEBUG=tlsmlkem=1 tofu -chdir=terraform
+
+tofu-init:
+	$(TOFU) init
+
 tofu-plan:
-	$(TOFU_VAULT_TOKENS) tofu -chdir=terraform plan
+	$(TOFU_VAULT_TOKENS) $(TOFU) plan
 
 tofu-apply:
-	$(TOFU_VAULT_TOKENS) tofu -chdir=terraform apply
+	$(TOFU_VAULT_TOKENS) $(TOFU) apply
 
 # Packer (packer/); the local forms of the gates, as the tofu targets are —
 # packer-fmt writes where the hook checks. image builds rogue-trader's MicroOS
