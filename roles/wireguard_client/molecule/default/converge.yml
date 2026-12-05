@@ -5,7 +5,8 @@
     # A synthetic tunnel definition with throwaway keys. Every value differs from
     # the role's defaults, so an assertion cannot pass on a default that happens
     # to match; AllowedIPs and DNS carry the comma-separated form the keyfile has
-    # to render as semicolons.
+    # to render as semicolons. The psk platform adds a PresharedKey, in the
+    # canonical base64 NetworkManager requires of one.
     - name: Apply the wireguard_client role
       ansible.builtin.include_role:
         name: wireguard_client
@@ -22,3 +23,6 @@
           AllowedIPs = 10.9.0.0/16, 172.31.0.0/16
           Endpoint = tunnel.example.com:51821
           PersistentKeepalive = 25
+          {% if 'psk' in group_names %}
+          PresharedKey = EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE=
+          {% endif %}
