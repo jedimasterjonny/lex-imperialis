@@ -68,6 +68,24 @@
         fail_msg: "the peer section is missing, mis-keyed, or did not convert AllowedIPs to semicolons"
         quiet: true
 
+    # Without the flags line NetworkManager never hands the key to the kernel.
+    - name: A definition with a PresharedKey renders it as a key the profile stores and requires
+      ansible.builtin.assert:
+        that:
+          - "'preshared-key=EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE=' in wireguard_client_profile_lines"
+          - "'preshared-key-flags=0' in wireguard_client_profile_lines"
+        fail_msg: "the peer section does not carry the parsed preshared key with preshared-key-flags=0"
+        quiet: true
+      when: "'psk' in group_names"
+
+    - name: A definition without a PresharedKey renders no preshared-key line
+      ansible.builtin.assert:
+        that:
+          - "'preshared-key' not in (wireguard_client_profile.content | b64decode)"
+        fail_msg: "the profile carries a preshared-key line its tunnel definition never supplied"
+        quiet: true
+      when: "'psk' not in group_names"
+
     # dns-priority below NetworkManager's default of 100 keeps the tunnel's
     # resolver first while the public interface's stays behind it as the fallback
     # that lets a re-activation resolve the peer at all.
@@ -144,3 +162,34 @@
       failed_when: >-
         wireguard_client_refresh_journal.rc != 0
         or wireguard_client_refresh_journal.stdout | length > 0
+
+    # The fixture key with its last character changed is still 44 characters of
+    # base64, so nothing but the canonical-form rule rejects it. The fail behind
+    # the role lands an accepted key in the rescue under another task's name.
+    - name: A malformed PresharedKey stops the run before the profile is rendered
+      block:
+        - name: Apply the role with a non-canonical PresharedKey
+          ansible.builtin.include_role:
+            name: wireguard_client
+          vars:
+            wireguard_client_conf: |
+              [Interface]
+              PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+              Address = 10.9.9.2/32
+
+              [Peer]
+              PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+              AllowedIPs = 10.9.0.0/16
+              Endpoint = tunnel.example.com:51821
+              PresharedKey = EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEF=
+
+        - name: The role accepted the malformed key
+          ansible.builtin.fail:
+            msg: "the role rendered a profile from a PresharedKey NetworkManager would drop"
+      rescue:
+        - name: The run stopped at the PresharedKey assertion
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'A PresharedKey in the tunnel definition is a well-formed key'
+            fail_msg: "the run did not stop at the role's PresharedKey assertion"
+            quiet: true

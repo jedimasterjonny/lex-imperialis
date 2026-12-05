@@ -19,11 +19,19 @@ Variables in `defaults/main.yml`: `wireguard_client_packages`,
 `wireguard_client_conf` is a `wg-quick` config, parsed in `vars/main.yml`. Taking
 wg-quick's own format is deliberate: the private key keeps one copy in the vault,
 and `/etc/wireguard/<iface>.conf` stays valid, so re-enabling `wg-quick@<iface>`
-is a working rollback. The role never deletes that file. One `Address` is
-supported; `AllowedIPs` and `DNS` may be comma-separated.
+is a working rollback. The role never writes or deletes that file, so a re-key
+has to be copied into it by hand before the rollback will handshake. One
+`Address` is supported; `AllowedIPs` and `DNS` may be comma-separated.
 
 A missing `PrivateKey`, `Address`, `PublicKey`, `AllowedIPs` or `Endpoint` fails
 the run rather than rendering a profile with a hole in it.
+
+`PresharedKey` is optional. When present the peer section carries it with
+`preshared-key-flags=0`: a peer's flags default to not-required, under which
+NetworkManager loads the key and never hands it to the kernel. A `PresharedKey`
+line that does not yield the canonical base64 of a 32-byte key fails the run:
+NetworkManager drops such a key but keeps the flags, leaving a profile that
+requires a secret it does not hold. Adding, changing or removing it is a re-key.
 
 ## Refresh
 
@@ -69,8 +77,7 @@ it up with the new profile already in force, so the activation is skipped.
 
 Activation flaps the interface, so a rotation driven over this tunnel re-keys
 the path it is running on, and a key the peer does not yet accept does not come
-back. Rotate at the host's public address, in the order `docs/secret-rotation.md`
-gives.
+back. Rotate at the host's public address, as `docs/secret-rotation.md` has it.
 
 ## DNS priority
 
@@ -109,8 +116,11 @@ fails open, silently.
 ## What the container tier cannot test
 
 The molecule scenario has no NetworkManager and no `wg0`, so it covers the
-rendered profile, the units and the refresh script's guards. Activation and the
-handover are gated on state a container never reaches; they are exercised on the
-host. The `libvirt`/`hetzner` tiers the retired role carried are gone with it:
-they existed to test `wg-quick` under enforcing SELinux, and neither the
-confinement nor the policy module survives.
+rendered profile, the `PresharedKey` check, the units and the refresh script's
+guards. Activation and the handover are gated on state a container never
+reaches; they are exercised on the host. Nor can it show a preshared key
+reaching the kernel: the `psk` platform asserts the two keyfile lines, whose
+effect was measured on the host with a throwaway profile. The `libvirt`/`hetzner`
+tiers the retired role carried are gone with it: they existed to test `wg-quick`
+under enforcing SELinux, and neither the confinement nor the policy module
+survives.
