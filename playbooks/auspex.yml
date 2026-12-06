@@ -23,27 +23,26 @@
     # scraper is the Prometheus on this host. Loopback would keep them off the network
     # entirely, but it also makes their instance label `localhost:9100`, which is
     # what every alert about this host would then be titled — ambiguous on a
-    # four-host fleet at the moment it matters most. The exposure is the one the
-    # fleet already accepts on two other hosts.
+    # four-host fleet at the moment it matters most. firewalld below keeps both
+    # ports closed to the LAN while local host-networked Prometheus still reaches
+    # them over loopback (lo).
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
     cadvisor_listen_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
     # Openings beyond the ssh baseline the firewalld role already carries. 9090 so
     # Grafana on solar can query this Prometheus; 3001 so solar's caddy and
-    # homepage reach Uptime Kuma; 9100 and 8080 for the exporters above, which
-    # bind the LAN address and so need the port even though their scraper is
-    # local.
+    # homepage reach Uptime Kuma.
     firewalld_ports:
       - 9090/tcp
       - 3001/tcp
-      - 9100/tcp
-      - 8080/tcp
-    # Alertmanager's unauthenticated API is no longer needed fleet-wide since the
-    # NAS's Prometheus went away. solar's Homepage Alertmanager tile still probes
-    # auspex:9093/-/healthy, so close 9093/tcp globally and scope it to solar via
-    # rich rule. auspex's own host-networked Prometheus reaches auspex:9093 over
-    # loopback (lo), which firewalld accepts ahead of zone rules.
+    # Close local-only and narrowly-scoped ports globally: 9100/tcp and 8080/tcp
+    # are scraped only by local host-networked Prometheus over lo, which firewalld
+    # accepts ahead of zone rules. 9093/tcp is likewise reached locally over lo by
+    # Prometheus and scoped to solar alone via rich rule below for Homepage's
+    # Alertmanager tile.
     firewalld_disabled_ports:
       - 9093/tcp
+      - 9100/tcp
+      - 8080/tcp
     # roles/firewalld never prunes old rich rules, so if solar's DHCP lease ever
     # changes the previous rule must be removed by hand.
     firewalld_rich_rules:
