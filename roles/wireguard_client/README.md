@@ -16,12 +16,9 @@ Variables in `defaults/main.yml`: `wireguard_client_packages`,
 
 ## Input format
 
-`wireguard_client_conf` is a `wg-quick` config, parsed in `vars/main.yml`. Taking
-wg-quick's own format is deliberate: the private key keeps one copy in the vault,
-and `/etc/wireguard/<iface>.conf` stays valid, so re-enabling `wg-quick@<iface>`
-is a working rollback. The role never writes or deletes that file, so a re-key
-has to be copied into it by hand before the rollback will handshake. One
-`Address` is supported; `AllowedIPs` and `DNS` may be comma-separated.
+`wireguard_client_conf` is a `wg-quick` config, parsed in `vars/main.yml` rather
+than restated as discrete variables, so the private key keeps one copy in the
+vault. One `Address` is supported; `AllowedIPs` and `DNS` may be comma-separated.
 
 A missing `PrivateKey`, `Address`, `PublicKey`, `AllowedIPs` or `Endpoint` fails
 the run rather than rendering a profile with a hole in it.
@@ -92,10 +89,10 @@ revive it. The refresh script's own `dig` uses a public resolver for the same
 reason, but it only decides *whether* to act; NetworkManager still has to resolve
 the name itself.
 
-## Handover and rollback
+## Handover
 
 `wg-quick` and NetworkManager cannot both own the interface, so the switch is one
-step. If NetworkManager cannot bring the tunnel up, the role re-enables
+step. If NetworkManager cannot bring the tunnel up, that step re-enables
 `wg-quick` immediately: on a public VPS reached only through this tunnel, a
 failed handover otherwise strands the host behind a serial console.
 

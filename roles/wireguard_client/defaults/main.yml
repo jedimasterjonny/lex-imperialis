@@ -8,9 +8,9 @@ wireguard_client_interface: wg0
 
 # The tunnel definition, in wg-quick's own format, supplied from the vault. It is
 # parsed into the NetworkManager keyfile in vars/main.yml rather than restated as
-# discrete variables so the private key keeps exactly one copy in the vault, and
-# so /etc/wireguard/<iface>.conf stays a usable rollback artefact. Empty by
-# default so molecule runs with no vault; the scenario supplies a fixture.
+# discrete variables so the private key keeps exactly one copy in the vault.
+# Empty by default so molecule runs with no vault; the scenario supplies a
+# fixture.
 wireguard_client_conf: ""
 
 # Pinned rather than left for NetworkManager to derive: a stable UUID makes a

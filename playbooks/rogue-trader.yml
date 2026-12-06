@@ -24,10 +24,6 @@
     # first full mirror can exceed four hours; pause the timer for that one run
     # rather than schedule around a one-off.
     autoupdate_oncalendar: "Wed *-*-* 07:00:00"
-    # The tunnel definition, in wg-quick's format. It stays in that format because
-    # the same text is what /etc/wireguard/wg0.conf holds, so re-enabling
-    # wg-quick@wg0 remains a working rollback from a NetworkManager that will not
-    # bring the tunnel up — and the private key keeps one copy in the vault.
     wireguard_client_conf: "{{ rogue_trader_wireguard_conf }}"
     # podman_backup writes to the xenos share; mount it from the NAS. No arr
     # stack here, so scriptorum stays unmounted. The backup runs as root, which
