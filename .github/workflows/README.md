@@ -207,11 +207,13 @@ through — the coupling that matters, since renovate automerges minor/patch bum
 with no human reading the plan. The weekly run plans `main` against live infra
 and fails on any drift.
 
-The Cloudflare/Hetzner provider tokens split by privilege: a PR plans with
+The Cloudflare/Hetzner/GitHub provider tokens split by privilege: a PR plans with
 read-only counterparts held as plain repo secrets (a PR that grabbed them still
 can't mutate), while the write tokens live in the main-only `Segmentum Obscurus`
 environment, reached only on a push — the push plan bakes them into the saved plan
-the apply replays, so no PR can read one. No workflow holds a vault password: the
+the apply replays, so no PR can read one. Vercel has no read-only scope, so its one
+token, `VERCEL_API_TOKEN`, is a plain repo secret that can write: any same-repo PR
+can read it. No workflow holds a vault password: the
 Ansible vault is operator-only. State (GCS) and GCP are keyless via Workload Identity Federation —
 a PR impersonates the read-only `tofu-plan` SA (which can read state but not write
 it), a merge the write `tofu-apply` SA. Fork PRs skip the plan cleanly (they can't

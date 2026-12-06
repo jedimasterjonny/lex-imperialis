@@ -24,3 +24,13 @@ provider "google-beta" {
   user_project_override = true
   billing_project       = "jonnyoc-website"
 }
+
+# A personal Hobby account has no team, so no team_id.
+provider "vercel" {
+  api_token = var.vercel_api_token
+}
+
+provider "github" {
+  owner = local.github_owner
+  token = var.github_token
+}

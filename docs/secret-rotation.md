@@ -158,8 +158,8 @@ Resolved from the vault at run time by `bin/vault-var.sh`, so one
 with the mint → `ansible-vault edit` → verify → revoke order.
 
 `make tofu-plan` proves only that the new value authenticates and can **read**. It
-will not catch a Hetzner token minted read-only or a Cloudflare token short a
-ruleset permission, and it never touches the CI copies — so land a real terraform
+will not catch a Hetzner token or GitHub PAT minted read-only, nor a Cloudflare
+token short a ruleset permission, and it never touches the CI copies — so land a real terraform
 change and watch that apply go green before revoking. Run
 `make tofu-init` first: a merged provider bump leaves `.terraform/`
 stale, and a `Required plugins`/`invalid_grant` failure there is that or expired
@@ -172,20 +172,29 @@ in the same pass or the next run authenticates with the revoked token.
 | --- | --- | --- | --- |
 | `terraform_cloudflare_api_token` | Cloudflare token over jonnyoc.uk, jonnyoc.co.uk and emmasedit.com — Zone: DNS Edit, Zone Settings Edit, Single Redirect Edit, Zone WAF Edit, Cache Rules Edit, SSL and Certificates Edit, and Account: Workers R2 Storage Edit | `gh secret set CLOUDFLARE_APPLY_API_TOKEN --env 'Segmentum Obscurus'` | `make tofu-plan`, then a real apply |
 | `hcloud_token_emmas_edit` | Hetzner Read&Write token, **emmas-edit** project | `gh secret set HCLOUD_APPLY_TOKEN --env 'Segmentum Obscurus'` | `make tofu-plan` |
+| `terraform_vercel_api_token` | Vercel token, personal account scope | `gh secret set VERCEL_API_TOKEN` | `make tofu-plan`, then `gh workflow run terraform.yml` |
+| `terraform_github_token` | Fine-grained PAT on `jedimasterjonny/exactis` only — Administration: Read and write | `gh secret set GH_APPLY_TOKEN --env 'Segmentum Obscurus'` | `make tofu-plan`; only an apply that changes the exactis repo proves write |
 | `hcloud_token` | Hetzner Read&Write token, **molecule test** project | `gh secret set MOLECULE_HCLOUD_TOKEN` | `make test-hetzner ROLE=motd` |
 
-The read-only `CLOUDFLARE_PLAN_API_TOKEN` and `HCLOUD_PLAN_TOKEN` repo secrets
-have no vault copy — mint and `gh secret set` them alone. They serve every
+The read-only `CLOUDFLARE_PLAN_API_TOKEN`, `HCLOUD_PLAN_TOKEN` and `GH_PLAN_TOKEN`
+(fine-grained PAT on `jedimasterjonny/exactis` only, Administration: Read) repo
+secrets have no vault copy — mint and `gh secret set` them alone. They serve every
 non-push event, not just PR plans: `workflow_dispatch` and the weekly drift check
 too. They must mirror the write tokens' scope in *read* form, because a plan
-refreshes rulesets, zone settings, DNSSEC, the R2 bucket and the Hetzner firewall
-— DNS read alone is not enough. Verify with `gh workflow run terraform.yml`, not by re-running
+refreshes rulesets, zone settings, DNSSEC, the R2 bucket, the Hetzner firewall
+and the exactis repo — DNS read alone is not enough. Verify with `gh workflow run terraform.yml`, not by re-running
 an open PR: `discover` skips the plan job for any PR whose non-`.md` diff misses
 `terraform/`, and the gate still reports green.
 
-The two `--env 'Segmentum Obscurus'` rows need Environments: write on the workstation PAT —
+Vercel has no read-only scope, so `VERCEL_API_TOKEN` is the one CI copy for every
+event: a write token any same-repo PR can read. The two GitHub PATs and the
+Vercel token, if minted with an expiry, rotate on that calendar as well as on
+exposure. Mint the PATs together so one date covers both: an expired token fails
+the whole plan, not just exactis's resources.
+
+The `--env 'Segmentum Obscurus'` rows need Environments: write on the workstation PAT —
 without it `gh secret set --env` 403s on the public-key fetch it must make first.
-Grant it, or set those two in Settings → Environments → Segmentum Obscurus.
+Grant it, or set those in Settings → Environments → Segmentum Obscurus.
 
 `hcloud_token_emmas_edit` has the widest reach — every OpenTofu run (including the
 `hcloud_server` data source behind the emmasedit apex, and rogue-trader's
@@ -253,6 +262,6 @@ Secrets that are not in the vault:
 
 - **The Cloudflare WordPress plugin's purge token** (emmasedit.com) — an API token over that one zone with Zone → Cache Purge: Purge and Zone → Zone: Read, held in `wp_options` on rogue-trader as `cloudflare_api_key` (with `cloudflare_api_email` beside it) and nowhere else. Not in the vault, and not `terraform_cloudflare_api_token` reused: it exists so the plugin's "Auto Purge Content On Update" can clear the HTML that `terraform/edge-emmasedit-com.tf`'s `cache_html` rule holds at the edge for two hours, and a leak lets someone empty that cache and read zone metadata, nothing more. Rotate by minting the replacement in the Cloudflare dashboard, pasting it into wp-admin → Settings → Cloudflare after the plugin's own Log out, then deleting the old token — minting does not revoke. The daily database dump carries it into the restic repos, so a restore brings it back and a rotation needs no repo change.
 
-- **The workstation's gcloud ADC** (`~/.config/gcloud/application_default_credentials.json`) — an org-owner refresh token the GCS state backend and the google providers authenticate as for any *local* `tofu` run. Keyless CI covers CI, not this. Rotate with `gcloud auth application-default login`, revoke with `... revoke`. A plan erroring `invalid_grant` on `google_project.*` while the Cloudflare and Hetzner diff prints above it is a stale login, not a rotation failure.
+- **The workstation's gcloud ADC** (`~/.config/gcloud/application_default_credentials.json`) — an org-owner refresh token the GCS state backend and the google providers authenticate as for any *local* `tofu` run. Keyless CI covers CI, not this. Rotate with `gcloud auth application-default login`, revoke with `... revoke`. A plan erroring `invalid_grant` on `google_project.*` while the provider diff prints above it is a stale login, not a rotation failure.
 
 - **`/etc/arr/recyclarr.env`** (solar) — the API key recyclarr's server demands for its own HTTP API, minted by the `arr` role on first converge rather than vaulted because nothing outside the container reads it. The API port is unproxied but sits on `caddy.network`, so the key is what stops anything else on that network driving a sync or reading the config through it. Rotate by deleting the file and re-applying: the role writes a fresh key and the handler recreates the container. There is no second half to update, and no window to get wrong.
