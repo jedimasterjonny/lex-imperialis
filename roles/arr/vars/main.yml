@@ -93,7 +93,7 @@ arr_apps:
     healthcheck:
       cmd: curl -fsS http://127.0.0.1:8191/health
   beets:
-    image: lscr.io/linuxserver/beets:2.14.1@sha256:eda7a1a41db7249c777c0972f783abf6446a42e26f2916a413cf4ae8baf9dabf
+    image: lscr.io/linuxserver/beets:2.15.0@sha256:2744bef471b92c01f9868dc7c3b9838933cccf137388ef82935f63c29e9b4f47
     uid: 1040
     caps: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
     port: 8337
