@@ -6,7 +6,7 @@ dev_tflint_version: "v0.66.0"
 # Pinned to the version the Firebase deploy workflows npx
 # (.github/workflows/firebase-hosting-*.yml), kept in sync by one renovate custom
 # manager. See roles/dev/README.md.
-dev_firebase_tools_version: "15.38.0"
+dev_firebase_tools_version: "15.38.1"
 
 # Boot-start Remote Control user units, one per CLI; each is a template of the
 # same name.
