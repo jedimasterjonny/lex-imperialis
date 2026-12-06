@@ -56,22 +56,27 @@
     wordpress_domains:
       - emmasedit.com
       - www.emmasedit.com
-    # Only Cloudflare reaches the site: caddy requires the edge's Authenticated
-    # Origin Pulls certificate on the handshake. The Hetzner cloud firewall
-    # (terraform's vpc-firewall) already narrows 80/443 to Cloudflare's published
-    # ranges, but every Cloudflare account shares them, so the origin IP alone
-    # would otherwise buy a way past the zone's WAF challenge and login rate
-    # limit. The zone setting that makes the edge send that certificate is
+    # Caddy requires Cloudflare's shared global Origin Pull client certificate
+    # (valid across Cloudflare accounts, not exclusive to this zone) as
+    # defence-in-depth alongside terraform's vpc-firewall (which narrows 443 to
+    # Cloudflare's published ranges), while making Caddy enforce SNI/Host
+    # agreement. The zone setting that makes the edge send that certificate is
     # terraform's (edge-emmasedit-com.tf) and must already be live — applying
     # this first takes the site down.
     wordpress_origin_pull: true
     wordpress_db_password: "{{ rogue_trader_wordpress_db_password }}"
     wordpress_db_root_password: "{{ rogue_trader_wordpress_db_root_password }}"
-    # 80/443 for the public site. SSH is not opened here; a rich rule below
-    # scopes it to the LAN subnet instead.
+    # 443 for the public site; Cloudflare terminates HTTP->HTTPS at the edge.
+    # SSH is scoped to the LAN subnet via rich rule below.
     firewalld_services:
-      - http
       - https
+    # Drop unused http unconditionally, and remove stock ssh only when converging
+    # over the WireGuard tunnel (192.168.3.4). On a cold rebuild driven at the
+    # public address (-e ansible_host=<public IPv4>), this leaves stock ssh open
+    # until step 6's tunnel apply closes it; on a WG re-key (where stock ssh is
+    # already closed and an ad-hoc WAN rich rule carries the converge), it skips
+    # the ssh removal while converging at the public IP.
+    firewalld_disabled_services: "{{ ['http'] + (['ssh'] if ansible_host | default('') == '192.168.3.4' else []) }}"
     # node_exporter and cadvisor bind the WireGuard address only, so the public
     # interface never exposes them. The scrape rides the WG tunnel but arrives
     # with the LAN source (the router forwards it without NAT), so the ports are
@@ -122,9 +127,9 @@
   roles:
     - common
     - sshd
-    # WireGuard client: http/https public, SSH scoped to the LAN (rich rule
-    # above). The tunnel initiates outbound to the router, so its return traffic
-    # rides conntrack — no inbound 51820/udp needed.
+    # WireGuard client: https public, SSH scoped to the LAN (rich rule above).
+    # The tunnel initiates outbound to the router, so its return traffic rides
+    # conntrack — no inbound 51820/udp needed.
     - firewalld
     # The WireGuard tunnel, run by NetworkManager, plus the refresh that keeps it
     # up across a home WAN-IP change. NFS and the metrics binds below ride it.

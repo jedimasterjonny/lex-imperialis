@@ -209,10 +209,10 @@ plan the rule until step 3 has created one — merge it then, before the apply,
 not never. The rule is deferred on that path, not unneeded.
 
 The host firewall goes the other way. The stock `public` zone ships the `ssh`
-service and `roles/firewalld` only ever adds, so the removal that scopes SSH to
-the LAN here was made by hand (`02c0de6`) and dies with the disk: the box comes
-back accepting SSH from anything that reaches it. That is why the converge
-cannot lock itself out at this layer, and why step 6 puts the removal back.
+service, and `playbooks/rogue-trader.yml` declaratively disables `http` and —
+only when converging over the WireGuard tunnel (`192.168.3.4`) — stock `ssh`.
+Step 5 converges at `<public IPv4>`, so it leaves stock `ssh` open and cannot
+lock itself out at this layer; step 6 re-applies over the tunnel to close it.
 
 **The rebuild path destroys the disk, and it has been exercised once — on a
 throwaway, never on this server.** So step 7 is mandatory, not optional, and step
@@ -285,15 +285,14 @@ throwaway, never on this server.** So step 7 is mandatory, not optional, and ste
 6. Close the rebuild's openings. Everything here removes the public path, so
    confirm the tunnel carries you first — `ssh ansible@192.168.3.4 true`. The
    temporary inbound-22 rule goes back out through terraform, merged and applied
-   by CI like any other change. Then restore the SSH scoping the disk took with
-   it, and re-pin the reconciler on the host keys the rebuild replaced:
+   by CI like any other change. Then converge over the tunnel so
+   `playbooks/rogue-trader.yml` removes stock `ssh`, verify the active
+   services, and re-pin the reconciler on the host keys the rebuild replaced:
 
    ```bash
-   # on rogue-trader
-   sudo firewall-cmd --permanent --remove-service=ssh
-   sudo firewall-cmd --reload
-   sudo firewall-cmd --list-services  # dhcpv6-client http https — the reload makes runtime match
    # on scholam
+   make apply PLAY=rogue-trader
+   ssh ansible@192.168.3.4 sudo firewall-cmd --list-services  # dhcpv6-client https (no http or ssh)
    sudo ssh-keygen -f /etc/arbites/ssh/known_hosts -R 192.168.3.4
    sudo sh -c 'ssh-keyscan -H 192.168.3.4 >>/etc/arbites/ssh/known_hosts'
    ```

@@ -124,11 +124,11 @@ public address, never over the tunnel:
    the storage-box forward and both exporter binds recover, then remove the old
    peer on the router. The forward fails silently — its socket sets `FreeBind` —
    so check it rather than waiting to be told.
-5. Revoke both openings from step 1 explicitly — `roles/firewalld` only ever
-   adds, so re-converging without the rich rule leaves it in place. Read the rule
-   back from `--list-rich-rules` rather than retyping it: if the WAN address moved
-   mid-procedure, retyping revokes nothing and leaves a stranger's address
-   admitted. The terraform half is another PR and merge.
+5. Revoke both openings from step 1 explicitly — `roles/firewalld` never removes
+   ad-hoc rich rules, so re-converging without the rich rule leaves it in place.
+   Read the rule back from `--list-rich-rules` rather than retyping it: if the
+   WAN address moved mid-procedure, retyping revokes nothing and leaves a
+   stranger's address admitted. The terraform half is another PR and merge.
 6. Merge the re-encrypted vault, confirm `main` carries it, then
    `sudo rm /var/lib/arbites/pause`.
 
