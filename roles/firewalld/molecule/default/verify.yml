@@ -19,13 +19,15 @@
 
     # --query-* exits non-zero when the opening is absent, so its rc is the
     # assertion. --permanent is the durable guarantee: it survives a reload.
-    - name: The configured services are open
+    # dhcpv6-client is stock in the public zone on both distributions and proves
+    # removals leave untouched zone defaults intact.
+    - name: The configured and untouched stock services are open
       ansible.builtin.command: "firewall-cmd --permanent --query-service={{ item }}"
       changed_when: false
       become: true
       loop:
-        - ssh
-        - http
+        - https
+        - dhcpv6-client
 
     - name: The configured ports are open
       ansible.builtin.command: "firewall-cmd --permanent --query-port={{ item }}"
@@ -34,6 +36,50 @@
       loop:
         - 443/udp
         - 32412-32414/udp
+
+    # http and 9093/tcp are opened in converge.yml and removed in side_effect.yml,
+    # so these absence assertions expect the full lifecycle (make test ROLE=firewalld).
+    - name: Query disabled services in permanent config
+      ansible.builtin.command: "firewall-cmd --permanent --query-service={{ item }}"
+      changed_when: false
+      failed_when: false
+      become: true
+      register: firewalld_perm_disabled_services
+      loop:
+        - ssh
+        - http
+
+    - name: The disabled services are absent from permanent config
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - item.stdout | trim == 'no'
+        fail_msg: "service {{ item.item }} is still open in permanent config"
+        quiet: true
+      loop: "{{ firewalld_perm_disabled_services.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query disabled ports in permanent config
+      ansible.builtin.command: "firewall-cmd --permanent --query-port={{ item }}"
+      changed_when: false
+      failed_when: false
+      become: true
+      register: firewalld_perm_disabled_ports
+      loop:
+        - 9093/tcp
+        - 9999/tcp
+
+    - name: The disabled ports are absent from permanent config
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - item.stdout | trim == 'no'
+        fail_msg: "port {{ item.item }} is still open in permanent config"
+        quiet: true
+      loop: "{{ firewalld_perm_disabled_ports.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: Read the permanent rich rules
       ansible.builtin.command: firewall-cmd --permanent --list-rich-rules
@@ -44,26 +90,30 @@
     # One rule line scoping the port to the source — not two loose substrings
     # (a split rule would pass) nor the exact rule string (firewalld may requote
     # or reorder tokens).
-    - name: The source-scoped rich rule is present
+    - name: The source-scoped rich rules are present
       ansible.builtin.assert:
         that:
           - >-
             firewalld_rich_rules_out.stdout_lines
             | select('search', '192.168.3.0/24') | select('search', '9100')
             | list | length > 0
-        fail_msg: the source-scoped 9100 rich rule is absent
+          - >-
+            firewalld_rich_rules_out.stdout_lines
+            | select('search', '192.168.3.10/32') | select('search', '9093')
+            | list | length > 0
+        fail_msg: a source-scoped rich rule is absent from permanent config
 
-    # The immediate half. The --permanent queries above prove each opening
-    # survives a reload; these mirror them without --permanent to prove the role
-    # also applied each to the running firewall (immediate:true) — a regression to
-    # permanent-only would pass above but fail here.
-    - name: The configured services are open in the running firewall
+    # The immediate half. The --permanent queries above prove each opening and
+    # removal survives a reload; these mirror them without --permanent to prove
+    # the role also applied each to the running firewall (immediate:true) — a
+    # regression to permanent-only would pass above but fail here.
+    - name: The configured and untouched stock services are open in the running firewall
       ansible.builtin.command: "firewall-cmd --query-service={{ item }}"
       changed_when: false
       become: true
       loop:
-        - ssh
-        - http
+        - https
+        - dhcpv6-client
 
     - name: The configured ports are open in the running firewall
       ansible.builtin.command: "firewall-cmd --query-port={{ item }}"
@@ -73,17 +123,63 @@
         - 443/udp
         - 32412-32414/udp
 
+    - name: Query disabled services in the running firewall
+      ansible.builtin.command: "firewall-cmd --query-service={{ item }}"
+      changed_when: false
+      failed_when: false
+      become: true
+      register: firewalld_runtime_disabled_services
+      loop:
+        - ssh
+        - http
+
+    - name: The disabled services are absent from the running firewall
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - item.stdout | trim == 'no'
+        fail_msg: "service {{ item.item }} is still open in the running firewall"
+        quiet: true
+      loop: "{{ firewalld_runtime_disabled_services.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query disabled ports in the running firewall
+      ansible.builtin.command: "firewall-cmd --query-port={{ item }}"
+      changed_when: false
+      failed_when: false
+      become: true
+      register: firewalld_runtime_disabled_ports
+      loop:
+        - 9093/tcp
+        - 9999/tcp
+
+    - name: The disabled ports are absent from the running firewall
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - item.stdout | trim == 'no'
+        fail_msg: "port {{ item.item }} is still open in the running firewall"
+        quiet: true
+      loop: "{{ firewalld_runtime_disabled_ports.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
     - name: Read the running rich rules
       ansible.builtin.command: firewall-cmd --list-rich-rules
       changed_when: false
       become: true
       register: firewalld_runtime_rich_rules_out
 
-    - name: The source-scoped rich rule is present in the running firewall
+    - name: The source-scoped rich rules are present in the running firewall
       ansible.builtin.assert:
         that:
           - >-
             firewalld_runtime_rich_rules_out.stdout_lines
             | select('search', '192.168.3.0/24') | select('search', '9100')
             | list | length > 0
-        fail_msg: the source-scoped 9100 rich rule is absent from the running firewall
+          - >-
+            firewalld_runtime_rich_rules_out.stdout_lines
+            | select('search', '192.168.3.10/32') | select('search', '9093')
+            | list | length > 0
+        fail_msg: a source-scoped rich rule is absent from the running firewall

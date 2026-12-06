@@ -16,3 +16,10 @@ firewalld_ports: []
 # port to a source so it is not exposed on every interface (a public host opening
 # a port only to its private subnet). Each item is a full rich-rule string.
 firewalld_rich_rules: []
+
+# Services and ports removed from the default zone. Applied after openings and
+# rich rules so disabling stock ssh cannot drop a session before a source-scoped
+# ssh rich rule is already in place. Disabling ssh requires overriding
+# firewalld_services so it no longer carries the default ssh.
+firewalld_disabled_services: []
+firewalld_disabled_ports: []
