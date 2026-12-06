@@ -8,7 +8,7 @@
   # it inside a root snapshot (roles/CLAUDE.md). Absent the fact, this just runs.
   when: wireguard_client_packages | difference(ansible_facts['packages'] | default({}) | list) | length > 0
 
-# NetworkManager owns the tunnel, so every task that talks to it is gated on it
+# NetworkManager owns the tunnel, so the handlers talking to it are gated on it
 # actually running -- the molecule containers have no NetworkManager, and there
 # the role's job stops at rendering the profile and the timer.
 - name: Check whether NetworkManager is running
@@ -71,38 +71,9 @@
     - Reload the NetworkManager profiles
     - Apply a changed profile to the running tunnel
 
-# NetworkManager has to know the profile before the tunnel changes hands, and
-# the handler would otherwise not fire until the end of the play.
-- name: Load the profile before the handover
+# On a first converge the reload's autoconnect is what raises the tunnel.
+- name: Load the profile before later roles use the tunnel
   ansible.builtin.meta: flush_handlers
-
-- name: Check whether wg-quick still owns the tunnel
-  ansible.builtin.systemd_service:
-    name: "wg-quick@{{ wireguard_client_interface }}"
-  register: wireguard_client_wg_quick
-  failed_when: false
-  become: true
-
-# wg-quick and NetworkManager cannot both own the interface, so the switch is one
-# step: the gap is sub-second, which the SSH session driving this play rides out
-# on TCP retransmit. If NetworkManager cannot bring the tunnel up -- a profile it
-# rejects, an endpoint that will not resolve -- wg-quick goes straight back,
-# because on the public VPS this tunnel is the only route to the host and a failed
-# handover would otherwise strand it behind a serial console.
-- name: Hand the tunnel from wg-quick to NetworkManager
-  ansible.builtin.shell: |
-    set -e
-    systemctl disable --now wg-quick@{{ wireguard_client_interface }}
-    if ! nmcli connection up {{ wireguard_client_interface }}; then
-        systemctl enable --now wg-quick@{{ wireguard_client_interface }}
-        echo "NetworkManager could not bring up {{ wireguard_client_interface }}; wg-quick restored" >&2
-        exit 1
-    fi
-  changed_when: true
-  when:
-    - wireguard_client_nm_active
-    - (wireguard_client_wg_quick.status | default({})).ActiveState | default('') == 'active'
-  become: true
 
 - name: Install the refresh script
   ansible.builtin.copy:
