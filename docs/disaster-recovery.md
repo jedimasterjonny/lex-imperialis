@@ -193,8 +193,10 @@ rules above do not cover these tasks. See [administratum](#administratum-nas).
 
 The VM is re-imaged from the MicroOS snapshot `packer/` builds, not reinstalled.
 Ignition supplies the first-boot identity, so there is no `bootstrap/host.sh`
-step. The image carries no console password for `root` or `ansible`, so there is no
-console *login* — Hetzner **rescue mode** is the way in.
+step. The image carries no console password for `root` or `ansible`. Hetzner's
+**Reset root password** sets one through the guest agent, and the web console
+then logs in — paste it by right-click, since the console's paste shortcut types
+a literal `^V`. **Rescue mode** is the fallback when the agent does not answer.
 
 On the rebuild path the server survives, and so does its firewall — which
 carries no inbound 22, while the tunnel dies with the disk. So first merge a
