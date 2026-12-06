@@ -1,6 +1,4 @@
 ---
-# Makes NetworkManager pick up a rewritten keyfile without touching the running
-# tunnel; activation is the handover task's job, not a handler's.
 - name: Reload the NetworkManager profiles
   ansible.builtin.command:
     cmd: nmcli connection reload

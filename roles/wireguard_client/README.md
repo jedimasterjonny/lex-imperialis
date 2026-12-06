@@ -5,8 +5,8 @@ endpoint refresh a dynamic-IP peer needs. Replaces `wireguard_reresolve`, which
 drove `wg-quick` and needed openresolv and a local SELinux policy module to do it.
 
 The role renders `/etc/NetworkManager/system-connections/<iface>.nmconnection`
-(0600) from `wireguard_client_conf` and hands the interface over from `wg-quick`
-if it still owns it.
+(0600) from `wireguard_client_conf` and loads it mid-role, ahead of the roles
+that use the tunnel.
 
 Variables in `defaults/main.yml`: `wireguard_client_packages`,
 `wireguard_client_interface`, `wireguard_client_conf`, `wireguard_client_uuid`,
@@ -89,13 +89,6 @@ revive it. The refresh script's own `dig` uses a public resolver for the same
 reason, but it only decides *whether* to act; NetworkManager still has to resolve
 the name itself.
 
-## Handover
-
-`wg-quick` and NetworkManager cannot both own the interface, so the switch is one
-step. If NetworkManager cannot bring the tunnel up, that step re-enables
-`wg-quick` immediately: on a public VPS reached only through this tunnel, a
-failed handover otherwise strands the host behind a serial console.
-
 ## MTU
 
 Pinned to 1420 rather than left to NetworkManager's kernel default. `wg-quick`
@@ -106,15 +99,16 @@ mount whose 1 MiB rsize turns a wrong MTU into a stall rather than an error.
 
 Consumers that bind the tunnel address must be ordered after
 `NetworkManager-wait-online.service`, which waits for autoconnect profiles to
-reach activated state. `wg-quick@<iface>.service` no longer exists, and systemd
-treats `After=` on an absent unit as a no-op — so an ordering left pointing at it
-fails open, silently.
+reach activated state. `wg-quick@<iface>.service` is not that barrier: with no
+`/etc/wireguard/<iface>.conf` it fails to start, and the `Wants=` and `After=`
+that `node_exporter` and `cadvisor` render both tolerate a failed start, so an
+ordering left pointing at it fails open.
 
 ## What the container tier cannot test
 
 The molecule scenario has no NetworkManager and no `wg0`, so it covers the
 rendered profile, the `PresharedKey` check, the units and the refresh script's
-guards. Activation and the handover are gated on state a container never
+guards. Activation and the reload are gated on state a container never
 reaches; they are exercised on the host. Nor can it show a preshared key
 reaching the kernel: the `psk` platform asserts the two keyfile lines, whose
 effect was measured on the host with a throwaway profile. The `libvirt`/`hetzner`
