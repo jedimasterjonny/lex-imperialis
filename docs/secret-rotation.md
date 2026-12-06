@@ -132,6 +132,13 @@ public address, never over the tunnel:
 6. Merge the re-encrypted vault, confirm `main` carries it, then
    `sudo rm /var/lib/arbites/pause`.
 
+A `PresharedKey` line in that conf is part of the same secret. Adding, changing
+or removing one is a re-key in the same lockout class — the tunnel flaps and
+comes back only if the peer agrees on it — so it takes the same guard rails: the
+pause of steps 0 and 6, the second path of steps 1 and 5, step 3's converge at
+the public address, and step 4's checks before the pause lifts or the second
+path closes.
+
 `rogue_trader_storagebox_endpoint` is vaulted for topology, not secrecy: it names
 the storage box account, which is what an attacker would need to aim at the box.
 Nothing mints it and it does not rotate — it changes only if the box is replaced,

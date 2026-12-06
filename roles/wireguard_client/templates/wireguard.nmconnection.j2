@@ -19,6 +19,13 @@ allowed-ips={{ wireguard_client_peer_allowed_ips }};
 {% if wireguard_client_peer_keepalive | length > 0 %}
 persistent-keepalive={{ wireguard_client_peer_keepalive }}
 {% endif %}
+{% if wireguard_client_peer_preshared_key | length > 0 %}
+{# The flags line is what applies the key. A peer's preshared-key-flags default
+   to 4 (not-required), under which NetworkManager loads the key and never
+   hands it to the kernel; 0 marks it stored here and required. #}
+preshared-key={{ wireguard_client_peer_preshared_key }}
+preshared-key-flags=0
+{% endif %}
 
 [ipv4]
 method=manual

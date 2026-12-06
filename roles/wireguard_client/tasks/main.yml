@@ -35,6 +35,20 @@
       AllowedIPs or Endpoint
     quiet: true
 
+# NetworkManager drops a preshared key that is not the canonical base64 of 32
+# bytes yet keeps the flags requiring one, leaving a profile that requires a
+# secret it does not hold. The first clause is case-blind, as wg-quick is and the
+# parser is not, so a line the parser read no key from fails here rather than
+# leaving the tunnel without one in silence.
+- name: A PresharedKey in the tunnel definition is a well-formed key
+  ansible.builtin.assert:
+    that:
+      - >-
+        wireguard_client_conf is not search('(?im)^\s*PresharedKey\s*=')
+        or wireguard_client_peer_preshared_key is match('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')
+    fail_msg: wireguard_client_conf's PresharedKey is not the canonical base64 of a 32-byte key
+    quiet: true
+
 - name: Create the NetworkManager keyfile directory
   ansible.builtin.file:
     path: /etc/NetworkManager/system-connections
