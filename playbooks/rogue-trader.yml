@@ -80,8 +80,8 @@
     # exposes no per-connection unit, so the barrier is the wait-online service:
     # it holds until every autoconnect profile has reached activated state, which
     # is address-configured rather than merely link-present. It has to be a unit
-    # that exists — systemd treats After= on an absent unit as a no-op, so an
-    # ordering left pointing at wg-quick@wg0.service would fail open silently.
+    # that waits on the tunnel, which wg-quick@wg0.service does not:
+    # roles/wireguard_client/README.md, Ordering.
     node_exporter_listen_address: 192.168.3.4:9100
     node_exporter_after: NetworkManager-wait-online.service
     cadvisor_listen_ip: 192.168.3.4

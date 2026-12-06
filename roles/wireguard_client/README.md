@@ -99,9 +99,10 @@ mount whose 1 MiB rsize turns a wrong MTU into a stall rather than an error.
 
 Consumers that bind the tunnel address must be ordered after
 `NetworkManager-wait-online.service`, which waits for autoconnect profiles to
-reach activated state. `wg-quick@<iface>.service` no longer exists, and systemd
-treats `After=` on an absent unit as a no-op — so an ordering left pointing at it
-fails open, silently.
+reach activated state. `wg-quick@<iface>.service` is not that barrier: with no
+`/etc/wireguard/<iface>.conf` it fails to start, and the `Wants=` and `After=`
+that `node_exporter` and `cadvisor` render both tolerate a failed start, so an
+ordering left pointing at it fails open.
 
 ## What the container tier cannot test
 
