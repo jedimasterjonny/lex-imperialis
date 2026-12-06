@@ -32,18 +32,25 @@
     # homepage reach Uptime Kuma; 9100 and 8080 for the exporters above, which
     # bind the LAN address and so need the port even though their scraper is
     # local.
-    #
-    # 9093 is kept rather than justified: its reason was the NAS's Prometheus
-    # pushing alerts here over the LAN, and that went with the NAS's Prometheus.
-    # Every client left is on this host. Closing it is a separate change from this
-    # one, and worth making — it would take Alertmanager's unauthenticated API off
-    # the LAN.
     firewalld_ports:
       - 9090/tcp
-      - 9093/tcp
       - 3001/tcp
       - 9100/tcp
       - 8080/tcp
+    # Alertmanager's unauthenticated API is no longer needed fleet-wide since the
+    # NAS's Prometheus went away. solar's Homepage Alertmanager tile still probes
+    # auspex:9093/-/healthy, so close 9093/tcp globally and scope it to solar via
+    # rich rule. auspex's own host-networked Prometheus reaches auspex:9093 over
+    # loopback (lo), which firewalld accepts ahead of zone rules.
+    firewalld_disabled_ports:
+      - 9093/tcp
+    # roles/firewalld never prunes old rich rules, so if solar's DHCP lease ever
+    # changes the previous rule must be removed by hand.
+    firewalld_rich_rules:
+      - >-
+        rule family="ipv4"
+        source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
+        port port="9093" protocol="tcp" accept
     # Bind the LAN rather than the role's loopback default: Grafana on solar
     # queries this.
     prometheus_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9090"
@@ -270,6 +277,20 @@
       - module: tcp_ssh_banner
         targets:
           - 192.168.3.4:23
+  pre_tasks:
+    # Resolve solar's LAN IPv4 at apply time so the Alertmanager rich rule keeps
+    # private addresses out of this public repo.
+    - name: Resolve solar's LAN IPv4 address
+      ansible.builtin.getent:
+        database: ahostsv4
+        key: solar
+
+    - name: Assert solar resolved to a single IPv4 address
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['getent_ahostsv4'] | length == 1
+        fail_msg: "expected solar to resolve to one IPv4 address, got {{ ansible_facts['getent_ahostsv4'] | list }}"
+        quiet: true
   roles:
     - common
     - sshd
