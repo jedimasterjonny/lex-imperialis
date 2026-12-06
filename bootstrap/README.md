@@ -74,7 +74,7 @@ ansible-playbook bootstrap/rogue-trader.yml --vault-password-file .vault_pass \
 
 **It destroys the disk, and has been exercised only on a throwaway.** It also leaves the
 box unreachable — no inbound 22 on the cloud firewall, no tunnel until the
-converge, and no console password for `root` or `ansible` — so it needs a
+converge, and no console login without a Hetzner root-password reset — so it needs a
 temporary firewall rule merged first, a converge driven at the public address,
 and the volumes restored afterwards. The sequence is the rogue-trader section of
 [`docs/disaster-recovery.md`](../docs/disaster-recovery.md); follow it rather
