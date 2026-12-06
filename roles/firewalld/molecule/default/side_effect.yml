@@ -1,0 +1,23 @@
+---
+# Re-apply the role removing a previously opened service and port so verify
+# proves removals take effect on a converged host, not only on stock defaults.
+- name: Remove previously opened service and port
+  hosts: all
+  tasks:
+    - name: Re-apply firewalld disabling http and 9093/tcp
+      ansible.builtin.include_role:
+        name: firewalld
+      vars:
+        firewalld_services:
+          - https
+        firewalld_ports:
+          - 443/udp
+          - 32412-32414/udp
+        firewalld_rich_rules:
+          - rule family="ipv4" source address="192.168.3.0/24" port port="9100" protocol="tcp" accept
+          - rule family="ipv4" source address="192.168.3.10/32" port port="9093" protocol="tcp" accept
+        firewalld_disabled_services:
+          - ssh
+          - http
+        firewalld_disabled_ports:
+          - 9093/tcp

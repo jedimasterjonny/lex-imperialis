@@ -276,7 +276,9 @@ homepage_services:
       - Alertmanager:
           icon: alertmanager.png
           description: Alert routing
-          href: http://auspex:9093
+          # No href: auspex:9093 is firewalled to solar so LAN browsers cannot
+          # reach Alertmanager's unauthenticated API directly, while siteMonitor
+          # still probes it from solar.
           siteMonitor: http://auspex:9093/-/healthy
           # No widget: homepage ships none for alertmanager.
   # Host health for the whole fleet, read from the Prometheus on auspex

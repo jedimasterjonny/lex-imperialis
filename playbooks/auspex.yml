@@ -23,27 +23,33 @@
     # scraper is the Prometheus on this host. Loopback would keep them off the network
     # entirely, but it also makes their instance label `localhost:9100`, which is
     # what every alert about this host would then be titled — ambiguous on a
-    # four-host fleet at the moment it matters most. The exposure is the one the
-    # fleet already accepts on two other hosts.
+    # four-host fleet at the moment it matters most. firewalld below keeps both
+    # ports closed to the LAN while local host-networked Prometheus still reaches
+    # them over loopback (lo).
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
     cadvisor_listen_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
     # Openings beyond the ssh baseline the firewalld role already carries. 9090 so
     # Grafana on solar can query this Prometheus; 3001 so solar's caddy and
-    # homepage reach Uptime Kuma; 9100 and 8080 for the exporters above, which
-    # bind the LAN address and so need the port even though their scraper is
-    # local.
-    #
-    # 9093 is kept rather than justified: its reason was the NAS's Prometheus
-    # pushing alerts here over the LAN, and that went with the NAS's Prometheus.
-    # Every client left is on this host. Closing it is a separate change from this
-    # one, and worth making — it would take Alertmanager's unauthenticated API off
-    # the LAN.
+    # homepage reach Uptime Kuma.
     firewalld_ports:
       - 9090/tcp
-      - 9093/tcp
       - 3001/tcp
+    # Close local-only and narrowly-scoped ports globally: 9100/tcp and 8080/tcp
+    # are scraped only by local host-networked Prometheus over lo, which firewalld
+    # accepts ahead of zone rules. 9093/tcp is likewise reached locally over lo by
+    # Prometheus and scoped to solar alone via rich rule below for Homepage's
+    # Alertmanager tile.
+    firewalld_disabled_ports:
+      - 9093/tcp
       - 9100/tcp
       - 8080/tcp
+    # roles/firewalld never prunes old rich rules, so if solar's DHCP lease ever
+    # changes the previous rule must be removed by hand.
+    firewalld_rich_rules:
+      - >-
+        rule family="ipv4"
+        source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
+        port port="9093" protocol="tcp" accept
     # Bind the LAN rather than the role's loopback default: Grafana on solar
     # queries this.
     prometheus_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9090"
@@ -270,6 +276,20 @@
       - module: tcp_ssh_banner
         targets:
           - 192.168.3.4:23
+  pre_tasks:
+    # Resolve solar's LAN IPv4 at apply time so the Alertmanager rich rule keeps
+    # private addresses out of this public repo.
+    - name: Resolve solar's LAN IPv4 address
+      ansible.builtin.getent:
+        database: ahostsv4
+        key: solar
+
+    - name: Assert solar resolved to a single IPv4 address
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['getent_ahostsv4'] | length == 1
+        fail_msg: "expected solar to resolve to one IPv4 address, got {{ ansible_facts['getent_ahostsv4'] | list }}"
+        quiet: true
   roles:
     - common
     - sshd

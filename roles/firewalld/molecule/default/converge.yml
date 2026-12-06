@@ -6,14 +6,20 @@
       ansible.builtin.include_role:
         name: firewalld
       vars:
-        # Exercise the per-host extension path the plays use: a service beyond
-        # the baseline, a port with a protocol, a port range, and a rich rule
-        # scoping a port to a source subnet.
+        # Exercise the per-host extension and removal paths: services, ports, a
+        # port range, subnet and /32 rich rules, plus removing stock ssh and an
+        # already-absent port. side_effect drops http and 9093/tcp afterwards.
         firewalld_services:
-          - ssh
           - http
+          - https
         firewalld_ports:
           - 443/udp
           - 32412-32414/udp
+          - 9093/tcp
         firewalld_rich_rules:
           - rule family="ipv4" source address="192.168.3.0/24" port port="9100" protocol="tcp" accept
+          - rule family="ipv4" source address="192.168.3.10/32" port port="9093" protocol="tcp" accept
+        firewalld_disabled_services:
+          - ssh
+        firewalld_disabled_ports:
+          - 9999/tcp

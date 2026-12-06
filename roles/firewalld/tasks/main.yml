@@ -1,4 +1,14 @@
 ---
+- name: Assert no service or port is both enabled and disabled
+  ansible.builtin.assert:
+    that:
+      - firewalld_services | intersect(firewalld_disabled_services) | length == 0
+      - firewalld_ports | intersect(firewalld_disabled_ports) | length == 0
+    fail_msg: >-
+      firewalld_services/firewalld_ports must not overlap with
+      firewalld_disabled_services/firewalld_disabled_ports
+    quiet: true
+
 - name: Install firewalld and its python bindings
   ansible.builtin.package:
     name: "{{ firewalld_packages }}"
@@ -39,4 +49,24 @@
     immediate: true
     state: enabled
   loop: "{{ firewalld_rich_rules }}"
+  become: true
+
+# Removals run after openings and rich rules so disabling stock ssh cannot drop
+# a session before a source-scoped ssh rich rule is already in place.
+- name: Disable the configured services
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ firewalld_disabled_services }}"
+  become: true
+
+- name: Disable the configured ports
+  ansible.posix.firewalld:
+    port: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ firewalld_disabled_ports }}"
   become: true

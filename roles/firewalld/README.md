@@ -1,7 +1,8 @@
 # firewalld
 
-Enables firewalld and opens the ports each host serves. The default zone keeps
-its system default (`public`); the role only adds to it.
+Enables firewalld and manages the openings each host serves in the system
+default zone (`public`). Untouched zone defaults and interfaces are preserved
+rather than wiping the zone.
 
 Installs through `ansible.builtin.package`, so it serves `auspex` on Raspberry Pi
 OS as well as the openSUSE hosts. `firewalld_packages` needs no distro arm:
@@ -15,6 +16,10 @@ rich-rule strings for what a plain service/port can't express — chiefly scopin
 port to a source subnet so a public host opens it only to its private network
 (`playbooks/rogue-trader.yml` opens node_exporter's 9100 to the LAN subnet — the
 scrape rides the tunnel but arrives with a LAN source).
+`firewalld_disabled_services` and `firewalld_disabled_ports` explicitly remove
+services and ports from the default zone. Removals run after openings and rich
+rules so disabling stock `ssh` cannot drop a session before a source-scoped
+`ssh` rich rule is already in place.
 Rules are written `permanent` and `immediate`, so they apply at once and survive a
 reload or reboot.
 
