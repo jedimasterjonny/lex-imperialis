@@ -10,7 +10,12 @@ the vendor file.
   reach fresh hosts as root with keys.
 - X11 forwarding off.
 - No algorithm pinning: every peer's OpenSSH defaults already exclude weak
-  crypto.
+  crypto. The one exception is opt-in: `sshd_pq_kex_only: true` narrows key
+  exchange to the post-quantum hybrids. A client offering none is refused
+  before it authenticates, so check who logs in to a host before setting it.
+  The pin names its algorithms, and sshd will not start on a name it does not
+  know: `sshd -t` covers that at apply time, not an OpenSSH update that later
+  drops one.
 - `LogLevel VERBOSE` records the key fingerprint used for each login.
 - `sshd -t` validates the drop-in before it lands; changes reload the
   daemon rather than restart it.

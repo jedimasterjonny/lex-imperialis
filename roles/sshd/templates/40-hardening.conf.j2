@@ -10,3 +10,10 @@ PermitRootLogin prohibit-password
 X11Forwarding no
 # Logs the key fingerprint used for each login.
 LogLevel VERBOSE
+{% if sshd_pq_kex_only | bool %}
+
+# The one pin, and not for weakness: a classical exchange recorded today is
+# readable once a quantum computer exists. The @openssh.com name is the only
+# hybrid OpenSSH 9.0 to 9.8 offers.
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+{% endif %}
