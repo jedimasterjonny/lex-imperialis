@@ -10,6 +10,8 @@
     # list rather than extending it, which is what play vars do.
     common_authorized_keys:
       - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDHpcn9yrjN0+bAFrmfGo7X4qMdklxvJ3bqdSiyJf5ju jonny@scholam
+    # Only the control host is authorised above, and its client offers the hybrids.
+    sshd_pq_kex_only: true
     # Staggered autoupdate: the public VPS updates mid-week, after solar's canary
     # run, so one bad rolling snapshot can't brick the whole fleet in one night.
     # 07:00 rather than 03:00 because storagebox_gateway below puts this host on
