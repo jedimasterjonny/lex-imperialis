@@ -46,7 +46,7 @@ apply target, and any wrinkle.
 | `alertmanager_deadman_ping_url` | healthchecks.io check ping URL | `PLAY=auspex` | Confirm the new check goes green; cadence per the alertmanager README — a tighter grace makes Discord blips flap the check |
 | `unpoller_api_key` | UniFi Network API key, in the controller's admin settings | `PLAY=auspex` | Passphrase-grade rather than read-only telemetry — see the role README. Verify on `unpoller_prometheus_cache_age_seconds`: the apply restarts the poller, so it starts at `-1` and leaves it only on the first successful poll — a refused key pins it there. The scrape stays green either way. The integration API returns WiFi passphrases in plaintext to any holder that can reach the controller, so an *exposed* key means rotating the WiFi passphrase at the controller too — off-repo, and every client re-joins |
 | `homepage_unifi_api_key` | UniFi Network API key, same issuer as `unpoller_api_key` but homepage's own — one credential per consumer | `PLAY=solar` | Same passphrase-grade caveat as `unpoller_api_key`, exposed-key WiFi rotation included. Verify on the dashboard: the UniFi tile repopulates; a refused key shows an API error on the tile while its siteMonitor dot stays green |
-| `grafana_admin_password` | self-chosen | `PLAY=solar` | **First-init only** — an already-provisioned Grafana also needs `podman exec grafana grafana cli admin reset-admin-password <new>` to match (`grafana cli`, a subcommand; there is no `grafana-cli` binary in the image). The same apply re-renders homepage's env, so its Grafana widget 401s until the reset lands — the tile stays green, since its monitor is `/api/health` |
+| `grafana_admin_password` | self-chosen | `PLAY=solar` | **First-init only** — an already-provisioned Grafana also needs `sudo podman exec -i grafana grafana cli admin reset-admin-password --password-from-stdin` to match (`grafana cli`, a subcommand; there is no `grafana-cli` binary in the image), the password typed at its prompt. The same apply re-renders homepage's env, so its Grafana widget 401s until the reset lands — the tile stays green, since its monitor is `/api/health` |
 | `arr_api_keys` | self-chosen, 32 hex chars, one per app | `PLAY=solar` | The repo owns the key — `<APP>__AUTH__APIKEY` from the env file wins over `config.xml`, so the UI's "Reset API Key" writes a value the running app ignores. Dict replaced whole: re-supply all keys, then fix prowlarr's stored connections for any rotated app. Rotating **prowlarr's own** key breaks the other way — every prowlarr-synced indexer in radarr/sonarr/lidarr authenticates to prowlarr with it, and the 6-hourly Application Indexer Sync will not repair it (the app returns the key masked and the equality check treats `********` as a match). Force it: prowlarr → Settings → Apps → Sync App Indexers |
 | `arr_transmission_username` / `arr_transmission_password` | self-chosen RPC creds | `PLAY=solar` | Container re-applies auth on restart; verify RPC goes 401 → authed, then re-enter the creds on radarr's, sonarr's and lidarr's Transmission client — each stores its own copy, no play touches them, and grabs stop silently if they are missed |
 | `arr_wireguard_conf` | commercial VPN provider portal (new WG key/peer) | `PLAY=solar` | Confirm the tunnel handshakes and egress is the VPN IP; the kill-switch holds if it fails |
@@ -88,7 +88,8 @@ Add first, and split the add from the remove across a mirror run:
    check — there is no service to restart, so step 4's health check does not apply.
    Revocation reaches the off-site copy on the mirror run after that.
 
-If the new password is ever lost mid-rotation, the old one is still in git:
+If the new password is ever lost mid-rotation, the old one is still in git — under
+the pre-rekey vault password if `<prev>` predates a rekey:
 `git show <prev>:inventory/group_vars/all/vault.yml | ansible-vault view -`.
 
 `rogue_trader_wireguard_conf` is rendered by `roles/wireguard_client` on every
@@ -202,7 +203,10 @@ nothing about the token you just rotated.
 The master key — it decrypts everything and lives in **three** places that must
 stay in lockstep. CI is deliberately not among them: no workflow holds a vault
 password, so the vault is operator-only. Keep the old passphrase until every copy
-is updated, in one pass:
+is updated, and neither passphrase in a file under `/home` named anything but
+`.vault_pass` — `home_backup` excludes that basename, so under any other name it
+enters the next snapshot and both off-site copies. Update all three places in one
+pass:
 
 0. `sudo touch /var/lib/arbites/pause`. Arbites reads `origin/main`, never the
    working tree, so between the rekey and the merge it holds one password and the
@@ -253,6 +257,6 @@ Secrets that are not in the vault:
 
 - **The Cloudflare WordPress plugin's purge token** (emmasedit.com) — an API token over that one zone with Zone → Cache Purge: Purge and Zone → Zone: Read, held in `wp_options` on rogue-trader as `cloudflare_api_key` (with `cloudflare_api_email` beside it) and nowhere else. Not in the vault, and not `terraform_cloudflare_api_token` reused: it exists so the plugin's "Auto Purge Content On Update" can clear the HTML that `terraform/edge-emmasedit-com.tf`'s `cache_html` rule holds at the edge for two hours, and a leak lets someone empty that cache and read zone metadata, nothing more. Rotate by minting the replacement in the Cloudflare dashboard, pasting it into wp-admin → Settings → Cloudflare after the plugin's own Log out, then deleting the old token — minting does not revoke. The daily database dump carries it into the restic repos, so a restore brings it back and a rotation needs no repo change.
 
-- **The workstation's gcloud ADC** (`~/.config/gcloud/application_default_credentials.json`) — an org-owner refresh token the GCS state backend and the google providers authenticate as for any *local* `tofu` run. Keyless CI covers CI, not this. Rotate with `gcloud auth application-default login`, revoke with `... revoke`. A plan erroring `invalid_grant` on `google_project.*` while the Cloudflare and Hetzner diff prints above it is a stale login, not a rotation failure.
+- **The workstation's gcloud ADC** (`~/.config/gcloud/application_default_credentials.json`) — an org-owner refresh token the GCS state backend and the google providers authenticate as for any *local* `tofu` run. Keyless CI covers CI, not this. Revoke first: `gcloud auth application-default revoke`, then `... login` — `revoke` acts on whatever the file holds and deletes it, so after a login it takes out the new token. A plan erroring `invalid_grant` on `google_project.*` while the Cloudflare and Hetzner diff prints above it is a stale login, not a rotation failure.
 
 - **`/etc/arr/recyclarr.env`** (solar) — the API key recyclarr's server demands for its own HTTP API, minted by the `arr` role on first converge rather than vaulted because nothing outside the container reads it. The API port is unproxied but sits on `caddy.network`, so the key is what stops anything else on that network driving a sync or reading the config through it. Rotate by deleting the file and re-applying: the role writes a fresh key and the handler recreates the container. There is no second half to update, and no window to get wrong.
