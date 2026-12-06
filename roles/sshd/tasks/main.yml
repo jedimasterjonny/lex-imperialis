@@ -3,8 +3,8 @@
 # includes /etc/ssh/sshd_config.d ahead of its own settings, so the drop-in
 # overrides the defaults.
 - name: Deploy the sshd hardening drop-in
-  ansible.builtin.copy:
-    src: 40-hardening.conf
+  ansible.builtin.template:
+    src: 40-hardening.conf.j2
     dest: /etc/ssh/sshd_config.d/40-hardening.conf
     owner: root
     group: root

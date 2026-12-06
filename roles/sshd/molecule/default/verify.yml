@@ -29,6 +29,20 @@
         fail_msg: "the hardening drop-in is not in effect"
         quiet: true
 
+    # The whole line, so a pin the distribution's own list outranked fails here.
+    # The live probe below covers the unpinned platform.
+    - name: The key exchange list is exactly the pin
+      vars:
+        sshd_kex: >-
+          {{ sshd_effective.stdout_lines | map('lower')
+             | select('match', 'kexalgorithms ') | first }}
+      ansible.builtin.assert:
+        that:
+          - sshd_kex == 'kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com'
+        fail_msg: "unexpected key exchange list: {{ sshd_kex }}"
+        quiet: true
+      when: "'pinned' in group_names"
+
     # sshd -T only parses the on-disk config as a fresh process — it says nothing
     # about the daemon actually serving it. Assert the unit is up, then probe the
     # live daemon, so a broken Reload sshd (renamed handler, dropped notify,
@@ -97,4 +111,47 @@
         fail_msg: >-
           the running daemon offers non-key auth
           (methods line: {{ auth_line | default('none seen', true) }})
+        quiet: true
+
+    # One exchange on offer at a time. The @openssh.com name is the only hybrid
+    # OpenSSH 9.0 to 9.8 offers, so the pin must keep it; the classical one it
+    # must refuse.
+    - name: Probe the running daemon with a single key exchange on offer
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -v
+          - -o
+          - BatchMode=yes
+          - -o
+          - StrictHostKeyChecking=no
+          - -o
+          - UserKnownHostsFile=/dev/null
+          - -o
+          - ConnectTimeout=5
+          - -o
+          - PreferredAuthentications=none
+          - -o
+          - "KexAlgorithms={{ item }}"
+          - probe@127.0.0.1
+          - "true"
+      loop:
+        - sntrup761x25519-sha512@openssh.com
+        - curve25519-sha256
+      register: sshd_kex_probe
+      changed_when: false
+      failed_when: false
+
+    # A refused offer still logs the line, as `kex: algorithm: (no match)`; a
+    # probe that never got that far logs none and fails here.
+    - name: The live daemon agrees a classical exchange only when unpinned
+      vars:
+        sshd_kex_chosen: >-
+          {{ sshd_kex_probe.results | map(attribute='stderr')
+             | map('regex_search', '(?<=kex: algorithm: )[^\r\n]+') | list }}
+      ansible.builtin.assert:
+        that:
+          - sshd_kex_chosen[0] == 'sntrup761x25519-sha512@openssh.com'
+          - sshd_kex_chosen[1] == ('(no match)' if 'pinned' in group_names else 'curve25519-sha256')
+        fail_msg: "the running daemon chose {{ sshd_kex_chosen }}"
         quiet: true

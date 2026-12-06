@@ -14,6 +14,9 @@
     # it erased unpoller's for the UniFi incident of 2026-10-07, the one piece
     # of evidence that investigation needed.
     podman_storage_journal: true
+    # Every login this host has logged came from the control host, whose client
+    # offers the hybrids.
+    sshd_pq_kex_only: true
     # Staggered autoupdate: after solar's Monday canary and before rogue-trader's
     # Wednesday, so one bad update can't take the fleet in a night. This is the
     # fleet's one Debian host, so autoupdate takes its apt arm and masks both of

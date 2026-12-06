@@ -1,0 +1,4 @@
+---
+# Allow only hybrid post-quantum key exchange. A client offering none is refused
+# before it authenticates, so a play sets it per host, by who logs in there.
+sshd_pq_kex_only: false
