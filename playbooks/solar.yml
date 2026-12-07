@@ -13,6 +13,9 @@
     common_blacklisted_modules:
       - iwlmvm
       - iwlwifi
+    # Every login this host has logged came from the control host or the
+    # personal MacBook, and both clients offer the hybrids.
+    sshd_pq_kex_only: true
     # NFS exports from the NAS (administratum), each mounted at /nfs/<name>.
     nfs_shares:
       - name: scriptorum
