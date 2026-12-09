@@ -123,9 +123,12 @@ arr_apps:
       media/movies: /movies
       media/tv: /tv
       media/music: /music
-    # Plex's TranscoderTempDirectory is /transcode; back it with a tmpfs so
-    # transcoding has somewhere to write without touching the config volume.
-    tmpfs: [/transcode]
+    # Plex's TranscoderTempDirectory is /transcode; back it with a bounded tmpfs
+    # so transcoding stays off the config volume while capping worst-case memory
+    # well below Linux's 50%-of-RAM default (4 GiB preserves 4K HDR/Atmos
+    # headroom). Explicit options keep Podman's default mount hardening once a
+    # size option is present.
+    tmpfs: ["/transcode:rw,noexec,nosuid,nodev,size=4G"]
     # No healthcheck: never auto-kill plex — a transcode can be in flight, and a
     # restart drops every stream mid-playback. Its blackbox probe of /identity
     # (unauthenticated, so it needs no token) is the alert.

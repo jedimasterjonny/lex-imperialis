@@ -308,6 +308,55 @@
           - arr_plex_write.rc != 0
         quiet: true
 
+    # Plex transcodes into a bounded, hardened tmpfs so an orphaned session
+    # cannot grow to Linux's 50%-of-RAM default. Assert the live mount (type,
+    # size, security flags, and service-user writability), not just the unit.
+    - name: Read plex's /transcode mount stats
+      ansible.builtin.command: podman exec plex stat -f -c '%T %S %b' /transcode
+      become: true
+      register: arr_plex_transcode
+      changed_when: false
+
+    - name: Read plex's /transcode mount options
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - plex
+          - awk
+          - '$2 == "/transcode" {print $3, $4}'
+          - /proc/self/mounts
+      become: true
+      register: arr_plex_transcode_mount
+      changed_when: false
+
+    - name: Plex's /transcode is a hardened 4 GiB tmpfs
+      vars:
+        arr_plex_transcode_fields: "{{ arr_plex_transcode.stdout.split() }}"
+        arr_plex_transcode_mount_fields: "{{ arr_plex_transcode_mount.stdout.split() }}"
+        arr_plex_transcode_opts: "{{ (arr_plex_transcode_mount_fields[1] | default('')).split(',') }}"
+      ansible.builtin.assert:
+        that:
+          - arr_plex_transcode_fields | length == 3
+          - arr_plex_transcode_fields[0] == 'tmpfs'
+          - (arr_plex_transcode_fields[1] | int) * (arr_plex_transcode_fields[2] | int) == 4294967296
+          - arr_plex_transcode_mount.stdout_lines | length == 1
+          - arr_plex_transcode_mount_fields | length == 2
+          - arr_plex_transcode_mount_fields[0] == 'tmpfs'
+          - "'rw' in arr_plex_transcode_opts"
+          - "'noexec' in arr_plex_transcode_opts"
+          - "'nosuid' in arr_plex_transcode_opts"
+          - "'nodev' in arr_plex_transcode_opts"
+        fail_msg: >-
+          /transcode mount unexpected: stat={{ arr_plex_transcode.stdout }},
+          mount={{ arr_plex_transcode_mount.stdout }}
+        quiet: true
+
+    - name: Plex can write to /transcode as its service user
+      ansible.builtin.command: podman exec --user abc plex sh -c 'touch /transcode/.probe && rm /transcode/.probe'
+      become: true
+      changed_when: false
+
     - name: Read the wireguard netns and each app that joins it
       ansible.builtin.command: podman exec {{ item }} readlink /proc/self/ns/net
       loop: >-
