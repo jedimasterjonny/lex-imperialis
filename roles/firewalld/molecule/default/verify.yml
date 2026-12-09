@@ -2,7 +2,18 @@
 - name: Verify
   hosts: all
   gather_facts: false
+  vars_files:
+    - ../../defaults/main.yml
   tasks:
+    # python3-firewall is a Provides of a versioned python3XX-firewall; confirm
+    # every entry in firewalld_packages satisfies the same rpmdb query the role
+    # guards on.
+    - name: Every firewalld package resolves to an installed provider
+      ansible.builtin.command:
+        argv: "{{ ['rpm', '--query', '--whatprovides', '--'] + firewalld_packages }}"
+      changed_when: false
+      when: "'debian' not in group_names"
+
     - name: Read the firewalld unit state
       ansible.builtin.systemd_service:
         name: firewalld

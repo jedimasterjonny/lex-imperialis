@@ -171,15 +171,31 @@
   ansible.builtin.package_facts:
   become: true
 
+# python3-selinux resolves through a Provides of a versioned rpm, so neither
+# package_facts nor the zypper module's own name prefilter sees it as installed:
+# left unguarded, every zypper converge runs a real zypper install — refreshing
+# repo metadata on Tumbleweed and opening/dropping two transactional-update
+# snapshots on MicroOS. Querying rpmdb directly checks both package names and
+# Provides without touching mirrors or snapshots; check_mode: false keeps
+# --check accurate too. Skipped on Debian, where apt resolves the list locally.
+- name: Check whether base packages are already provided
+  ansible.builtin.command:
+    argv: "{{ ['rpm', '--query', '--whatprovides', '--'] + common_packages }}"
+  register: common_packages_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - ansible_facts['pkg_mgr'] == 'zypper'
+    - common_packages | length > 0
+
 # package, not zypper: it dispatches to the zypper module on openSUSE, whose
 # disable_recommends already defaults true, so this is behaviour-preserving there
 # and works on Debian besides. Every name in common_packages exists under both.
 #
-# python3-selinux is a Provides (README), so every converge runs a real zypper
-# install and with it the play's metadata refresh. Exit 106 is that refresh
-# failing, a mirror caught mid-publish: retried rather than accepted, which would
-# leave firewalld's Provides install to refresh and fail instead. It reaches the
-# module unchanged through transactional-update; apt never exits it.
+# Exit 106 is zypper's repository metadata refresh failing on a mirror caught
+# mid-publish, retried when the install actually runs. It reaches the module
+# unchanged through transactional-update; apt never exits it.
 - name: Install base packages
   ansible.builtin.package:
     name: "{{ common_packages }}"
@@ -188,6 +204,9 @@
   until: common_base_install.rc | default(0) != 106
   retries: 10
   delay: 60
+  when:
+    - common_packages | length > 0
+    - common_packages_probe.rc | default(1) != 0
   become: true
 
 # Declare the SELinux mode fleet-wide instead of leaning on the OS default, so it
