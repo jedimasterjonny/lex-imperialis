@@ -41,12 +41,11 @@ including a bare "wander", confirm before fanning out.
     baseline memory note and, when it runs from a worktree, §3's two symlinks.
   - `gh pr list|view`, `gh run list|view` and `gh api -X GET`. Never rerun,
     dispatch, cancel, comment, review, label, merge or close.
-  - `curl -s` GETs to Prometheus, Alertmanager, §3's public sites and
+  - `curl -s` GETs to Prometheus, §3's public sites and
     `status.hetzner.com` only, under the brief's curl rule: no method, body,
     upload, auth, config, output-file, `-v`, `--trace`, `-L` or `--libcurl` option
     in any spelling.
-    The one exception is `-G --data-urlencode` for Prometheus queries. Alertmanager
-    gets GETs only: never create or expire silences.
+    The one exception is `-G --data-urlencode` for Prometheus queries.
   - The public-site GETs in §3, printing only the status line and the headers
     §3 names, and never logging in.
   - The NAS:
@@ -111,8 +110,8 @@ including a bare "wander", confirm before fanning out.
 - **Hosts:** `inventory/hosts.yml`, plus the `roles:` list in each
   `playbooks/<host>.yml`, give each agent its role map.
 - **Endpoints:** take them from code, and keep them out of anything committed.
-  - Prometheus is on auspex at `prometheus_listen_address`, and Alertmanager
-    at `prometheus_alertmanager_targets`, both in `playbooks/auspex.yml`.
+  - Prometheus is on auspex at `prometheus_listen_address` in
+    `playbooks/auspex.yml`.
   - UniFi is reached through `scripts/unifi.py`, which reads `unpoller_url`
     and `unpoller_api_key` from the vault.
 
