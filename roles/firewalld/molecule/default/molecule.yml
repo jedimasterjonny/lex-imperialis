@@ -1,7 +1,7 @@
 ---
 # Two platforms, one per distribution the role supports. Groups rather than
-# facts, so verify can gate on group_names without gathering — though nothing
-# here needs to: firewalld's own vocabulary is the same under both.
+# facts, so verify can gate the openSUSE-only rpm provider check on group_names
+# without gathering; firewalld's own rule assertions stay unbranched.
 #
 # firewalld writes nftables rules into the instance's net namespace; the CI
 # runner's AppArmor denies that under the default profile, so drop it — the

@@ -109,25 +109,16 @@ reboot. Nothing signals it: a lag of at most a week, on a change that needs a
 month to pay off. Molecule installs `audit` on the openSUSE platform so the edit
 runs against the shipped file.
 
-Seven of the fleet's package names resolve through a `Provides` of a versioned
-rpm — `python3-selinux` here, `python3-firewall` in firewalld,
-`python3-libvirt-python` and `python3-lxml` in libvirt, `python3`, `python3-pip`
-and `npm` in dev — and the zypper module `package` dispatches to prefilters
-`name:` on package name, so none short-circuits: every converge runs a real
-`zypper install`, reporting `ok`.
-
-**On MicroOS each becomes a `transactional-update` snapshot, created then
-dropped, and it is the *drop* that arms
-`sdbootutil-update-predictions.service`** — snapper's `delete-snapshot-pre` hook
-calls `set_update_predictions_timer`, where `create-snapshot-post` returns before
-reaching it on a transactional system.
-
-`zypper install` also upgrades, so those seven are eligible for upgrade on every
-merge-triggered apply, outside `autoupdate`'s weekly `zypper dup` — a correctness
-concern rather than a performance one. Unrealised so far, per `rpm -qa --last`.
-
-Unfixed upstream; left alone here, an `rpm --whatprovides` guard costing about
-what it saves.
+`python3-selinux` resolves through a `Provides` of a versioned rpm, so
+`common_packages` is guarded on `zypper` hosts by an
+`rpm --query --whatprovides --` probe rather than `package_facts`
+(`roles/CLAUDE.md`); Debian skips the probe and runs apt as before. Left
+unguarded, every zypper converge missed the module's name prefilter and ran
+`zypper install`, refreshing repo metadata on Tumbleweed, exposing the package
+to mid-week upgrades outside `autoupdate`, and opening then dropping two
+`transactional-update` snapshots on MicroOS (prefilter and install) — where the
+*drop* arms `sdbootutil-update-predictions.service` (snapper's
+`delete-snapshot-pre` hook calls `set_update_predictions_timer`).
 
 Creates `/var/lib/pcrlock.d`. `sdbootutil-update-predictions.service` runs after
 every snapper snapshot and its `ExecStartPre` fails without that directory, which

@@ -7,7 +7,11 @@ rather than wiping the zone.
 Installs through `ansible.builtin.package`, so it serves `auspex` on Raspberry Pi
 OS as well as the openSUSE hosts. `firewalld_packages` needs no distro arm:
 `firewalld` and `python3-firewall` are already the Debian names, and firewalld's
-own service, port and rich-rule vocabulary is the same under both.
+own service, port and rich-rule vocabulary is the same under both. On `zypper`
+hosts, `python3-firewall` resolves through a virtual `Provides`, so an
+`rpm --query --whatprovides --` probe guards the install rather than
+`package_facts` (`roles/CLAUDE.md`); Debian skips the probe and runs apt
+directly.
 
 `firewalld_services` and `firewalld_ports` are the openings; a host needing more
 than the `ssh` baseline sets its own list in the play (`playbooks/solar.yml` opens caddy's
