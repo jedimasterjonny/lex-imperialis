@@ -92,7 +92,8 @@
         group: root
         mode: "0600"
       when: arr_wireguard_conf | length == 0 and arr_wireguard_blackhole.rc != 0
-      notify: Restart wireguard for arr
+      register: arr_wireguard_blackhole_file
+      notify: Restart the arr app containers
 
     - name: Install the wireguard config
       ansible.builtin.copy:
@@ -103,7 +104,8 @@
         mode: "0600"
       when: arr_wireguard_conf | length > 0
       no_log: true
-      notify: Restart wireguard for arr
+      register: arr_wireguard_conf_file
+      notify: Restart the arr app containers
 
     - name: Install the wireguard readiness script
       ansible.builtin.copy:
@@ -237,7 +239,7 @@
 # leaving the last password on disk. Clearing them still turns RPC auth off: the
 # unit references the file only while both are set, and the image forces auth off
 # without them. The unit itself is unchanged by a cred rotation, so this notifies
-# a dedicated restart.
+# the container restart handler.
 - name: Deploy the transmission RPC credentials
   ansible.builtin.template:
     src: transmission.env.j2
@@ -248,7 +250,8 @@
   become: true
   no_log: true
   when: "'transmission' in arr_enabled"
-  notify: Restart transmission for arr
+  register: arr_transmission_creds_file
+  notify: Restart the arr app containers
 
 # s6-supervise SIGKILLs a longrun's finish script after 5 s unless the service
 # dir carries a timeout-finish, and the image ships none; transmission's finish
@@ -263,7 +266,8 @@
     mode: "0644"
   become: true
   when: "'transmission' in arr_enabled"
-  notify: Restart transmission for arr
+  register: arr_transmission_timeout_file
+  notify: Restart the arr app containers
 
 # Runs in wireguard's /custom-cont-init.d ahead of svc-wireguard so non-tunnel
 # egress over eth0 is blocked even if wg-quick fails on boot or wg0 later drops.
@@ -276,7 +280,8 @@
     mode: "0755"
   become: true
   when: "'wireguard' in arr_enabled"
-  notify: Restart wireguard for arr
+  register: arr_wireguard_killswitch_file
+  notify: Restart the arr app containers
 
 # A daily timer catalogs the music library into the standing beets DB so it
 # tracks what lidarr adds — catalog only, no re-tag and no media writes. The
@@ -437,7 +442,8 @@
         owner: root
         group: root
         mode: "0644"
-      notify: Restart recyclarr for arr
+      register: arr_recyclarr_settings_file
+      notify: Restart the arr app containers
 
     # secrets.yml carries the radarr/sonarr api keys the configs reference via
     # !secret, so it renders 0600 owned by the recyclarr uid — the in-container
@@ -450,7 +456,8 @@
         group: recyclarr
         mode: "0600"
       no_log: true
-      notify: Restart recyclarr for arr
+      register: arr_recyclarr_secrets_file
+      notify: Restart the arr app containers
 
     # The server refuses to start without an API key of at least 32 characters for
     # its HTTP API. Nothing outside the container calls that API, so the host
@@ -472,7 +479,8 @@
         group: root
         mode: "0600"
       no_log: true
-      notify: Restart recyclarr for arr
+      register: arr_recyclarr_env_file
+      notify: Restart the arr app containers
 
 - name: Install the app container units
   ansible.builtin.template:
