@@ -54,7 +54,7 @@ past the grace and under systemd's 90 s.
 - **plex** — host-networked (so GDM/DLNA discovery works; not proxied),
   mounts the libraries read-only at their native flat paths (`/movies`,
   `/tv`, `/music`) to match its restored database, passes `/dev/dri` through
-  for hardware transcoding, and gets a tmpfs `/transcode`.
+  for hardware transcoding, and gets a 4 GiB tmpfs `/transcode`.
 - **tautulli** — Plex activity and history; talks only to plex, over the LAN
   at the host's port. No media mount, and not on the tunnel. Two runtime
   settings it owns, neither codified: the Plex connection, and **Enable API**
