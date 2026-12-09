@@ -15,8 +15,9 @@ goes to the repo for a value:
 - `<start>`: the window start, `YYYY-MM-DD`.
 - `<repo>`: the operator's main checkout, not a worktree.
 - solar: each app's `<port>`, its `port:` in `roles/arr/vars/main.yml`.
-- auspex: `<prom>` and `<am>`, the Prometheus and Alertmanager base URLs
-  (SKILL.md §1), and `<bb-port>`, the port in `blackbox_exporter_listen_address`.
+- auspex: `<prom>`, the Prometheus base URL (SKILL.md §1), `<am-port>`, the
+  port in `prometheus_alertmanager_targets` (`playbooks/auspex.yml`), and
+  `<bb-port>`, the port in `blackbox_exporter_listen_address`.
 
 ## Preamble
 
@@ -298,7 +299,10 @@ For example, and anything else that changes state:
 
 1. **Boots and updates:** every boot in the window, the kernel per boot, and
    what each update installed. Was each scheduled reboot clean: shutdown
-   duration, units killed on timeout?
+   duration, units killed on timeout? On openSUSE (solar, scholam,
+   rogue-trader), run `ls -ld /var/log/updateTestcase-*` and report the count
+   and dates — flag if old solver-dump directories are accumulating across
+   updates.
 2. **Kernel:** `-p warning` per boot. Look for I/O errors, OOM, hung tasks,
    btrfs/ext4 errors, NIC link flaps, and NFS "not responding". AVC denials
    are item 7's.
@@ -397,6 +401,10 @@ Tumbleweed; media stack in a WireGuard netns; caddy publishes.
   ssh -o BatchMode=yes -o ConnectTimeout=10 ansible@<addr> 'timeout 120 sudo -n nice -n 19 ionice -c3 podman exec plex sh -c '"'"'cat "/config/Library/Application Support/Plex Media Server/Logs/"Plex\ Media\ Server*.log'"'"' | grep -a Completed: | tail -n 20 | LC_ALL=C sed -E '"'"'s/((api[-_]?key|[a-z0-9]+_key|X-Plex-Token|passkey|authkey|torrent_pass|token|signature|nonce|body[-_]?hash|passw(or)?d|secret)(=|%(25)*3D)(\\*")?)[^&" ]*[^&" \\]/\1<k>/Ig'"'"''
   ```
 
+  Check `podman exec plex df -l -hT /transcode` alongside host `Shmem`
+  (`free`'s `shared` column) and swap: `/transcode` is a tmpfs, so an orphaned
+  transcode session stays in RAM and can push the host into swap.
+
 - **Also check:** WireGuard health kills, the beets jobs, recyclarr's sync,
   and whether anything is actually being acquired (scriptorum free space,
   grabs).
@@ -413,9 +421,11 @@ Raspberry Pi OS; the monitoring stack; NVMe for containers and journal.
   (anything not up) and `<prom>/api/v1/rules` (any `health != ok`) only,
   masked. Leave TSDB queries to the main session. Check the journal for WAL,
   compaction and notifier errors.
-- **Alertmanager, from scholam:** GETs of `<am>/api/v2/status`,
-  `<am>/api/v2/alerts` and `<am>/api/v2/silences`. Never create or expire
-  silences.
+- **Alertmanager, from auspex itself:** `curl -s` GETs of
+  `http://localhost:<am-port>/api/v2/status`,
+  `http://localhost:<am-port>/api/v2/alerts` and
+  `http://localhost:<am-port>/api/v2/silences` over ssh, masked. Never create or
+  expire silences.
 - **Other containers:** the unpoller error timeline, blackbox (it listens on
   loopback only, so `curl -s localhost:<bb-port>/metrics` from auspex itself),
   and Uptime Kuma.
@@ -436,8 +446,12 @@ MicroOS VPS behind Cloudflare; SSH rides the WireGuard tunnel.
 - **Not applicable here:** no SMART (virtual disk).
 - **Updates:** the `transactional-update` log and
   `snapper list --disable-used-space` per reboot: what each snapshot installed.
-  Every snapshot but the newest should carry a cleanup algorithm; an empty
-  Cleanup column on an older one means nothing is marking snapshots for
+  Every snapshot older than the previous-booted one should carry a cleanup
+  algorithm: `autoupdate.service` runs `cleanup` before `dup` while the
+  previous snapshot is still running, so it and the latest update's snapshot(s)
+  (the `dup` snapshot, plus its `--continue` cleanup snapshot when unneeded
+  packages were removed) stay untagged until the next week's run. An empty
+  `Cleanup` column on anything older means nothing is marking snapshots for
   pruning. Report the count of snapshots too.
 - **Site containers:** wordpress, wordpress-db, wordpress-valkey and caddy. If an
   access log exists (the caddy role sets none), count status codes and
