@@ -259,8 +259,10 @@ local traffic does not.
   succeeds if a WAN/DNS outage prevents tunnel bring-up so joiners stay active
   behind the drop-all firewall and recover via `HealthCmd` + `PartOf`.
   `Notify=healthy` cannot replace this because `HealthCmd` fails by design on
-  the blackhole config. A config or kill-switch change notifies `Restart
-  wireguard for arr`; PartOf carries every joiner with it.
+  the blackhole config. Config, kill-switch and unit changes all fold into
+  `Restart the arr app containers` so simultaneous edits bounce wireguard once;
+  PartOf carries every joiner with it, so joiners skip direct restart whenever
+  wireguard restarts.
 - **Auto-recovery** — wireguard carries a healthcheck (`ping -I wg0`, bound to
   the tunnel so a downed `wg0` cannot fail open over `eth0`);
   sustained failure kills the container so systemd's `Restart=on-failure`

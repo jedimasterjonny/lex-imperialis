@@ -1308,3 +1308,235 @@
     - name: Re-apply arr with the full app set to restore the converged state
       ansible.builtin.include_role:
         name: arr
+
+    # Restart deduplication: changing both a unit and its auxiliary file in one
+    # converge must restart that container once, not twice, and a wireguard
+    # restart must subsume its PartOf netns joiners so transmission is not
+    # restarted directly and then bounced again mid-init by PartOf.
+    - name: Perturb units and auxiliary files for wireguard, transmission and recyclarr
+      ansible.builtin.lineinfile:
+        path: "{{ item }}"
+        line: "# dedupe-probe"
+      loop:
+        - /etc/containers/systemd/wireguard.container
+        - "{{ arr_wireguard_killswitch_script }}"
+        - /etc/containers/systemd/transmission.container
+        - /etc/containers/systemd/recyclarr.container
+        - "{{ arr_recyclarr_config_dir }}/settings.yml"
+      become: true
+
+    - name: Perturb transmission's s6 finish timeout
+      ansible.builtin.copy:
+        content: "59999\n"
+        dest: "{{ arr_transmission_timeout_finish }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: Sync journal before recording simultaneous-change cursor
+      ansible.builtin.command: journalctl --sync
+      become: true
+      changed_when: false
+
+    - name: Record journal cursor before simultaneous-change re-apply
+      ansible.builtin.command: journalctl -n 0 --show-cursor
+      register: arr_dedupe_cursor
+      become: true
+      changed_when: false
+
+    - name: Re-apply arr over simultaneous unit and auxiliary changes
+      ansible.builtin.include_role:
+        name: arr
+
+    - name: Wait for netns joiners to return active after simultaneous-change re-apply
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      loop: >-
+        {{ arr_apps | dict2items | selectattr('key', 'in', arr_enabled)
+        | selectattr('value.netns', 'defined') | map(attribute='key') | list }}
+      register: arr_dedupe_joiners
+      until: arr_dedupe_joiners.status.ActiveState == 'active'
+      retries: 15
+      delay: 1
+      become: true
+
+    - name: Sync journal after simultaneous-change re-apply
+      ansible.builtin.command: journalctl --sync
+      become: true
+      changed_when: false
+
+    # SD_MESSAGE_UNIT_STARTED (39f53479d3a045ac8e11786248231fbf) fires once per
+    # systemd unit start, so counting it after the cursor measures exact restarts.
+    - name: Count service starts after simultaneous unit and auxiliary changes
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --quiet
+          - "--after-cursor={{ arr_dedupe_cursor.stdout.split('-- cursor: ')[1] | trim }}"
+          - UNIT={{ item.name }}.service
+          - MESSAGE_ID=39f53479d3a045ac8e11786248231fbf
+          - -o
+          - cat
+      loop:
+        - {name: wireguard, expected: 1}
+        - {name: transmission, expected: 1}
+        - {name: recyclarr, expected: 1}
+        - {name: tautulli, expected: 0}
+      loop_control:
+        label: "{{ item.name }}"
+      register: arr_dedupe_starts
+      become: true
+      changed_when: false
+
+    - name: Simultaneous unit, auxiliary and PartOf changes restart each affected app once
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines | length == item.item.expected
+        fail_msg: >-
+          {{ item.item.name }}.service started {{ item.stdout_lines | length }} time(s),
+          expected {{ item.item.expected }}
+        quiet: true
+      loop: "{{ arr_dedupe_starts.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    # Auxiliary-only path: folding dedicated handlers into the single container
+    # restart handler must still restart an app when only its auxiliary file
+    # changes and its quadlet unit does not, without touching unaffected apps.
+    - name: Perturb only transmission's s6 finish timeout
+      ansible.builtin.copy:
+        content: "59999\n"
+        dest: "{{ arr_transmission_timeout_finish }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: Perturb only recyclarr settings
+      ansible.builtin.lineinfile:
+        path: "{{ arr_recyclarr_config_dir }}/settings.yml"
+        line: "# aux-probe"
+      become: true
+
+    - name: Sync journal before recording aux-only cursor
+      ansible.builtin.command: journalctl --sync
+      become: true
+      changed_when: false
+
+    - name: Record journal cursor before transmission and recyclarr aux-only re-apply
+      ansible.builtin.command: journalctl -n 0 --show-cursor
+      register: arr_aux_cursor
+      become: true
+      changed_when: false
+
+    - name: Re-apply arr over transmission and recyclarr auxiliary-only changes
+      ansible.builtin.include_role:
+        name: arr
+
+    - name: Sync journal after transmission and recyclarr aux-only re-apply
+      ansible.builtin.command: journalctl --sync
+      become: true
+      changed_when: false
+
+    - name: Count service starts after transmission and recyclarr auxiliary-only changes
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --quiet
+          - "--after-cursor={{ arr_aux_cursor.stdout.split('-- cursor: ')[1] | trim }}"
+          - UNIT={{ item.name }}.service
+          - MESSAGE_ID=39f53479d3a045ac8e11786248231fbf
+          - -o
+          - cat
+      loop:
+        - {name: transmission, expected: 1}
+        - {name: recyclarr, expected: 1}
+        - {name: wireguard, expected: 0}
+      loop_control:
+        label: "{{ item.name }}"
+      register: arr_aux_starts
+      become: true
+      changed_when: false
+
+    - name: Auxiliary-only changes restart transmission and recyclarr without touching wireguard
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines | length == item.item.expected
+        fail_msg: >-
+          {{ item.item.name }}.service started {{ item.stdout_lines | length }} time(s),
+          expected {{ item.item.expected }}
+        quiet: true
+      loop: "{{ arr_aux_starts.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Perturb only wireguard's kill-switch script
+      ansible.builtin.lineinfile:
+        path: "{{ arr_wireguard_killswitch_script }}"
+        line: "# aux-probe"
+      become: true
+
+    - name: Sync journal before recording wireguard aux-only cursor
+      ansible.builtin.command: journalctl --sync
+      become: true
+      changed_when: false
+
+    - name: Record journal cursor before wireguard aux-only re-apply
+      ansible.builtin.command: journalctl -n 0 --show-cursor
+      register: arr_wg_aux_cursor
+      become: true
+      changed_when: false
+
+    - name: Re-apply arr over wireguard auxiliary-only change
+      ansible.builtin.include_role:
+        name: arr
+
+    - name: Wait for netns joiners to return active after wireguard aux-only re-apply
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+      loop: >-
+        {{ arr_apps | dict2items | selectattr('key', 'in', arr_enabled)
+        | selectattr('value.netns', 'defined') | map(attribute='key') | list }}
+      register: arr_wg_aux_joiners
+      until: arr_wg_aux_joiners.status.ActiveState == 'active'
+      retries: 15
+      delay: 1
+      become: true
+
+    - name: Sync journal after wireguard aux-only re-apply
+      ansible.builtin.command: journalctl --sync
+      become: true
+      changed_when: false
+
+    - name: Count service starts after wireguard auxiliary-only change
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --quiet
+          - "--after-cursor={{ arr_wg_aux_cursor.stdout.split('-- cursor: ')[1] | trim }}"
+          - UNIT={{ item.name }}.service
+          - MESSAGE_ID=39f53479d3a045ac8e11786248231fbf
+          - -o
+          - cat
+      loop:
+        - {name: wireguard, expected: 1}
+        - {name: transmission, expected: 1}
+        - {name: recyclarr, expected: 0}
+      loop_control:
+        label: "{{ item.name }}"
+      register: arr_wg_aux_starts
+      become: true
+      changed_when: false
+
+    - name: A kill-switch-only change restarts wireguard and its PartOf joiners without touching recyclarr
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines | length == item.item.expected
+        fail_msg: >-
+          {{ item.item.name }}.service started {{ item.stdout_lines | length }} time(s),
+          expected {{ item.item.expected }}
+        quiet: true
+      loop: "{{ arr_wg_aux_starts.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"

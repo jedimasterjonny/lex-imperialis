@@ -1,16 +1,38 @@
 ---
-# Bounce only the apps whose unit file or API-key file changed, so an image bump
-# or key rotation for one app doesn't interrupt the others. Both tasks notify
-# this handler; unique collapses an app whose unit and key file both changed (a
-# first deploy) to a single restart.
+# Bounce only the apps whose unit, secret or single-file bind changed, so an
+# update for one app doesn't interrupt the others. Every app-file task notifies
+# this handler so simultaneous unit and config changes collapse to one restart;
+# netns joiners are dropped when their owner is also restarting, because PartOf
+# bounces active joiners after daemon_reload and Start the containers brings up
+# any that were stopped.
 - name: Restart the arr app containers
+  vars:
+    arr_aux_changes:
+      - {app: wireguard, changed: "{{ (arr_wireguard_blackhole_file | default({})).changed | default(false) }}"}
+      - {app: wireguard, changed: "{{ (arr_wireguard_conf_file | default({})).changed | default(false) }}"}
+      - {app: wireguard, changed: "{{ (arr_wireguard_killswitch_file | default({})).changed | default(false) }}"}
+      - {app: transmission, changed: "{{ (arr_transmission_creds_file | default({})).changed | default(false) }}"}
+      - {app: transmission, changed: "{{ (arr_transmission_timeout_file | default({})).changed | default(false) }}"}
+      - {app: recyclarr, changed: "{{ (arr_recyclarr_settings_file | default({})).changed | default(false) }}"}
+      - {app: recyclarr, changed: "{{ (arr_recyclarr_secrets_file | default({})).changed | default(false) }}"}
+      - {app: recyclarr, changed: "{{ (arr_recyclarr_env_file | default({})).changed | default(false) }}"}
+    arr_changed_apps: >-
+      {{ (
+        ((arr_app_units | default({})).results | default([])
+         + (arr_api_key_files | default({})).results | default([]))
+        | selectattr('changed') | map(attribute='item.key') | list
+        + (arr_aux_changes | selectattr('changed') | map(attribute='app') | list)
+      ) | unique | list }}
+    arr_partof_covered: >-
+      {{ arr_apps | dict2items
+      | selectattr('value.netns', 'defined')
+      | selectattr('value.netns', 'in', arr_changed_apps)
+      | map(attribute='key') | list }}
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     state: restarted
     daemon_reload: true
-  loop: >-
-    {{ (arr_app_units.results + arr_api_key_files.results)
-    | selectattr('changed') | map(attribute='item.key') | unique | list }}
+  loop: "{{ arr_changed_apps | reject('in', arr_partof_covered) | list }}"
   become: true
 
 # Removal has no container to restart, so this reload can't fold into a restart
@@ -20,37 +42,8 @@
     daemon_reload: true
   become: true
 
-# Config changes restart wireguard directly; PartOf bounces every app that
-# shares its netns too. daemon_reload folded in per the role's convention.
-- name: Restart wireguard for arr
-  ansible.builtin.systemd_service:
-    name: wireguard
-    state: restarted
-    daemon_reload: true
-  become: true
-
 - name: Restart caddy for arr
   ansible.builtin.systemd_service:
     name: caddy
     state: restarted
-  become: true
-
-# A cred rotation changes only the EnvironmentFile, not the unit, so restart
-# transmission directly; daemon_reload folded in per the role's convention.
-- name: Restart transmission for arr
-  ansible.builtin.systemd_service:
-    name: transmission
-    state: restarted
-    daemon_reload: true
-  become: true
-
-# secrets.yml and settings.yml are single-file binds whose inodes the running
-# container holds open, so a change needs a recreate, not just a re-read — and the
-# server reads its settings only at startup; daemon_reload folded in per the role's
-# convention.
-- name: Restart recyclarr for arr
-  ansible.builtin.systemd_service:
-    name: recyclarr
-    state: restarted
-    daemon_reload: true
   become: true
