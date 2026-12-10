@@ -204,7 +204,7 @@ The master key — it decrypts everything and lives in **three** places that mus
 stay in lockstep. CI is deliberately not among them: no workflow holds a vault
 password, so the vault is operator-only. Keep the old passphrase until every copy
 is updated, and neither passphrase in a file under `/home` named anything but
-`.vault_pass` — `home_backup` excludes that basename, so under any other name it
+`.vault_pass` — `home_backup` excludes `*vault?pass*` only as a backstop; a copy the glob misses
 enters the next snapshot and both off-site copies. Update all three places in one
 pass:
 
