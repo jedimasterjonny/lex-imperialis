@@ -51,8 +51,9 @@ restic_backup_podman_volume_excludes: []
 # and <name>-restore.sh in podman-volumes mode).
 restic_backup_script_dir: /usr/local/sbin
 
-# node_exporter textfile-collector directory the outcome metric is written to
-# (<name>-backup.prom). Must match the node_exporter role's
+# node_exporter textfile-collector directory the backup metrics are written to
+# (<name>-backup.prom for the run outcome, <name>-backup-stats.prom for the
+# backup/prune size stats). Must match the node_exporter role's
 # node_exporter_textfile_directory so Prometheus scrapes what this writes.
 restic_backup_textfile_dir: /var/lib/node_exporter/textfile_collector
 

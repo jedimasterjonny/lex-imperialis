@@ -214,6 +214,46 @@
           before the run
         quiet: true
 
+    # Podman-volumes mode publishes backup/prune stats plus per-volume sizes for
+    # included volumes only (the excluded volume must be absent) in a separate
+    # .prom file from the ExecStopPost outcome metric.
+    - name: Stat the stats metric file after the backup
+      ansible.builtin.stat:
+        path: "{{ podman_backup_textfile_dir }}/podman-backup-stats.prom"
+      register: podman_backup_stats_stat
+      become: true
+
+    - name: Read the stats metrics after the backup
+      ansible.builtin.slurp:
+        src: "{{ podman_backup_textfile_dir }}/podman-backup-stats.prom"
+      register: podman_backup_stats
+      become: true
+
+    - name: Podman-volumes mode publishes size stats and included volume sizes only
+      vars:
+        podman_backup_stats_text: "{{ podman_backup_stats.content | b64decode }}"
+        podman_backup_snapshot_bytes: >-
+          {{ ((podman_backup_stats_text
+               | regex_search('(?m)^podman_backup_snapshot_bytes ([0-9]+)$', '\1'))
+              or [-1]) | first | int }}
+        podman_backup_probe_vol_bytes: >-
+          {{ ((podman_backup_stats_text
+               | regex_search('(?m)^podman_backup_volume_bytes\{volume="lex-probe"\} ([0-9]+)$', '\1'))
+              or [-1]) | first | int }}
+      ansible.builtin.assert:
+        that:
+          - podman_backup_stats_stat.stat.exists
+          - podman_backup_stats_stat.stat.mode == '0644'
+          - podman_backup_stats_text is regex('(?m)^podman_backup_added_stored_bytes [0-9]+$')
+          - podman_backup_stats_text is regex('(?m)^podman_backup_repacked_bytes [0-9]+$')
+          - podman_backup_snapshot_bytes >= 262179
+          - podman_backup_probe_vol_bytes >= 262179
+          - "'volume=\"' ~ restic_backup_podman_volume_excludes[0] ~ '\"' not in podman_backup_stats_text"
+        fail_msg: >-
+          unexpected podman stats payload (mode={{ podman_backup_stats_stat.stat.mode | default('missing') }}):
+          {{ podman_backup_stats_text }}
+        quiet: true
+
     # side_effect ran podman-restore.sh after tampering with the live volume; the
     # probe should be back to its original content in the volume itself, not just
     # a scratch restore.
@@ -370,6 +410,12 @@
       register: podman_backup_probe_before_missing
       become: true
 
+    - name: Read the stats metrics before the missing-volume run
+      ansible.builtin.slurp:
+        src: "{{ podman_backup_textfile_dir }}/podman-backup-stats.prom"
+      register: podman_backup_stats_before_missing
+      become: true
+
     - name: Fire the backup service with the excluded volume missing
       ansible.builtin.systemd_service:
         name: podman-backup.service
@@ -384,6 +430,12 @@
       register: podman_backup_metric_missing
       become: true
 
+    - name: Read the stats metrics after the missing-volume run
+      ansible.builtin.slurp:
+        src: "{{ podman_backup_textfile_dir }}/podman-backup-stats.prom"
+      register: podman_backup_stats_after_missing
+      become: true
+
     - name: Read the probe unit's activation time after the missing-volume run
       ansible.builtin.systemd_service:
         name: lex-probe
@@ -395,12 +447,13 @@
         that:
           - podman_backup_missing_run is failed
           - "'podman_backup_success 0' in (podman_backup_metric_missing.content | b64decode)"
+          - podman_backup_stats_after_missing.content == podman_backup_stats_before_missing.content
           - >-
             podman_backup_probe_after_missing.status.ActiveEnterTimestampMonotonic
             == podman_backup_probe_before_missing.status.ActiveEnterTimestampMonotonic
         fail_msg: >-
-          an exclusion naming no volume did not refuse the run, or stopped the
-          probe unit first (activated at
+          an exclusion naming no volume did not refuse the run, overwrote the stats
+          file, or stopped the probe unit first (activated at
           {{ podman_backup_probe_after_missing.status.ActiveEnterTimestampMonotonic }}
           against {{ podman_backup_probe_before_missing.status.ActiveEnterTimestampMonotonic }})
         quiet: true
@@ -810,6 +863,23 @@
           {{ podman_backup_snapshots_before.stdout | from_json | length }} snapshots before,
           {{ podman_backup_snapshots_after.stdout | from_json | length }} after — the
           old path set's snapshots are frozen in a retention group of their own
+        quiet: true
+
+    - name: Read the stats metrics after adding the second volume
+      ansible.builtin.slurp:
+        src: "{{ podman_backup_textfile_dir }}/podman-backup-stats.prom"
+      register: podman_backup_stats_two_vols
+      become: true
+
+    - name: Per-volume metrics include every new included volume and still omit excluded ones
+      vars:
+        podman_backup_stats_text: "{{ podman_backup_stats_two_vols.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - podman_backup_stats_text is regex('(?m)^podman_backup_volume_bytes\\{volume="lex-probe"\\} [0-9]+$')
+          - podman_backup_stats_text is regex('(?m)^podman_backup_volume_bytes\\{volume="lex-probe-two"\\} [0-9]+$')
+          - "'volume=\"' ~ restic_backup_podman_volume_excludes[0] ~ '\"' not in podman_backup_stats_text"
+        fail_msg: "per-volume metrics did not reflect the added volume: {{ podman_backup_stats_text }}"
         quiet: true
 
     # Removing it leaves the newest snapshot holding a volume the host no longer

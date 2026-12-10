@@ -33,5 +33,8 @@ play-level override reaches every `restic_backup` include on the host,
 `home_backup`'s too. The volume exclusions are a play's to set, as auspex does
 with `restic_backup_podman_volume_excludes`; path mode ignores them. The
 `podman_backup_success` / `podman_backup_last_run_timestamp_seconds` metrics feed
-the `prometheus` role's `PodmanBackupFailed` / `PodmanBackupOverdue` rules; see
+the `prometheus` role's `PodmanBackupFailed` / `PodmanBackupOverdue` rules;
+`podman-backup-stats.prom` carries `podman_backup_added_stored_bytes`,
+`podman_backup_repacked_bytes`, `podman_backup_snapshot_bytes`, and
+`podman_backup_volume_bytes{volume}` for included volumes. See
 [`docs/backups.md`](../../docs/backups.md) for the full backup architecture.

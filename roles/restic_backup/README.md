@@ -75,7 +75,7 @@ Every var carries a default except the three a consumer must set. The repo path,
 script and unit basenames, and the metric names all derive from
 `restic_backup_name`, so a consumer that sets `name: home` gets a
 `home-backup.service`/`.timer`, a `home-backup.sh` script, a `<hostname>-home-backup`
-repo, and `home_backup_success` / `home_backup_last_run_timestamp_seconds` metrics.
+repo, and the `home_backup_*` metrics below.
 
 Consumer-set (no default):
 
@@ -176,7 +176,7 @@ containers, and the failed unit trips the usual `*BackupFailed` alert.
   be unreadable, at the cost of a session dropped at the prompt discarding the
   scratch copy — run it under `tmux`.
 
-## Alerting
+## Alerting and metrics
 
 An `ExecStopPost` hook writes the run's outcome to
 `restic_backup_textfile_dir/<name>-backup.prom` — `<name>_backup_success` (1/0,
@@ -189,3 +189,21 @@ Alertmanager notification (`PodmanBackupFailed`/`Overdue`,
 repository corruption rather than a failed run — inspect
 `journalctl -u <name>-backup` and recover per
 [`docs/disaster-recovery.md`](../../docs/disaster-recovery.md).
+
+The backup script writes size and churn stats atomically to a separate file,
+`restic_backup_textfile_dir/<name>-backup-stats.prom`, after `restic backup`,
+`restic forget --prune`, and any quiesced container restarts succeed (before
+`restic check`): a failure before that point leaves the previous stats untouched
+while `<name>-backup.prom` records the failure.
+
+- `<name>_backup_added_stored_bytes` — packed bytes added to the repository by
+  `restic backup` (`data_added_packed`).
+- `<name>_backup_repacked_bytes` — kept bytes rewritten into new packs by
+  `restic forget --prune` (`repack - repack_remove`, `0` when nothing was
+  pruned or repacked). Read from restic's JSON prune summary on restic >= 0.20
+  and parsed from text prune output on Debian 13's restic 0.18.
+- `<name>_backup_snapshot_bytes` — total logical bytes processed by the latest
+  snapshot (`total_bytes_processed`).
+- `<name>_backup_volume_bytes{volume="<volume>"}` — podman-volumes mode only:
+  apparent size (`du -sb`) of each included volume, measured while containers
+  are quiesced.

@@ -70,3 +70,21 @@
         name: home-backup.service
         state: started
       become: true
+
+    - name: Read the stats metrics after the home backup run
+      ansible.builtin.slurp:
+        src: /var/lib/node_exporter/textfile_collector/home-backup-stats.prom
+      register: home_backup_stats
+      become: true
+
+    - name: Home backup publishes path-mode stats under the home_backup prefix
+      vars:
+        home_backup_stats_text: "{{ home_backup_stats.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - home_backup_stats_text is regex('(?m)^home_backup_added_stored_bytes [0-9]+$')
+          - home_backup_stats_text is regex('(?m)^home_backup_repacked_bytes [0-9]+$')
+          - home_backup_stats_text is regex('(?m)^home_backup_snapshot_bytes [0-9]+$')
+          - "'home_backup_volume_bytes' not in home_backup_stats_text"
+        fail_msg: "unexpected home backup stats payload: {{ home_backup_stats_text }}"
+        quiet: true
