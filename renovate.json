@@ -165,6 +165,21 @@
       "automerge": false
     },
     {
+      "description": "Public WordPress stack stays off automerge: wordpress serves internet traffic (covers both the web and cli tags), mariadb is stateful with MARIADB_AUTO_UPGRADE and restarts wordpress via Requires= (co-bumped in docs/disaster-recovery.md), and valkey is its object cache.",
+      "matchPackageNames": [
+        "docker.io/library/wordpress",
+        "docker.io/library/mariadb",
+        "docker.io/valkey/valkey"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Batch wordpress web and cli bumps into one weekly review PR.",
+      "matchPackageNames": ["docker.io/library/wordpress"],
+      "groupName": "wordpress",
+      "schedule": ["before 5am on monday"]
+    },
+    {
       "description": "arbites installs this ansible and applies the fleet as root, so an unattended bump is unread root code on every host. Hashing the pin would not help: pip's hash mode is per-invocation, so it would force a hashed closure onto requirements-dev.txt too.",
       "matchPackageNames": ["ansible"],
       "automerge": false
@@ -207,6 +222,12 @@
       "automergeSchedule": ["after 2am and before 6am"],
       "platformAutomerge": false,
       "rebaseWhen": "conflicted"
+    },
+    {
+      "description": "Holds NET_ADMIN, VPN config, and root /custom-cont-init.d/10-killswitch, and owns the shared arr netns (PartOf bounces the joiners). groupName null pulls it out of arr containers so it never automerges with the media apps.",
+      "matchPackageNames": ["lscr.io/linuxserver/wireguard"],
+      "groupName": null,
+      "automerge": false
     },
     {
       "description": "google and google-beta release in lockstep, so two PRs are the same bump twice. matchDatasources keeps this off google-github-actions/auth.",
