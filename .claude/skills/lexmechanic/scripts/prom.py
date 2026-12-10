@@ -3,10 +3,11 @@
 
     prom.py --prom http://auspex:<port> [--since YYYY-MM-DD] REPORT
 
-REPORT is one of: now alerts jobs reboots probes fs restarts. Prometheus keeps
-UTC; everything here prints Europe/London, the clock the fleet, the schedule and
-the operator all use. Range queries are chunked because the API refuses more
-than 11,000 points per series. Output goes through unifi.py's scrub.
+REPORT is one of: now alerts jobs reboots probes fs restarts shmem. Prometheus
+keeps UTC; everything here prints Europe/London, the clock the fleet, the
+schedule and the operator all use. Range queries are chunked because the API
+refuses more than 11,000 points per series. Output goes through unifi.py's
+scrub.
 """
 
 import argparse
@@ -22,8 +23,13 @@ from datetime import datetime, timedelta
 from unifi import DEFAULT_DAYS, LONDON, say, scrub, since
 
 MAX_POINTS = 10_000
+STEP = 60
+EPISODE_GAP = 120
+GIB = 1024**3
 LIST_MOUNTS_UP_TO = 3
 LIST_STARTS_UP_TO = 12
+LIST_EPISODES_UP_TO = 12
+SHMEM_HIGH_GIB = 1.0
 # Labels that identify nothing useful in a report, or that the public-repo habit
 # keeps out of output (addresses, MACs, serials, controller URLs).
 NOISY = {
@@ -48,6 +54,7 @@ LOCAL_FS = (
     "node_filesystem_avail_bytes"
     '{fstype!~"tmpfs|ramfs|overlay|squashfs|vfat|efivarfs|fuse.*"}'
 )
+SWAP_USED = "clamp_min(node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes, 0)"
 
 
 class Prom:
@@ -107,9 +114,11 @@ def labels(metric: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in sorted(metric.items()) if k not in NOISY)
 
 
-def clusters(items: list[tuple[float, str]], gap: float) -> list[list[tuple]]:
-    """Group (time, label) pairs in time order, split at gaps over `gap` s."""
-    groups: list[list[tuple]] = []
+def clusters[T](
+    items: list[tuple[float, T]], gap: float
+) -> list[list[tuple[float, T]]]:
+    """Group (time, value) pairs in time order, split at gaps over `gap` s."""
+    groups: list[list[tuple[float, T]]] = []
     for item in sorted(items):
         if groups and item[0] - groups[-1][-1][0] <= gap:
             groups[-1].append(item)
@@ -258,6 +267,89 @@ def report_restarts(p: Prom, a: argparse.Namespace) -> None:
         say(f"{host:14s} {name[:30]:30s} {len(times):3d}  {shown}{more}")
 
 
+def shmem_episodes(
+    samples: list[tuple[float, float]], threshold: float, gap: float = EPISODE_GAP
+) -> list[tuple[float, float, float]]:
+    """Collapse samples at or above `threshold` into (start, end, peak) runs.
+
+    >>> shmem_episodes([(0, 0.5), (60, 1.2), (120, 1.8), (600, 1.1)], 1.0)
+    [(60.0, 120.0, 1.8), (600.0, 600.0, 1.1)]
+    >>> shmem_episodes([(0, 0.5), (60, 0.9)], 1.0)
+    []
+    """
+    runs = clusters([(float(t), float(v)) for t, v in samples if v >= threshold], gap)
+    return [(run[0][0], run[-1][0], max(v for _, v in run)) for run in runs]
+
+
+def by_instance(results: list[dict]) -> dict[str, float]:
+    return {r["metric"]["instance"]: float(r["value"][1]) for r in results}
+
+
+def series_by_instance(results: list[dict]) -> dict[str, list[tuple[float, float]]]:
+    out: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for series in results:
+        if series["values"]:
+            inst = series["metric"]["instance"]
+            out[inst].extend((float(t), float(v)) for t, v in series["values"])
+    return out
+
+
+def report_shmem(p: Prom, a: argparse.Namespace) -> None:
+    now_sh = by_instance(p.query("node_memory_Shmem_bytes"))
+    now_sw = by_instance(p.query(SWAP_USED))
+    sh_series = series_by_instance(
+        p.range("node_memory_Shmem_bytes", a.start, a.end, STEP)
+    )
+    sw_series = series_by_instance(p.range(SWAP_USED, a.start, a.end, STEP))
+    hosts = sorted(set(now_sh) | set(sh_series) | set(now_sw) | set(sw_series))
+    if not hosts:
+        say("no node_memory_Shmem_bytes series in window")
+        return
+    say(f"== shmem & swap per host (GiB; high >= {SHMEM_HIGH_GIB:.1f} GiB)")
+    say(
+        f"{'host':20s} {'shmem now':>9s} {'max (peak time)':27s} "
+        f"{'swap now':>8s} {'max (peak time)':27s} high"
+    )
+    all_eps: list[tuple[str, list[tuple[float, float, float]]]] = []
+    for host in hosts:
+        cur_sh = f"{now_sh[host] / GIB:9.2f}" if host in now_sh else f"{'n/a':>9s}"
+        pts = sh_series.get(host, [])
+        if pts:
+            peak_ts, peak_val = max(pts, key=lambda pt: (pt[1], -pt[0]))
+            peak_sh = f"{peak_val / GIB:5.2f} ({when(peak_ts)})"
+            eps = shmem_episodes(pts, SHMEM_HIGH_GIB * GIB, EPISODE_GAP)
+            hours = sum(e - s + STEP for s, e, _ in eps) / 3600
+            high_s = f"n={len(eps)} {hours:.1f}h" if eps else "-"
+        else:
+            peak_sh, eps, high_s = "n/a", [], "-"
+        cur_sw = f"{now_sw[host] / GIB:8.2f}" if host in now_sw else f"{'n/a':>8s}"
+        sw_pts = sw_series.get(host, [])
+        if sw_pts:
+            sw_ts, sw_val = max(sw_pts, key=lambda pt: (pt[1], -pt[0]))
+            max_sw = (
+                f"{sw_val / GIB:5.2f} ({when(sw_ts)})" if sw_val > 0 else f"{0.0:5.2f}"
+            )
+        else:
+            max_sw = "n/a"
+        say(f"{host:20s} {cur_sh} {peak_sh:27s} {cur_sw} {max_sw:27s} {high_s}")
+        if eps:
+            all_eps.append((host, eps))
+    say(f"== shmem >= {SHMEM_HIGH_GIB:.1f} GiB episodes")
+    if not all_eps:
+        say("none")
+        return
+    for host, eps in all_eps:
+        if len(eps) > LIST_EPISODES_UP_TO:
+            omitted = len(eps) - LIST_EPISODES_UP_TO
+            say(f"{host:20s} ({omitted} earlier episodes omitted)")
+        for start, end, peak in eps[-LIST_EPISODES_UP_TO:]:
+            hours = (end - start + STEP) / 3600
+            say(
+                f"{host:20s} {when(start)} .. {when(end)}  "
+                f"{hours:5.1f}h  peak={peak / GIB:.2f} GiB"
+            )
+
+
 REPORTS = {
     "now": report_now,
     "alerts": report_alerts,
@@ -266,6 +358,7 @@ REPORTS = {
     "probes": report_probes,
     "fs": report_fs,
     "restarts": report_restarts,
+    "shmem": report_shmem,
 }
 
 
