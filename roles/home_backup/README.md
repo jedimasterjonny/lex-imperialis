@@ -44,5 +44,7 @@ vault password inside a snapshot would turn any repo-key disclosure into a
 full-vault one. `home_backup_oncalendar` sets the timer; retention, the check
 cadence, the astropath root, and the textfile dir inherit the engine defaults.
 The `home_backup_success` / `home_backup_last_run_timestamp_seconds` metrics feed the `prometheus` role's
-`HomeBackupFailed` / `HomeBackupOverdue` rules; see
+`HomeBackupFailed` / `HomeBackupOverdue` rules; `home-backup-stats.prom`
+carries `home_backup_added_stored_bytes`, `home_backup_repacked_bytes`, and
+`home_backup_snapshot_bytes`. See
 [`docs/backups.md`](../../docs/backups.md) for the full backup architecture.

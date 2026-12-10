@@ -182,6 +182,50 @@
         fail_msg: "the outcome metric did not report a successful run"
         quiet: true
 
+    # Backup and prune size stats land in a separate file from the ExecStopPost
+    # outcome metric so a failed run never overwrites known-good figures.
+    - name: Stat the stats metric file after the successful run
+      ansible.builtin.stat:
+        path: "{{ restic_backup_textfile_dir }}/probe-backup-stats.prom"
+      register: restic_backup_stats_stat
+      become: true
+
+    - name: Read the stats metrics after the successful run
+      ansible.builtin.slurp:
+        src: "{{ restic_backup_textfile_dir }}/probe-backup-stats.prom"
+      register: restic_backup_stats_ok
+      become: true
+
+    - name: A successful path-mode run publishes backup stats without volume metrics
+      vars:
+        restic_backup_stats_text: "{{ restic_backup_stats_ok.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - restic_backup_stats_stat.stat.exists
+          - restic_backup_stats_stat.stat.mode == '0644'
+          - restic_backup_stats_text is regex('(?m)^probe_backup_added_stored_bytes [0-9]+$')
+          - restic_backup_stats_text is regex('(?m)^probe_backup_repacked_bytes 0$')
+          - restic_backup_stats_text is regex('(?m)^probe_backup_snapshot_bytes 35$')
+          - "'probe_backup_volume_bytes' not in restic_backup_stats_text"
+        fail_msg: >-
+          unexpected stats payload (mode={{ restic_backup_stats_stat.stat.mode | default('missing') }}):
+          {{ restic_backup_stats_text }}
+        quiet: true
+
+    - name: Read the backup service journal for the concise summary line
+      ansible.builtin.command: journalctl -u probe-backup.service --no-pager -n 20
+      register: restic_backup_journal
+      changed_when: false
+      become: true
+
+    - name: The backup logs a concise summary line to the journal
+      ansible.builtin.assert:
+        that:
+          - "'backup complete: snapshot=' in restic_backup_journal.stdout"
+          - "'logical=35B' in restic_backup_journal.stdout"
+        fail_msg: "concise summary line missing from journal: {{ restic_backup_journal.stdout }}"
+        quiet: true
+
     # Drive the writer the way systemd would on a failed run; ExecStart failure
     # can't be forced in a container, so invoke the hook with SERVICE_RESULT set.
     - name: Simulate a failed run's ExecStopPost
@@ -263,6 +307,34 @@
           {{ restic_backup_locks_after.files | map(attribute='path') | list }}
         quiet: true
 
+    # Dedicated back-to-back run with nothing mutating /var/tmp or
+    # /var/tmp/probe-src in between (the restore at line 152 created
+    # /var/tmp/restore, changing /var/tmp's mtime between the first backup and
+    # the stale-lock run above). Exercises the removed>0 / repacked==0 prune
+    # path deterministically on both clean runs and standalone verify re-runs.
+    - name: Fire the backup service with the source unchanged
+      ansible.builtin.systemd_service:
+        name: probe-backup.service
+        state: started
+      become: true
+
+    - name: Read the stats metrics after the unchanged-source run
+      ansible.builtin.slurp:
+        src: "{{ restic_backup_textfile_dir }}/probe-backup-stats.prom"
+      register: restic_backup_stats_unchanged
+      become: true
+
+    - name: An unchanged run reports zero added stored bytes and zero repacked bytes
+      vars:
+        restic_backup_stats_text: "{{ restic_backup_stats_unchanged.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - restic_backup_stats_text is regex('(?m)^probe_backup_added_stored_bytes 0$')
+          - restic_backup_stats_text is regex('(?m)^probe_backup_repacked_bytes 0$')
+          - restic_backup_stats_text is regex('(?m)^probe_backup_snapshot_bytes 35$')
+        fail_msg: "unexpected stats after unchanged run: {{ restic_backup_stats_text }}"
+        quiet: true
+
     # Assert the integrity check is wired into the installed script, then that the
     # role's invocation is a real gate, not a no-op: the same check must reject a
     # repo whose data is gone. Corrupt a copy, not the live repo, so a standalone
@@ -320,6 +392,111 @@
         fail_msg: "restic check passed a repo with its data removed"
         quiet: true
 
+    # Exercise both non-zero added_stored_bytes and a real prune repack across
+    # both platforms (openSUSE restic 0.20 JSON prune summary vs Debian 13
+    # restic 0.18 text prune output). Two incompressible 64 KiB files land in
+    # one pack; removing one and running a same-week backup makes forget --prune
+    # drop the previous snapshot and repack the half-unused pack, rewriting
+    # roughly 64 KiB into a new pack. Clean up in always: so a standalone
+    # `make verify` re-run starts from probe.txt alone.
+    - name: Exercise non-zero added stored bytes and prune repacking
+      block:
+        - name: Seed two incompressible files that will share a pack
+          ansible.builtin.command:
+            cmd: "dd if=/dev/urandom of=/var/tmp/probe-src/{{ item }} bs=65536 count=1"
+          loop:
+            - keep.bin
+            - drop.bin
+          changed_when: true
+          become: true
+
+        - name: Fire the backup service with the two seeded files
+          ansible.builtin.systemd_service:
+            name: probe-backup.service
+            state: started
+          become: true
+
+        - name: Read the stats metrics after adding the seeded files
+          ansible.builtin.slurp:
+            src: "{{ restic_backup_textfile_dir }}/probe-backup-stats.prom"
+          register: restic_backup_stats_added
+          become: true
+
+        - name: Adding fresh incompressible data records stored and logical growth
+          vars:
+            restic_backup_stats_text: "{{ restic_backup_stats_added.content | b64decode }}"
+            restic_backup_added: >-
+              {{ ((restic_backup_stats_text
+                   | regex_search('(?m)^probe_backup_added_stored_bytes ([0-9]+)$', '\1'))
+                  or [-1]) | first | int }}
+            restic_backup_logical: >-
+              {{ ((restic_backup_stats_text
+                   | regex_search('(?m)^probe_backup_snapshot_bytes ([0-9]+)$', '\1'))
+                  or [-1]) | first | int }}
+          ansible.builtin.assert:
+            that:
+              - restic_backup_added > 100000
+              - restic_backup_logical >= 131107
+            fail_msg: >-
+              expected added_stored > 100000 and snapshot_bytes >= 131107, got:
+              {{ restic_backup_stats_text }}
+            quiet: true
+
+        - name: Remove one of the two co-packed files to force a prune repack
+          ansible.builtin.file:
+            path: /var/tmp/probe-src/drop.bin
+            state: absent
+          become: true
+
+        - name: Fire the backup service so forget --prune repacks the partial pack
+          ansible.builtin.systemd_service:
+            name: probe-backup.service
+            state: started
+          become: true
+
+        - name: Read the stats metrics after the repack run
+          ansible.builtin.slurp:
+            src: "{{ restic_backup_textfile_dir }}/probe-backup-stats.prom"
+          register: restic_backup_stats_repack
+          become: true
+
+        # Kept bytes rewritten (~64 KiB): strictly below the ~128 KiB combined
+        # pack, proving the metric tracks rewritten bytes rather than including
+        # the discarded half.
+        - name: Prune repacking records the kept rewritten bytes on both distros
+          vars:
+            restic_backup_stats_text: "{{ restic_backup_stats_repack.content | b64decode }}"
+            restic_backup_repacked: >-
+              {{ ((restic_backup_stats_text
+                   | regex_search('(?m)^probe_backup_repacked_bytes ([0-9]+)$', '\1'))
+                  or [-1]) | first | int }}
+          ansible.builtin.assert:
+            that:
+              - restic_backup_repacked > 50000
+              - restic_backup_repacked < 100000
+            fail_msg: >-
+              expected repacked_bytes between 50000 and 100000, got:
+              {{ restic_backup_stats_text }}
+            quiet: true
+      always:
+        - name: Clean up the repack fixture files
+          ansible.builtin.file:
+            path: "/var/tmp/probe-src/{{ item }}"
+            state: absent
+          loop:
+            - keep.bin
+            - drop.bin
+          become: true
+
+    # Return the repository to a probe.txt-only snapshot after cleaning up the
+    # repack fixture so a standalone `make verify` re-run starts with an
+    # unchanged source tree and zero repacked bytes on the opening run.
+    - name: Snapshot the restored probe source after repack cleanup
+      ansible.builtin.systemd_service:
+        name: probe-backup.service
+        state: started
+      become: true
+
     # The share is _netdev and the quiesce itself can unmount it mid-run, so the
     # engine must refuse to write when the repository root is not mounted.
     # Unmounted, the root is the empty directory the bind mount covers — exactly
@@ -340,6 +517,12 @@
     # as the convention has it, with the fragment's presence asserted alongside
     # so an image that changes turns the run red rather than re-routing it.
     # Either way the root filesystem under the mount must stay empty.
+    - name: Read the stats metrics before the unmounted run
+      ansible.builtin.slurp:
+        src: "{{ restic_backup_textfile_dir }}/probe-backup-stats.prom"
+      register: restic_backup_stats_before_unmounted
+      become: true
+
     - name: Unmount the share stand-in
       ansible.posix.mount:
         path: "{{ restic_backup_repo_root }}"
@@ -366,6 +549,12 @@
       ansible.builtin.slurp:
         src: "{{ restic_backup_textfile_dir }}/probe-backup.prom"
       register: restic_backup_metric_unmounted
+      become: true
+
+    - name: Read the stats metrics after the unmounted run
+      ansible.builtin.slurp:
+        src: "{{ restic_backup_textfile_dir }}/probe-backup-stats.prom"
+      register: restic_backup_stats_after_unmounted
       become: true
 
     - name: Read whether the share came back under the run
@@ -405,8 +594,9 @@
           - restic_backup_mount_unit_state.status.FragmentPath | default('') | length == 0
           - restic_backup_unmounted_run is failed
           - "'probe_backup_success 0' in (restic_backup_metric_unmounted.content | b64decode)"
+          - restic_backup_stats_after_unmounted.content == restic_backup_stats_before_unmounted.content
           - restic_backup_remounted.rc != 0
-        fail_msg: the unmounted run was not refused, or the image now generates a mount unit from fstab
+        fail_msg: the unmounted run was not refused, overwrote the stats file, or the image now generates a mount unit from fstab
         quiet: true
       when: "'debian' not in group_names"
 

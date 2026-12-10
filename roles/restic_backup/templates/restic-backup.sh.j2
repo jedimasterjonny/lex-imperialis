@@ -14,6 +14,10 @@ repo="{{ restic_backup_root }}/$(hostname)-{{ restic_backup_name }}-backup"
 keep_weekly="{{ restic_backup_keep_weekly }}"
 keep_monthly="{{ restic_backup_keep_monthly }}"
 tag="{{ restic_backup_tag }}"
+textfile_dir="{{ restic_backup_textfile_dir }}"
+metric_prefix="{{ restic_backup_name }}_backup"
+metric_description="{{ restic_backup_name }} backup"
+stats_file="{{ restic_backup_name }}-backup-stats.prom"
 
 export RESTIC_REPOSITORY="$repo"
 # systemd runs this with no $HOME, so pin restic's cache somewhere it can find it.
@@ -31,6 +35,25 @@ retry() {
         fi
         sleep 5
     done
+    return 1
+}
+
+# Like retry, capturing only the successful attempt's stdout into the named
+# variable so partial output from a failed attempt cannot pollute the parse.
+# Stderr still flows straight to the journal on every attempt, and if all
+# attempts fail the final stdout is flushed to stderr so restic --json error
+# events (which go to stdout) still reach the journal.
+retry_capture() {
+    local _rc_var="$1" _rc_out=""
+    shift
+    for _ in 1 2 3; do
+        if _rc_out="$("$@")"; then
+            printf -v "$_rc_var" '%s' "$_rc_out"
+            return 0
+        fi
+        sleep 5
+    done
+    [ -n "$_rc_out" ] && printf '%s\n' "$_rc_out" >&2
     return 1
 }
 
@@ -85,8 +108,10 @@ done
 # successful backup.
 volumes="$(podman volume ls --format '{{ .Name }} {{ .Mountpoint }}')"
 sources=()
+volume_names=()
 while read -r name mountpoint; do
     if [ -n "$name" ] && [ -z "${excluded[$name]+x}" ]; then
+        volume_names+=("$name")
         sources+=("$mountpoint")
     fi
 done <<<"$volumes"
@@ -189,23 +214,175 @@ retry restic snapshots >/dev/null 2>&1 || retry restic init
 # re-checks the same lock and refuses just the same.
 retry restic unlock
 require_mounted
-retry restic backup --tag "$tag" "${exclude_args[@]}" "${sources[@]}"
+backup_out=""
+retry_capture backup_out restic backup --json --quiet --tag "$tag" "${exclude_args[@]}" "${sources[@]}"
+{% if restic_backup_podman_volumes %}
+{% raw %}
+# Measure each included volume while containers are still quiesced and restic
+# has warmed the dentries, before restarting units.
+volume_bytes=()
+for i in "${!sources[@]}"; do
+    du_line="$(du -sb -- "${sources[$i]}")"
+    bytes="${du_line%%[[:space:]]*}"
+    if [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
+        echo "could not parse du -sb output for ${volume_names[$i]}: $du_line" >&2
+        exit 1
+    fi
+    volume_bytes+=("$bytes")
+done
+{% endraw %}
+{% endif %}
 # Group by host,tags rather than restic's default host,paths. In podman-volumes
 # mode the paths are the volume mountpoints, so adding or removing a container
 # opens a fresh retention group and freezes the old one: its snapshots become that
 # group's newest weeklies and never age out, growing the repo — and the off-site
 # mirror — without bound. The tag is fixed per consumer role where the source set
 # is not, so grouping on it keeps one retention lineage per repository.
-retry restic forget --tag "$tag" --group-by host,tags \
+#
+# --json emits the forget group list on both distros; restic >= 0.20 also emits
+# a JSON prune summary, while Debian 13's restic 0.18 falls back to text prune
+# output (so no --quiet here, which suppresses that text on 0.18).
+forget_out=""
+retry_capture forget_out restic forget --json --tag "$tag" --group-by host,tags \
     --keep-weekly "$keep_weekly" --keep-monthly "$keep_monthly" --prune
 
 {% if restic_backup_podman_volumes %}
-# Bring the quiesced containers back up before verifying the repository: the
-# check only reads the repo, so running it post-restart holds downtime to the
-# backup window. The EXIT trap's restart is then a no-op (systemctl start is
-# idempotent).
+# Bring the quiesced containers back up before writing stats and verifying the
+# repository: both only read what already ran, so running them post-restart
+# holds downtime to the backup window. The EXIT trap's restart is then a no-op
+# (systemctl start is idempotent).
 restart_units
 {% endif %}
+
+{% raw %}
+backup_stats="$(python3 -c '
+import json, sys
+
+summary = None
+for line in sys.stdin:
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    msg = json.loads(line)
+    if msg.get("message_type") == "summary":
+        summary = msg
+
+if summary is None:
+    sys.exit("restic backup --json produced no summary message")
+
+added = int(summary["data_added_packed"])
+logical = int(summary["total_bytes_processed"])
+if added < 0 or logical < 0:
+    sys.exit(f"unexpected negative backup stats: added={added} logical={logical}")
+snap = (summary.get("snapshot_id") or "")[:8] or "none"
+print(f"{added} {logical} {snap}")
+' <<<"$backup_out")"
+read -r added_stored_bytes snapshot_bytes snapshot_id <<<"$backup_stats"
+
+forget_stats="$(python3 -c '
+import json, re, sys
+
+UNITS = {
+    "B": 1,
+    "KiB": 1024,
+    "MiB": 1024**2,
+    "GiB": 1024**3,
+    "TiB": 1024**4,
+    "PiB": 1024**5,
+    "EiB": 1024**6,
+}
+
+def parse_size(val, unit):
+    if unit not in UNITS:
+        sys.exit(f"unknown restic size unit: {unit}")
+    return round(float(val) * UNITS[unit])
+
+removed = None
+json_repacked = None
+text_repack = None
+text_repack_remove = None
+
+repack_re = re.compile(r"^to repack:\s+\d+\s+blobs?\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$")
+remove_re = re.compile(r"^this removes:\s+\d+\s+blobs?\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$")
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    if removed is None and (line.startswith("[{") or line in ("[]", "null")):
+        groups = json.loads(line) or []
+        removed = sum(len(g.get("remove") or []) for g in groups)
+        continue
+    if line.startswith("{"):
+        msg = json.loads(line)
+        if msg.get("message_type") == "summary" and isinstance(msg.get("bytes"), dict):
+            b = msg["bytes"]
+            repack = int(b["repack"])
+            repack_remove = int(b["repack_remove"])
+            if repack < 0 or repack_remove < 0:
+                sys.exit(f"unexpected negative prune stats: repack={repack} repack_remove={repack_remove}")
+            json_repacked = max(0, repack - repack_remove)
+        continue
+    m = repack_re.match(line)
+    if m:
+        text_repack = parse_size(m.group(1), m.group(2))
+        continue
+    m = remove_re.match(line)
+    if m:
+        text_repack_remove = parse_size(m.group(1), m.group(2))
+
+if removed is None:
+    sys.exit("restic forget --json produced no group listing")
+
+if json_repacked is not None:
+    repacked = json_repacked
+elif text_repack is not None and text_repack_remove is not None:
+    repacked = max(0, text_repack - text_repack_remove)
+elif removed == 0:
+    repacked = 0
+else:
+    sys.exit(f"restic forget removed {removed} snapshot(s) but produced no parseable prune summary")
+
+print(f"{removed} {repacked}")
+' <<<"$forget_out")"
+read -r removed_snapshots repacked_bytes <<<"$forget_stats"
+
+echo "backup complete: snapshot=$snapshot_id logical=${snapshot_bytes}B added_stored=${added_stored_bytes}B removed_snapshots=$removed_snapshots repacked=${repacked_bytes}B"
+
+mkdir -p "$textfile_dir"
+# Publish atomically in a separate file from the ExecStopPost outcome metric so
+# a failed run leaves the last known-good stats intact instead of zeroing them
+# or risking TextfileScrapeError. Sweep any temp file orphaned by a prior
+# SIGKILL between mktemp and mv.
+rm -f "$textfile_dir/.$stats_file".*
+stats_tmp="$(mktemp "$textfile_dir/.$stats_file.XXXXXX")"
+{
+    echo "# HELP ${metric_prefix}_added_stored_bytes Packed bytes added to the repository by the last ${metric_description} run."
+    echo "# TYPE ${metric_prefix}_added_stored_bytes gauge"
+    echo "${metric_prefix}_added_stored_bytes $added_stored_bytes"
+    echo "# HELP ${metric_prefix}_repacked_bytes Packed bytes rewritten into new packs by prune during the last ${metric_description} run."
+    echo "# TYPE ${metric_prefix}_repacked_bytes gauge"
+    echo "${metric_prefix}_repacked_bytes $repacked_bytes"
+    echo "# HELP ${metric_prefix}_snapshot_bytes Total logical bytes processed by the last ${metric_description} snapshot."
+    echo "# TYPE ${metric_prefix}_snapshot_bytes gauge"
+    echo "${metric_prefix}_snapshot_bytes $snapshot_bytes"
+{% endraw %}
+{% if restic_backup_podman_volumes %}
+{% raw %}
+    echo "# HELP ${metric_prefix}_volume_bytes Apparent size in bytes of each included podman volume measured while quiesced during the last ${metric_description} run."
+    echo "# TYPE ${metric_prefix}_volume_bytes gauge"
+    for i in "${!volume_names[@]}"; do
+        esc="${volume_names[$i]//\\/\\\\}"
+        esc="${esc//\"/\\\"}"
+        echo "${metric_prefix}_volume_bytes{volume=\"$esc\"} ${volume_bytes[$i]}"
+    done
+{% endraw %}
+{% endif %}
+{% raw %}
+} >"$stats_tmp"
+chmod 0644 "$stats_tmp"
+mv "$stats_tmp" "$textfile_dir/$stats_file"
+{% endraw %}
 
 # Verify repository integrity so silent structural corruption on the NFS store
 # fails the service instead of lying dormant until a restore.
