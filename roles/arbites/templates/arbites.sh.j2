@@ -18,6 +18,8 @@ incomplete_flag="{{ arbites_incomplete_flag }}"
 github_repo="{{ arbites_github_repo }}"
 deployment_env="{{ arbites_deployment_environment }}"
 deployment_id_file="{{ arbites_deployment_id_file }}"
+apply_state_file="{{ arbites_apply_state_file }}"
+apply_log="{{ arbites_apply_log_file }}"
 
 # GitHub Deployments API, the same record the terraform workflow gets from its
 # `environment:` key. Telemetry only: every call is best-effort, so a GitHub outage
@@ -32,10 +34,40 @@ github_api() {
         --data @- "https://api.github.com/repos/$github_repo/$1"
 }
 
+# Run an apply command, streaming stdout live to the journal while copying it
+# to a log file for ExecStopPost's PLAY RECAP parser. Returns the command's own
+# exit status so a tee write failure can never mask a failing apply or fail a
+# clean one. When log_file is empty, runs the command directly; when tee fails,
+# drops the partial log so changed counts are cleanly omitted rather than
+# published for a subset of hosts.
+run_captured() {
+    local log_file=$1
+    shift
+    if [ -z "$log_file" ]; then
+        "$@"
+        return $?
+    fi
+    local -a ps=()
+    if "$@" | tee "$log_file"; then
+        return 0
+    else
+        ps=("${PIPESTATUS[@]}")
+    fi
+    if [ "${ps[1]:-0}" -ne 0 ]; then
+        echo "warning: apply log capture failed (rc=${ps[1]}); changed counts will be omitted" >&2
+        rm -f "$log_file" || true
+    fi
+    return "${ps[0]:-1}"
+}
+
 # Pin each fleet host against the operator-seeded known_hosts when on, so a MITM
 # presenting a wrong key aborts the connect (the --ssh-extra-args below makes that
 # known_hosts authoritative) rather than receiving the host's rendered secrets.
 export ANSIBLE_HOST_KEY_CHECKING={{ arbites_host_key_checking | string | lower }}
+
+# Drop any handoff left by an earlier hard kill or power loss so a paused,
+# idle, held or record-only cycle never misattributes it in ExecStopPost.
+rm -f "$apply_state_file" "$apply_log"
 
 # Soft pause: a deliberate hold exits success so it never trips the failure
 # alert. The timer keeps firing as a no-op until the flag is removed.
@@ -163,14 +195,30 @@ touch "$incomplete_flag"
 # and any anomaly — a range that is more than bumps, a bump no host carries, a
 # failed swap, no known last-applied SHA — falls through to the full apply,
 # the known-correct path.
-if [ "$previous_incomplete" -ne 0 ] \
-    || ! PATH="$venv/bin:$PATH" bin/container-refresh.sh "$last_applied_sha" "$target" \
+apply_start="$(date +%s)"
+if [ "$previous_incomplete" -eq 0 ] \
+    && PATH="$venv/bin:$PATH" bin/container-refresh.sh "$last_applied_sha" "$target" \
         "${apply_args[@]}"; then
+    printf 'fast %s\n' "$apply_start" >"$apply_state_file" \
+        || echo "warning: could not record fast apply state" >&2
+else
+    # Record full apply start before fleet-apply.sh runs so ExecStopPost still
+    # publishes its duration if the run fails or is killed mid-stall.
+    printf 'full %s\n' "$apply_start" >"$apply_state_file" \
+        || echo "warning: could not record full apply state" >&2
+    log_target=""
+    # Pre-create 0600 under the 0755 state dir before tee writes --diff output.
+    if rm -f "$apply_log" && install -m 0600 /dev/null "$apply_log"; then
+        log_target="$apply_log"
+    else
+        echo "warning: could not prepare apply log; changed counts will be omitted" >&2
+    fi
     # --diff lands the change set in the journal; the key reaches each host's account.
     # fleet-apply.sh shards site.yml by host so the remote hosts converge at once and
     # scholam (self) still goes last, so this run never restarts its own timer. It
     # runs ansible off PATH, which is what puts the venv's in front of any system one.
-    PATH="$venv/bin:$PATH" bin/fleet-apply.sh "${apply_args[@]}" --diff
+    run_captured "$log_target" env PATH="$venv/bin:$PATH" \
+        bin/fleet-apply.sh "${apply_args[@]}" --diff
 fi
 
 # Record the applied SHA only after a clean apply — fast path or full; a

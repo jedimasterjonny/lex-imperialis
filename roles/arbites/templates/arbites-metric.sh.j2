@@ -1,16 +1,143 @@
 #!/usr/bin/env bash
 # {{ ansible_managed }}
-# systemd ExecStopPost hook for arbites.service: record the run's outcome
-# as a node_exporter textfile metric so Prometheus alerts when an unattended fleet
-# apply fails and main silently stops reaching the fleet. systemd sets
-# SERVICE_RESULT to "success" iff ExecStart exited 0, and to "exec-condition"
-# when the unit's ExecCondition held the cycle — a skip, not a failure.
+# systemd ExecStopPost hook for arbites.service: record the run's outcome as a
+# node_exporter textfile metric so Prometheus alerts when an unattended fleet
+# apply fails and main silently stops reaching the fleet. When ExecStart ran an
+# apply, also publishes per-apply duration, finish time and (for clean full
+# applies) per-host changed counts into separate .prom files, and closes any
+# GitHub deployment opened for the run. systemd sets SERVICE_RESULT to "success"
+# iff ExecStart exited 0, and to "exec-condition" when the unit's ExecCondition
+# held the cycle — a skip, not a failure.
 set -euo pipefail
 
-dir="{{ arbites_textfile_dir }}"
 last_applied="{{ arbites_last_applied_file }}"
+metric_file="{{ arbites_metric_file }}"
+full_apply_metric_file="{{ arbites_full_apply_metric_file }}"
+fast_apply_metric_file="{{ arbites_fast_apply_metric_file }}"
+apply_state_file="{{ arbites_apply_state_file }}"
+apply_log="{{ arbites_apply_log_file }}"
 github_repo="{{ arbites_github_repo }}"
 deployment_id_file="{{ arbites_deployment_id_file }}"
+
+# Publish atomically: write a temp file the exporter's *.prom glob ignores, then
+# rename it over the target so no scrape reads a half-written file. 0644 so the
+# exporter's unprivileged user can read it. Sweeps temp files left by an earlier
+# SIGKILL between mktemp and mv; checks every step explicitly because best-effort
+# callers run on the LHS of || (which disables set -e inside this function).
+write_prom_file() {
+    local target_file=$1 payload=$2
+    local metric_dir metric_base tmp
+
+    metric_dir="$(dirname "$target_file")" || return 1
+    metric_base="$(basename "$target_file")" || return 1
+    mkdir -p "$metric_dir" || return 1
+    rm -f "$metric_dir/.$metric_base."*
+    tmp="$(mktemp "$metric_dir/.$metric_base.XXXXXX")" || return 1
+    if ! printf '%s\n' "$payload" >"$tmp" || ! chmod 0644 "$tmp" || ! mv "$tmp" "$target_file"; then
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+write_fast_apply_metrics() {
+    local duration=$1 finished_at=$2
+    local payload
+
+    [[ $duration =~ ^[0-9]+$ ]] || return 1
+    [[ $finished_at =~ ^[0-9]+$ ]] || return 1
+
+    payload="$(
+        printf '%s\n' \
+            '# HELP arbites_last_fast_apply_duration_seconds Wall-clock duration of the last container fast-path apply, in seconds.' \
+            '# TYPE arbites_last_fast_apply_duration_seconds gauge' \
+            "arbites_last_fast_apply_duration_seconds $duration" \
+            '# HELP arbites_last_fast_apply_timestamp_seconds Unix time the last container fast-path apply finished.' \
+            '# TYPE arbites_last_fast_apply_timestamp_seconds gauge' \
+            "arbites_last_fast_apply_timestamp_seconds $finished_at"
+    )" || return 1
+
+    write_prom_file "$fast_apply_metric_file" "$payload"
+}
+
+write_full_apply_metrics() {
+    local apply_ok=$1 duration=$2 finished_at=$3 log_file=$4
+    local changed_lines="" payload host count
+
+    case "$apply_ok" in
+        0 | 1) ;;
+        *) return 1 ;;
+    esac
+    [[ $duration =~ ^[0-9]+$ ]] || return 1
+    [[ $finished_at =~ ^[0-9]+$ ]] || return 1
+
+    # Only parse per-host changed counts for a completed apply with an intact
+    # capture log: a failed run can report changed=0 for an unreachable host,
+    # indistinguishable from a clean converge. Parse sharded fleet-apply.sh
+    # output (`[host] host : ok=... changed=N ...`, interleaved across parallel
+    # hosts): tracking recap state per prefix keeps another host's lines from
+    # closing a host's recap early, and matching the full recap columns keeps
+    # --diff lines from emitting bogus samples.
+    if [ "$apply_ok" = 1 ] && [ -n "$log_file" ] && [ -f "$log_file" ]; then
+        changed_lines="$(awk '
+            {
+                gsub(/\033\[[0-9;]*m/, "")
+                if ($0 !~ /^\[[A-Za-z0-9._-]+\] /) {
+                    next
+                }
+                space = index($0, " ")
+                prefix = substr($0, 2, space - 3)
+                line = substr($0, space + 1)
+                if (line ~ /^PLAY RECAP \*+[[:space:]]*$/) {
+                    in_recap[prefix] = 1
+                    next
+                }
+                if (in_recap[prefix]) {
+                    if (line ~ /^[A-Za-z0-9._-]+[[:space:]]+:[[:space:]]+ok=[0-9]+[[:space:]]+changed=[0-9]+[[:space:]]+unreachable=[0-9]+[[:space:]]+failed=[0-9]+/) {
+                        split(line, f, /[[:space:]]+/)
+                        sub(/^changed=/, "", f[4])
+                        changed[f[1]] = f[4]
+                    } else {
+                        in_recap[prefix] = 0
+                    }
+                }
+            }
+            END {
+                for (h in changed) {
+                    print h, changed[h]
+                }
+            }
+        ' "$log_file" | sort)" || return 1
+        if [ -z "$changed_lines" ]; then
+            echo "warning: parsed zero hosts from full apply PLAY RECAP" >&2
+        fi
+    fi
+
+    payload="$(
+        printf '%s\n' \
+            '# HELP arbites_last_full_apply_success Whether the last full fleet apply succeeded (1) or failed (0).' \
+            '# TYPE arbites_last_full_apply_success gauge' \
+            "arbites_last_full_apply_success $apply_ok" \
+            '# HELP arbites_last_full_apply_duration_seconds Wall-clock duration of the last full fleet apply, in seconds.' \
+            '# TYPE arbites_last_full_apply_duration_seconds gauge' \
+            "arbites_last_full_apply_duration_seconds $duration" \
+            '# HELP arbites_last_full_apply_timestamp_seconds Unix time the last full fleet apply finished.' \
+            '# TYPE arbites_last_full_apply_timestamp_seconds gauge' \
+            "arbites_last_full_apply_timestamp_seconds $finished_at" \
+            '# HELP arbites_last_full_apply_changed Ansible changed task count per host from the last full fleet apply (omitted on failure).' \
+            '# TYPE arbites_last_full_apply_changed gauge'
+        while read -r host count; do
+            [ -n "$host" ] || continue
+            # Guard digits-only and safe label charset so a bad parse can never
+            # drop the whole textfile scrape (TextfileScrapeError).
+            if [[ $host =~ ^[A-Za-z0-9._-]+$ ]] && [[ $count =~ ^[0-9]+$ ]]; then
+                printf 'arbites_last_full_apply_changed{host="%s"} %s\n' "$host" "$count"
+            fi
+        done <<<"$changed_lines"
+    )" || return 1
+
+    write_prom_file "$full_apply_metric_file" "$payload"
+}
+
 success=0
 case "${SERVICE_RESULT:-}" in success | exec-condition) success=1 ;; esac
 
@@ -18,24 +145,54 @@ case "${SERVICE_RESULT:-}" in success | exec-condition) success=1 ;; esac
 sha=unknown
 [ -s "$last_applied" ] && sha="$(cut -c1-12 "$last_applied")"
 
-mkdir -p "$dir"
-# Publish atomically: write a temp file the exporter's *.prom glob ignores, then
-# rename it over the target so no scrape reads a half-written file. 0644 so the
-# exporter's unprivileged user can read it.
-tmp="$(mktemp "$dir/.arbites.prom.XXXXXX")"
-cat >"$tmp" <<EOF
-# HELP arbites_success Whether the last fleet reconcile run succeeded (1) or failed (0).
-# TYPE arbites_success gauge
-arbites_success $success
-# HELP arbites_last_run_timestamp_seconds Unix time the last fleet reconcile run finished.
-# TYPE arbites_last_run_timestamp_seconds gauge
-arbites_last_run_timestamp_seconds $(date +%s)
-# HELP arbites_applied_commit The git SHA last successfully applied to the fleet.
-# TYPE arbites_applied_commit gauge
-arbites_applied_commit{sha="$sha"} 1
-EOF
-chmod 0644 "$tmp"
-mv "$tmp" "{{ arbites_metric_file }}"
+now="$(date +%s)"
+run_payload="$(
+    printf '%s\n' \
+        '# HELP arbites_success Whether the last fleet reconcile run succeeded (1) or failed (0).' \
+        '# TYPE arbites_success gauge' \
+        "arbites_success $success" \
+        '# HELP arbites_last_run_timestamp_seconds Unix time the last fleet reconcile run finished.' \
+        '# TYPE arbites_last_run_timestamp_seconds gauge' \
+        "arbites_last_run_timestamp_seconds $now" \
+        '# HELP arbites_applied_commit The git SHA last successfully applied to the fleet.' \
+        '# TYPE arbites_applied_commit gauge' \
+        "arbites_applied_commit{sha=\"$sha\"} 1"
+)"
+write_prom_file "$metric_file" "$run_payload"
+
+# Publish apply-specific telemetry when ExecStart actually ran an apply — never
+# on exec-condition, where ExecStart never started and an earlier power-loss
+# handoff could still sit on disk. Best-effort and always after arbites.prom, so
+# apply telemetry can never delay ArbitesFailed or mark a clean reconcile failed.
+if [ "${SERVICE_RESULT:-}" != "exec-condition" ]; then
+    if [ -s "$apply_state_file" ]; then
+        apply_mode=""
+        apply_start=""
+        read -r apply_mode apply_start _ <"$apply_state_file" || true
+        if [[ $apply_start =~ ^[0-9]+$ ]]; then
+            apply_duration=$((now - 10#$apply_start))
+            [ "$apply_duration" -ge 0 ] || apply_duration=0
+            case "$apply_mode" in
+                full)
+                    write_full_apply_metrics "$success" "$apply_duration" "$now" "$apply_log" \
+                        || echo "warning: could not write full apply metrics" >&2
+                    ;;
+                fast)
+                    if [ "$success" = 1 ]; then
+                        write_fast_apply_metrics "$apply_duration" "$now" \
+                            || echo "warning: could not write fast apply metrics" >&2
+                    fi
+                    ;;
+                *)
+                    echo "warning: ignoring malformed apply state in $apply_state_file" >&2
+                    ;;
+            esac
+        else
+            echo "warning: ignoring malformed apply state in $apply_state_file" >&2
+        fi
+    fi
+    rm -f "$apply_state_file" "$apply_log"
+fi
 
 # Close the GitHub deployment the reconcile opened, if it opened one — only a run
 # that actually applied writes an id here, so a paused or unchanged-HEAD cycle posts

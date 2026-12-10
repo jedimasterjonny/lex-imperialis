@@ -56,6 +56,25 @@ An `ExecStopPost` hook writes the outcome to `arbites_metric_file`
 `ArbitesFailed` / `ArbitesStale` rules surface a failed run or a timer that
 has stopped firing.
 
+When an apply runs, the same hook updates one of two separate apply-telemetry
+files under `arbites_textfile_dir` (best-effort, after `arbites.prom`, so
+telemetry errors never delay `ArbitesFailed` or fail a clean run; idle, paused,
+held, `exec-condition` and record-only ticks leave both untouched, and splitting
+the two paths keeps renovate fast-path streaks from overwriting full-apply
+duration or changed counts):
+
+- `arbites_full_apply_metric_file` (`arbites-apply-full.prom`) — written on
+  every `bin/fleet-apply.sh` run, including failed or killed runs:
+  `arbites_last_full_apply_success` (1/0),
+  `arbites_last_full_apply_duration_seconds`,
+  `arbites_last_full_apply_timestamp_seconds`, and
+  `arbites_last_full_apply_changed{host=...}` (parsed from `PLAY RECAP`, omitted
+  on failure or incomplete capture).
+- `arbites_fast_apply_metric_file` (`arbites-apply-fast.prom`) — written on a
+  clean `bin/container-refresh.sh` run:
+  `arbites_last_fast_apply_duration_seconds` and
+  `arbites_last_fast_apply_timestamp_seconds`.
+
 ## Container fast path
 
 Most merges are renovate image bumps, and a full fleet apply is a slow way to
@@ -73,8 +92,9 @@ cleanly. The incomplete flag (`/var/lib/arbites/apply-incomplete`), up for the
 whole of every apply and removed only on clean completion (paused and idle
 cycles never touch it), forces the run after a failure or kill onto the full
 apply — the gate reasons from the last applied *tree*, and a partial apply can
-leave hosts part-way to different targets. Record-keeping is unchanged: same
-deployment record, same metric, `last_applied` advancing only on a clean run.
+leave hosts part-way to different targets. Record-keeping is unchanged for
+`arbites.prom`, the deployment record and `last_applied` (advancing only on a
+clean run); fast-path timing goes to `arbites-apply-fast.prom`.
 
 One invariant is deliberately traded: every merge used to re-converge the
 whole fleet, so out-of-band drift on any host was reverted within 15 minutes
@@ -148,7 +168,7 @@ never drops its own in-flight run).
 Set `arbites_github_token` in the vault and each apply also posts a GitHub
 deployment to the **Segmentum Solar** environment: the reconcile opens it against
 the SHA it is applying and marks it `in_progress`, the `ExecStopPost` hook closes
-it `success` or `failure` beside writing the metric. The repo's Environments panel
+it `success` or `failure` beside writing the metrics. The repo's Environments panel
 then shows the fleet the way it already shows the terraform estate (`Segmentum
 Obscurus`, which GitHub creates for free from the workflow's `environment:` key —
 this is the same Deployments API, called by hand because no workflow is involved).
@@ -161,7 +181,7 @@ renders it to `/etc/arbites/env` (0600 root), which the unit reads as an
 Deployments: read and write on this repo, or classic with `repo_deployment`.
 
 Every API call is best-effort: the reconcile warns to the journal and applies
-anyway if the record can't be opened, and the hook writes the `.prom` file before
+anyway if the record can't be opened, and the hook writes the `.prom` files before
 it posts, so a GitHub outage or a lapsed token can neither fail a fleet apply nor
 delay the metric `ArbitesFailed` reads. **This is telemetry, not monitoring** — it
 duplicates in the GitHub UI what the alert rules already catch, and only the alerts
