@@ -95,50 +95,50 @@ the pre-rekey vault password if `<prev>` predates a rekey:
 `rogue_trader_wireguard_conf` is rendered by `roles/wireguard_client` on every
 converge, so it does have an apply path — but it is the one rotation that can
 lock the operator out of a public box, because SSH to it rides the tunnel being
-re-keyed and applying the new key flaps that tunnel. So it is driven at the
-public address, never over the tunnel:
+re-keyed. So the new key goes live on the host at runtime first, under a timer
+that reverts it, and on the gateway last; the apply only persists what is
+already running:
 
 0. Pause the reconciler on scholam for the whole procedure:
-   `sudo touch /var/lib/arbites/pause`. It applies `site.yml`, and so this play,
-   whenever `main` advances with anything beyond renovate's image bumps — which
-   Renovate's other updates do unattended at any hour. Off a stale `main` it
-   re-renders the *old* conf and the tunnel comes back on the old peer, so
-   step 4 confirms a handshake that is about to die with the peer removal. A
-   paused run still exits a clean success, so nothing alerts.
-1. Open a path that does not depend on the tunnel. On the host, over the tunnel
-   while it still works (`firewall-cmd` needs root as `ansible`):
-   `sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source
-   address=<workstation public egress>/32 service name=ssh accept' && sudo
-   firewall-cmd --reload`. That address is the home WAN address, which is
-   dynamic. Then a temporary inbound-22 rule in
-   `terraform/firewall-rogue-trader.tf` — that half is a PR and a merge, since the
-   apply is CI's.
-2. Mint the peer on the home router, which generates the keypair itself rather
-   than taking one — so the private key comes from its exported config, not from
-   `wg genkey`. Keep the same tunnel address, or the exporter binds, the
-   storage-box forward, the NFS export allowlist and the scrape targets all move
-   with it.
-3. `ansible-vault edit`, then converge at the public address:
-   `ansible-playbook playbooks/rogue-trader.yml --vault-password-file .vault_pass
-   -e ansible_host=<public IPv4>`.
-4. On rogue-trader, confirm the handshake (`sudo wg show`) and that the NFS mount,
-   the storage-box forward and both exporter binds recover, then remove the old
-   peer on the router. The forward fails silently — its socket sets `FreeBind` —
-   so check it rather than waiting to be told.
-5. Revoke both openings from step 1 explicitly — `roles/firewalld` never removes
-   ad-hoc rich rules, so re-converging without the rich rule leaves it in place.
-   Read the rule back from `--list-rich-rules` rather than retyping it: if the
-   WAN address moved mid-procedure, retyping revokes nothing and leaves a
-   stranger's address admitted. The terraform half is another PR and merge.
-6. Merge the re-encrypted vault, confirm `main` carries it, then
-   `sudo rm /var/lib/arbites/pause`.
+   `sudo touch /var/lib/arbites/pause`. Once step 6 has persisted the new key
+   from a branch, a reconcile off `main` re-renders the old one and drops the
+   tunnel. A paused run still exits a clean success, so nothing alerts.
+1. Mint on rogue-trader, as root, into tmpfs: `install -d -m 0700 /run/wg-rekey`,
+   then `wg genkey`, `wg genpsk` and `wg pubkey` into it. On a branch, replace
+   only the `PrivateKey` and `PresharedKey` lines of the vault value. Keep the
+   tunnel address, or the exporter binds, the storage-box forward, the NFS export
+   allowlist and the scrape targets all move with it.
+2. Copy the keyfile (`/etc/NetworkManager/system-connections/wg0.nmconnection`)
+   to `/root`, then arm the revert:
+   `systemd-run --on-active=15min --unit=wg-rekey-revert nmcli connection up wg0`.
+   Re-activation resets a runtime key to the profile's.
+3. Switch at runtime, detached from the SSH session about to stall:
+   `systemd-run --on-active=5s wg set wg0 private-key /run/wg-rekey/key peer
+   <gateway public key> preshared-key /run/wg-rekey/psk`, the gateway key being
+   the keyfile's `[wireguard-peer.…]` header. The tunnel goes quiet.
+4. In UniFi, paste the new public key and PSK into rogue-trader's WireGuard
+   client, save, and **confirm the auto-rollback prompt**. Unconfirmed, the
+   gateway restores the old peer five minutes later while the UI goes on showing
+   the new one, and the tunnel drops with nothing on the host to explain it. To
+   abort, paste the old pair back; the timer restores the host.
+5. Confirm the handshake (`sudo wg show`), and that the NFS mount, the
+   storage-box forward and both exporter binds recover. The forward fails
+   silently — its socket sets `FreeBind` — so check it rather than waiting to be
+   told. Stop `wg-rekey-revert.timer`, and watch the handshake refresh past the
+   five-minute mark before going on.
+6. Apply the play from the branch over the tunnel. The keyfile changes and the
+   role re-activates onto the keys already running, a one-second flap. Arm a
+   second timer first that restores the `/root` copy, reloads, re-activates and
+   repeats step 3; cancel it once step 5's checks pass again.
+7. Merge, confirm `main` carries the vault, then
+   `sudo rm /var/lib/arbites/pause`; the next reconcile changes nothing on
+   rogue-trader. Reboot to prove the key loads from the profile, then shred the
+   `/root` copy, which holds the old private key.
 
-A `PresharedKey` line in that conf is part of the same secret. Adding, changing
-or removing one is a re-key in the same lockout class — the tunnel flaps and
-comes back only if the peer agrees on it — so it takes the same guard rails: the
-pause of steps 0 and 6, the second path of steps 1 and 5, step 3's converge at
-the public address, and step 4's checks before the pause lifts or the second
-path closes.
+Adding, changing or removing the `PresharedKey` alone is a re-key in the same
+lockout class and takes the same procedure. If the tunnel will not come back,
+the way in is Hetzner's console: reset the root password, log in on the web
+console, and `passwd -l root` when done.
 
 `rogue_trader_storagebox_endpoint` is vaulted for topology, not secrecy: it names
 the storage box account, which is what an attacker would need to aim at the box.
