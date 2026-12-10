@@ -6,6 +6,26 @@
     fail_msg: offsite_mirror_tasks is empty — declare the tasks and their folders in the play (README)
     quiet: true
 
+- name: The expected RAID arrays are declared
+  ansible.builtin.assert:
+    that:
+      - offsite_mirror_raid_arrays is sequence
+      - offsite_mirror_raid_arrays is not string
+      - offsite_mirror_raid_arrays | length > 0
+      - offsite_mirror_raid_arrays | unique | length == offsite_mirror_raid_arrays | length
+      - offsite_mirror_raid_arrays | select('string') | select('match', '^md[0-9]+$') | list | length == offsite_mirror_raid_arrays | length
+      - offsite_mirror_raid_expected_active is mapping
+      - offsite_mirror_raid_expected_active.keys() | list | difference(offsite_mirror_raid_arrays) | length == 0
+      - >-
+        offsite_mirror_raid_expected_active.values() | list
+        | select('integer') | reject('boolean') | select('gt', 0) | list | length
+        == offsite_mirror_raid_expected_active | length
+    fail_msg: >-
+      offsite_mirror_raid_arrays must list unique mdN names, and
+      offsite_mirror_raid_expected_active must map a subset of them to positive
+      integer active disk counts (README)
+    quiet: true
+
 - name: Install the SSH client
   ansible.builtin.package:
     name: openssh-client
@@ -65,7 +85,28 @@
     run_metric_description: off-site mirror coverage probe
   become: true
 
-- name: Install the probe service and timer
+- name: Install the RAID probe and metric scripts
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - src: nas-raid.sh.j2
+      dest: "{{ offsite_mirror_raid_script }}"
+    - src: nas-raid-metric.sh.j2
+      dest: "{{ offsite_mirror_raid_metric_script }}"
+  # Consumed by nas-raid-metric.sh.j2, the shared run-metric template symlinked
+  # in from node_exporter; nas-raid.sh.j2 ignores them.
+  vars:
+    run_metric_textfile_dir: "{{ offsite_mirror_textfile_dir }}"
+    run_metric_name: nas_raid
+    run_metric_file: nas-raid-run
+    run_metric_description: NAS RAID state probe
+  become: true
+
+- name: Install the probe services and timers
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/systemd/system/{{ item }}"
@@ -75,14 +116,19 @@
   loop:
     - offsite-mirror.service
     - offsite-mirror.timer
+    - nas-raid.service
+    - nas-raid.timer
   become: true
 
-# No restart handler: a oneshot timer has nothing to restart, and the next tick
+# No restart handler: oneshot timers have nothing to restart, and the next tick
 # reads the new script anyway.
-- name: Enable and start the probe timer
+- name: Enable and start the probe timers
   ansible.builtin.systemd_service:
-    name: offsite-mirror.timer
+    name: "{{ item }}"
     enabled: true
     state: started
     daemon_reload: true
+  loop:
+    - offsite-mirror.timer
+    - nas-raid.timer
   become: true

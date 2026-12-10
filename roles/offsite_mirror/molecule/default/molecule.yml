@@ -32,3 +32,14 @@ provisioner:
           - name: photos-backup
             folders:
               - /scriptorum/photos
+        # Matches a 4-bay Synology with 3 populated HDD bays: all four arrays
+        # must exist, while only DSM's chassis-wide mirrors (md0, md1) run
+        # partially populated ([4/3]) and override mdstat's total slot count.
+        offsite_mirror_raid_arrays:
+          - md0
+          - md1
+          - md2
+          - md3
+        offsite_mirror_raid_expected_active:
+          md0: 3
+          md1: 3

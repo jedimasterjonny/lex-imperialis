@@ -27,8 +27,8 @@ offsite_mirror_ssh_key: /etc/offsite-mirror/id_ed25519
 offsite_mirror_known_hosts: /etc/offsite-mirror/known_hosts
 
 # node_exporter textfile-collector directory the metrics are written to
-# (offsite-mirror.prom for the per-task payload, offsite-mirror-run.prom for the
-# run outcome). Must match the node_exporter role's
+# (offsite-mirror.prom / offsite-mirror-run.prom and nas-raid.prom /
+# nas-raid-run.prom). Must match the node_exporter role's
 # node_exporter_textfile_directory so Prometheus scrapes what this writes.
 offsite_mirror_textfile_dir: /var/lib/node_exporter/textfile_collector
 
@@ -49,3 +49,27 @@ offsite_mirror_oncalendar: "*-*-* 11:17:00"
 # Installed scripts. /usr/local/sbin: root-only, like the other oneshots.
 offsite_mirror_script: /usr/local/sbin/offsite-mirror.sh
 offsite_mirror_metric_script: /usr/local/sbin/offsite-mirror-metric.sh
+
+# mdraid array names expected to exist in /proc/mdstat on the NAS (e.g.
+# [md0, md1, md2, md3]). Empty by default and rejected at converge: published
+# as nas_raid_array_expected so NasRaidDegraded catches a declared array
+# disappearing altogether, while active < total watches every array the NAS
+# reports — declared or not.
+offsite_mirror_raid_arrays: []
+
+# Per-array expected active disk count overriding /proc/mdstat's total slot
+# count (e.g. {md0: 3, md1: 3}). Empty by default: only needed where a healthy
+# array legitimately runs below its total slot count, such as DSM's chassis-wide
+# root and swap mirrors ([4/3] [UUU_]) on a 4-bay NAS with 3 populated bays.
+# Leaving full-width data arrays (md2, md3) out of this map lets mdstat's own
+# active < total stay authoritative across future bay expansions.
+offsite_mirror_raid_expected_active: {}
+
+# Hourly NAS RAID probe cadence: catches a RAID5 disk drop within an hour and
+# resolves a 12-19h monthly scrub from start to finish in Prometheus. At :23 so
+# it never overlaps offsite-mirror (11:17), r2-mirror (11:47) or inquisition
+# (:37), and never races known_hosts on first connect.
+offsite_mirror_raid_oncalendar: "*-*-* *:23:00"
+
+offsite_mirror_raid_script: /usr/local/sbin/nas-raid.sh
+offsite_mirror_raid_metric_script: /usr/local/sbin/nas-raid-metric.sh
