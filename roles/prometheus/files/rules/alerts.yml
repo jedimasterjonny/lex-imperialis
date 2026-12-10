@@ -1017,6 +1017,69 @@ groups:
           summary: "SMART check overdue on {{ $labels.instance }}"
           description: "{{ $labels.instance }} has not completed a SMART check in over 2 days."
 
+      # The NAS runs no exporter of its own; the hourly nas-raid probe on auspex
+      # reads /proc/mdstat over SSH and publishes active and total disk counts per
+      # array alongside two declarations from the play: expected array presence
+      # (nas_raid_array_expected) and optional partial-bay overrides
+      # (nas_raid_expected_active_disks).
+      #
+      # /proc/mdstat's own active < total stays authoritative for every array —
+      # declared or not — so a future bay expansion or a DSM SHR-created array is
+      # watched automatically without play changes. The partial-bay override
+      # takes precedence where present, scoping out only DSM's chassis-wide root
+      # and swap mirrors (md0, md1), which read [4/3] [UUU_] when healthy on a
+      # 4-bay NAS with 3 populated bays. Clause 2 catches any inactive array
+      # (active == 0, which prints no total slot count in mdstat); clause 3
+      # catches a declared array disappearing from /proc/mdstat altogether and
+      # scales it to 0 so all three clauses emit the same label set and report
+      # observed active disks as $value. All families live in the same
+      # atomically-written nas-raid.prom, so expected only exists once a probe
+      # has succeeded — a fresh deploy or unreachable NAS never pages here.
+      #
+      # Critical at 15m: mdraid never self-heals an ejected disk without
+      # intervention, so 15m debounces the scrape stream without doubling
+      # detection latency on a single-parity RAID5 or two-disk RAID1 array.
+      - alert: NasRaidDegraded
+        expr: >-
+          (nas_raid_active_disks < (nas_raid_expected_active_disks or nas_raid_total_disks))
+          or (nas_raid_active_disks == 0)
+          or ((nas_raid_array_expected unless nas_raid_active_disks) * 0)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NAS RAID array {{ $labels.array }} is degraded"
+          description: >-
+            {{ $labels.array }} on the NAS reports {{ $value }} active disk(s), below
+            its healthy count (0 if inactive or absent from /proc/mdstat). Check DSM
+            Storage Manager and SMART before a second disk fails.
+      # The probe's own outcome: if SSH or the mdstat read fails, the previous
+      # nas-raid.prom stands untouched so NasRaidDegraded keeps evaluating the
+      # last good reading while this says it is stale. 90m demands two consecutive
+      # hourly runs, riding out a single transient DSM reboot.
+      - alert: NasRaidProbeFailed
+        expr: nas_raid_success == 0
+        for: 90m
+        labels:
+          severity: warning
+        annotations:
+          summary: "the NAS RAID probe failed on {{ $labels.instance }}"
+          description: >-
+            {{ $labels.instance }} could not read /proc/mdstat on the NAS on two
+            consecutive hourly runs, so NasRaidDegraded is evaluating the last
+            payload it managed to write, however old.
+      # Hourly timer with no Persistent= (like inquisition): 3h threshold plus 2h
+      # for: lets a host returning from an outage land its next hourly tick before
+      # paging, while still catching a stopped timer promptly.
+      - alert: NasRaidProbeOverdue
+        expr: time() - nas_raid_last_run_timestamp_seconds > 3 * 3600
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "the NAS RAID probe is overdue on {{ $labels.instance }}"
+          description: "{{ $labels.instance }} has not read /proc/mdstat on the NAS in over 3 hours — the hourly timer has stopped firing."
+
   - name: time
     rules:
       # NTP keeps the fleet's clocks disciplined; drift breaks TLS validation, log
@@ -1125,7 +1188,7 @@ groups:
       # Restricted to .service because node_exporter now also exports the
       # nfs-<name>.mount units NfsShareUnmounted reads, and a mount unit that fails to
       # mount is `failed` and not `active` at once — one fault, two alerts, on the same
-      # group_by reasoning. A matcher rather than a thirteenth name!~ alternative: that
+      # group_by reasoning. A matcher rather than a fourteenth name!~ alternative: that
       # roster is the set of units whose *_success metric carries a bespoke *Failed
       # rule, held clause-for-clause against ScheduledJobMetricMissing by
       # bin/check-alert-test-coverage.py, and a mount unit has no such metric to be
@@ -1133,7 +1196,7 @@ groups:
       - alert: SystemdUnitFailed
         expr: >-
           node_systemd_unit_state{state="failed", name=~".+[.]service",
-          name!~"(arbites|inquisition|smartmon|offsite-mirror|r2-mirror|podman-backup|home-backup|autoupdate|wordpress-cron|wordpress-db-dump|wordpress-update-check|wordpress-boost)[.]service"}
+          name!~"(arbites|inquisition|smartmon|offsite-mirror|nas-raid|r2-mirror|podman-backup|home-backup|autoupdate|wordpress-cron|wordpress-db-dump|wordpress-update-check|wordpress-boost)[.]service"}
           == 1
         for: 15m
         labels:
@@ -1734,6 +1797,7 @@ groups:
           or (group by (instance, name) (node_systemd_unit_state{name="inquisition.service"}) unless on (instance) inquisition_success)
           or (group by (instance, name) (node_systemd_unit_state{name="smartmon.service"}) unless on (instance) smartmon_success)
           or (group by (instance, name) (node_systemd_unit_state{name="offsite-mirror.service"}) unless on (instance) offsite_mirror_success)
+          or (group by (instance, name) (node_systemd_unit_state{name="nas-raid.service"}) unless on (instance) nas_raid_success)
           or (group by (instance, name) (node_systemd_unit_state{name="r2-mirror.service"}) unless on (instance) r2_mirror_success)
         for: 1h
         labels:

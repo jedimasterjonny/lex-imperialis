@@ -2629,6 +2629,8 @@ tests:
         values: "1x10"
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="offsite-mirror.service",state="failed"}'
         values: "1x10"
+      - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="nas-raid.service",state="failed"}'
+        values: "1x10"
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="r2-mirror.service",state="failed"}'
         values: "1x10"
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="podman-backup.service",state="failed"}'
@@ -3407,3 +3409,247 @@ tests:
             exp_annotations:
               summary: "alerting pipeline heartbeat"
               description: "Always firing; the periodic Discord leg exercises the webhook, and a stopped deadman beat means the pipeline is broken."
+
+  # Healthy 4-bay 3-disk Synology layout: md0 and md1 are [4/3] [UUU_] with a
+  # partial-bay override of 3, md2 is [3/3] [UUU] and md3 is [2/2] [UU] with no
+  # override at all, plus an undeclared healthy md4 [2/2] and an expanded md1
+  # [4/4] above its override. None of them may fire NasRaidDegraded.
+  - interval: 5m
+    name: healthy NAS RAID arrays stay silent including 4-bay 3-disk mirrors
+    input_series:
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md0"}'
+        values: "1x10"
+      - series: 'nas_raid_expected_active_disks{job="node",instance="auspex:9100",array="md0"}'
+        values: "3x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md0"}'
+        values: "3x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md0"}'
+        values: "4x10"
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md1"}'
+        values: "1x10"
+      - series: 'nas_raid_expected_active_disks{job="node",instance="auspex:9100",array="md1"}'
+        values: "3x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md1"}'
+        values: "4x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md1"}'
+        values: "4x10"
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md2"}'
+        values: "1x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md2"}'
+        values: "3x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md2"}'
+        values: "3x10"
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md3"}'
+        values: "1x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md3"}'
+        values: "2x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md3"}'
+        values: "2x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md4"}'
+        values: "2x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md4"}'
+        values: "2x10"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NasRaidDegraded
+        exp_alerts: []
+
+  # Covers all three active-degradation paths at once while healthy arrays beside
+  # them stay silent: md0 ([4/2], below its partial-bay override of 3), md2
+  # ([3/2], below mdstat's total with no override — the same clause that catches
+  # a [4/3] drop after a 4th-bay expansion), and undeclared md4 ([2/1], an SHR
+  # expansion array the play has not listed yet).
+  - interval: 5m
+    name: degraded NAS RAID arrays alert across overridden, full-width and undeclared arrays
+    input_series:
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md0"}'
+        values: "1x10"
+      - series: 'nas_raid_expected_active_disks{job="node",instance="auspex:9100",array="md0"}'
+        values: "3x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md0"}'
+        values: "2x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md0"}'
+        values: "4x10"
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md1"}'
+        values: "1x10"
+      - series: 'nas_raid_expected_active_disks{job="node",instance="auspex:9100",array="md1"}'
+        values: "3x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md1"}'
+        values: "3x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md1"}'
+        values: "4x10"
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md2"}'
+        values: "1x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md2"}'
+        values: "2x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md2"}'
+        values: "3x10"
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md3"}'
+        values: "1x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md3"}'
+        values: "2x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md3"}'
+        values: "2x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md4"}'
+        values: "1x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md4"}'
+        values: "2x10"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NasRaidDegraded
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: NasRaidDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: auspex:9100
+              array: md0
+            exp_annotations:
+              summary: "NAS RAID array md0 is degraded"
+              description: >-
+                md0 on the NAS reports 2 active disk(s), below its healthy count
+                (0 if inactive or absent from /proc/mdstat). Check DSM Storage
+                Manager and SMART before a second disk fails.
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: auspex:9100
+              array: md2
+            exp_annotations:
+              summary: "NAS RAID array md2 is degraded"
+              description: >-
+                md2 on the NAS reports 2 active disk(s), below its healthy count
+                (0 if inactive or absent from /proc/mdstat). Check DSM Storage
+                Manager and SMART before a second disk fails.
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: auspex:9100
+              array: md4
+            exp_annotations:
+              summary: "NAS RAID array md4 is degraded"
+              description: >-
+                md4 on the NAS reports 1 active disk(s), below its healthy count
+                (0 if inactive or absent from /proc/mdstat). Check DSM Storage
+                Manager and SMART before a second disk fails.
+
+  # The zero-active arms: a declared array absent from /proc/mdstat (md3) and
+  # an inactive array carrying active == 0 with no total_disks line (md4) both
+  # alert with value 0, while healthy md2 stays silent. Also exercises the
+  # zero-override case (no nas_raid_expected_active_disks series at all, the
+  # steady state once Bay 4 is populated).
+  - interval: 5m
+    name: missing declared and inactive NAS RAID arrays alert with zero active disks
+    input_series:
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md2"}'
+        values: "1x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md2"}'
+        values: "3x10"
+      - series: 'nas_raid_total_disks{job="node",instance="auspex:9100",array="md2"}'
+        values: "3x10"
+      - series: 'nas_raid_array_expected{job="node",instance="auspex:9100",array="md3"}'
+        values: "1x10"
+      - series: 'nas_raid_active_disks{job="node",instance="auspex:9100",array="md4"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NasRaidDegraded
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: NasRaidDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: auspex:9100
+              array: md3
+            exp_annotations:
+              summary: "NAS RAID array md3 is degraded"
+              description: >-
+                md3 on the NAS reports 0 active disk(s), below its healthy count
+                (0 if inactive or absent from /proc/mdstat). Check DSM Storage
+                Manager and SMART before a second disk fails.
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: auspex:9100
+              array: md4
+            exp_annotations:
+              summary: "NAS RAID array md4 is degraded"
+              description: >-
+                md4 on the NAS reports 0 active disk(s), below its healthy count
+                (0 if inactive or absent from /proc/mdstat). Check DSM Storage
+                Manager and SMART before a second disk fails.
+
+  # 90m demands two consecutive hourly probe failures, riding out a single
+  # transient DSM reboot.
+  - interval: 5m
+    name: two consecutive failed NAS RAID probe runs alert
+    input_series:
+      - series: 'nas_raid_success{job="node",instance="auspex:9100"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 85m
+        alertname: NasRaidProbeFailed
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: NasRaidProbeFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: auspex:9100
+            exp_annotations:
+              summary: "the NAS RAID probe failed on auspex:9100"
+              description: >-
+                auspex:9100 could not read /proc/mdstat on the NAS on two consecutive
+                hourly runs, so NasRaidDegraded is evaluating the last payload it
+                managed to write, however old.
+
+  - interval: 5m
+    name: a single failed NAS RAID probe run that recovers never alerts
+    input_series:
+      - series: 'nas_raid_success{job="node",instance="auspex:9100"}'
+        values: "0x12 1x20"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: NasRaidProbeFailed
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: NasRaidProbeFailed
+        exp_alerts: []
+
+  # 3h threshold plus 2h for: matches InquisitionOverdue for an hourly timer
+  # without Persistent=.
+  - interval: 5m
+    name: a NAS RAID probe silent for over 3h alerts
+    input_series:
+      - series: 'nas_raid_last_run_timestamp_seconds{job="node",instance="auspex:9100"}'
+        values: "0x75"
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: NasRaidProbeOverdue
+        exp_alerts: []
+      - eval_time: 5h5m
+        alertname: NasRaidProbeOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: auspex:9100
+            exp_annotations:
+              summary: "the NAS RAID probe is overdue on auspex:9100"
+              description: "auspex:9100 has not read /proc/mdstat on the NAS in over 3 hours — the hourly timer has stopped firing."
+
+  - interval: 5m
+    name: a NAS RAID probe refreshing hourly stays silent
+    input_series:
+      # Advances by 3600s every 12 samples (60m), reaching 55m age before each tick.
+      - series: 'nas_raid_last_run_timestamp_seconds{job="node",instance="auspex:9100"}'
+        values: "0x11 3600x11 7200x11 10800x11 14400x11 18000x11 21600x11"
+    alert_rule_test:
+      - eval_time: 5h5m
+        alertname: NasRaidProbeOverdue
+        exp_alerts: []
