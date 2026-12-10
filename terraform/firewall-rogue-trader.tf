@@ -11,7 +11,8 @@
 data "cloudflare_ip_ranges" "cloudflare" {}
 
 resource "hcloud_firewall" "vpc" {
-  name = "vpc-firewall"
+  name   = "vpc-firewall"
+  labels = { "managed-by" = "opentofu" }
 
   rule {
     direction = "in"
