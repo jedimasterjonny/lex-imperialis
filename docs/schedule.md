@@ -18,10 +18,10 @@ against the rest, landing 06:41 local in winter and 07:41 in summer.
 Both UK transitions land at 01:00 on a Sunday, so 01:00–02:00 is skipped in
 spring and runs twice in autumn. The two weekly rows in that hour —
 `podman_backup` on rogue-trader (Wed 01:00) and `home_backup` on solar (Thu
-01:00) — never meet it. Three interval timers do, daily: `arbites`,
-`beets-pipeline` and `inquisition` lose their ticks in that hour each spring and
-repeat them each autumn, which for a reconcile, a poll and a health check is
-nothing. Keep new daily and Sunday jobs out of that hour.
+01:00) — never meet it. Four interval timers do, daily: `arbites`,
+`beets-pipeline`, `nas-raid` and `inquisition` lose their ticks in that hour
+each spring and repeat them each autumn, which for a reconcile, a poll and two
+health checks is nothing. Keep new daily and Sunday jobs out of that hour.
 
 The **Owner** column names what to edit: a var in the host's play or the role's
 defaults, or a static timer file. Rows owned by DSM, UniFi or macOS are set on
@@ -29,8 +29,11 @@ the device — no gate, no review, no diff. The DSM backup and mirror tasks are 
 least watched from outside by `offsite_mirror` and `r2_mirror`, and the UniFi
 device update by `UnifiFirmwareUpdatePending`, which reads the outcome rather
 than the schedule: any 8-day span contains a window, so an update still pending
-across one has sat through it. Nothing watches the two R2 integrity checks, the
-array scrub, the controller auto-backup, the WAN speed test or Time Machine.
+across one has sat through it. `nas-raid` records the mdraid parity-scrub phase
+in `/proc/mdstat` while it runs (unalerted), not the Btrfs scrub (which needs
+root on the NAS); nothing watches the monthly scrub's schedule or outcome, the
+two R2 integrity checks, the controller auto-backup, the WAN speed test or Time
+Machine.
 
 `autoupdate` carries `RandomizedDelaySec=2h`, so its rows open a two-hour window
 rather than name a fire time. An apply in progress on the host defers the update,
@@ -96,6 +99,7 @@ No wall-clock time to shift; a fixed anchor is local where one exists.
 - 5 min — `wordpress-cron`, rogue-trader (`roles/wordpress/files/wordpress-cron.timer`)
 - 10 min — `beets-pipeline`, solar (`arr_beets_pipeline_oncalendar`)
 - 15 min, +2 min jitter — `arbites` fleet reconcile, scholam (`arbites_oncalendar`, `arbites_randomized_delay`)
+- hourly at :23 — `nas-raid` probe, auspex (`offsite_mirror_raid_oncalendar`)
 - hourly at :37 — `inquisition`, auspex, rogue-trader, solar (`inquisition_oncalendar`)
 - hourly, best-effort while the laptop is on the network — Time Machine (macOS)
 - 6 h from 00:00 local — `wordpress-update-check`, rogue-trader (`roles/wordpress/files/wordpress-update-check.timer`)

@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Hourly NAS RAID state check
+
+[Timer]
+OnCalendar={{ offsite_mirror_raid_oncalendar }}
+# No Persistent (like inquisition): a missed check has a fresh one within the
+# hour, and NasRaidProbeOverdue's 2h for: gives a host returning from an outage
+# room for the next tick to land.
+
+[Install]
+WantedBy=timers.target

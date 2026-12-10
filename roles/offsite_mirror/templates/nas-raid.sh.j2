@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Publish the NAS's /proc/mdstat RAID state and active scrub/resync status as
+# node_exporter textfile metrics. Runs unattended on nas-raid.timer; the
+# ExecStopPost hook records the run outcome.
+set -euo pipefail
+
+dir="{{ offsite_mirror_textfile_dir }}"
+
+# Reuses offsite_mirror's authorised SSH identity and pinned known_hosts so the
+# NAS needs no second key or DSM change. Read-only: cat /proc/mdstat and exit.
+# Any SSH or read failure aborts under set -e before the payload is touched, so
+# the previous snapshot stands while NasRaidProbeFailed reports the outage.
+raw="$(ssh -F none \
+    -i "{{ offsite_mirror_ssh_key }}" \
+    -o BatchMode=yes \
+    -o ConnectTimeout=10 \
+    -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="{{ offsite_mirror_known_hosts }}" \
+    "{{ offsite_mirror_nas_user }}@{{ offsite_mirror_nas_host }}" \
+    sh -s -- "{{ offsite_mirror_mdstat_path }}" <<'REMOTE'
+cat "$1"
+REMOTE
+)"
+
+{% raw %}
+# Guard against an empty or garbled SSH answer succeeding with exit 0: Linux's
+# md_seq_show unconditionally begins /proc/mdstat with a Personalities header,
+# even when no arrays are assembled. Failing here leaves the previous payload
+# untouched instead of reporting every declared array as missing.
+if ! grep -q '^Personalities :' <<<"$raw"; then
+    echo "unexpected /proc/mdstat output" >&2
+    exit 1
+fi
+
+declare -A active_disks=() total_disks=() resync_active=()
+array=""
+while IFS= read -r line; do
+    if [[ "$line" =~ ^(md[0-9]+)[[:space:]]*:[[:space:]]*(.*)$ ]]; then
+        array="${BASH_REMATCH[1]}"
+        resync_active["$array"]=0
+        # An inactive array prints no [N/M] status line at all; record 0 active
+        # disks so it still graphs and alerts as degraded.
+        if [[ "${BASH_REMATCH[2]}" == inactive* ]]; then
+            active_disks["$array"]=0
+        fi
+    elif [[ -z "$line" || "$line" != [[:space:]]* ]]; then
+        # Blank line or non-indented header (Personalities, unused devices)
+        # ends the current array's block.
+        array=""
+    elif [ -n "$array" ]; then
+        if [[ "$line" =~ \[([0-9]+)/([0-9]+)\][[:space:]]+\[[U_]+\] ]]; then
+            total_disks["$array"]="${BASH_REMATCH[1]}"
+            active_disks["$array"]="${BASH_REMATCH[2]}"
+        # Match active progress lines (check/repair/resync/recovery/reshape = NN.N%),
+        # ignoring queued resync=DELAYED / resync=PENDING lines that drive no I/O.
+        elif [[ "$line" =~ (resync|recovery|check|repair|reshape)[[:space:]]*=[[:space:]]*[0-9] ]]; then
+            resync_active["$array"]=1
+        fi
+    fi
+done <<<"$raw"
+
+mkdir -p "$dir"
+# Publish atomically: write a hidden temp file the exporter's *.prom glob
+# ignores, then rename over the target. Sweep predecessors orphaned by SIGKILL.
+rm -f "$dir"/.nas-raid.prom.*
+tmp="$(mktemp "$dir/.nas-raid.prom.XXXXXX")"
+{% endraw %}
+{
+    echo '# HELP nas_raid_array_expected Whether this mdraid array is declared as expected on the NAS.'
+    echo '# TYPE nas_raid_array_expected gauge'
+{% for array in offsite_mirror_raid_arrays %}
+    echo 'nas_raid_array_expected{array="{{ array }}"} 1'
+{% endfor %}
+{% if offsite_mirror_raid_expected_active | length > 0 %}
+    echo '# HELP nas_raid_expected_active_disks Expected healthy active disk count overriding total slots for partially-populated arrays.'
+    echo '# TYPE nas_raid_expected_active_disks gauge'
+{% for array, expected in offsite_mirror_raid_expected_active | dictsort %}
+    echo 'nas_raid_expected_active_disks{array="{{ array }}"} {{ expected }}'
+{% endfor %}
+{% endif %}
+    echo '# HELP nas_raid_active_disks Number of active disks reported by /proc/mdstat for this array.'
+    echo '# TYPE nas_raid_active_disks gauge'
+    for array in "${!active_disks[@]}"; do
+        echo "nas_raid_active_disks{array=\"$array\"} ${active_disks[$array]}"
+    done
+    echo '# HELP nas_raid_total_disks Total raid slots reported by /proc/mdstat for this array.'
+    echo '# TYPE nas_raid_total_disks gauge'
+    for array in "${!total_disks[@]}"; do
+        echo "nas_raid_total_disks{array=\"$array\"} ${total_disks[$array]}"
+    done
+    echo '# HELP nas_raid_resync_active Whether /proc/mdstat reports an active check, repair, resync, recovery or reshape (1) or not (0).'
+    echo '# TYPE nas_raid_resync_active gauge'
+    for array in "${!resync_active[@]}"; do
+        echo "nas_raid_resync_active{array=\"$array\"} ${resync_active[$array]}"
+    done
+} > "$tmp"
+chmod 0644 "$tmp"
+mv "$tmp" "$dir/nas-raid.prom"

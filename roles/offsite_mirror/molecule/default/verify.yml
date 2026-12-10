@@ -7,12 +7,58 @@
   vars:
     offsite_mirror_prom: "{{ offsite_mirror_textfile_dir }}/offsite-mirror.prom"
     offsite_mirror_run_prom: "{{ offsite_mirror_textfile_dir }}/offsite-mirror-run.prom"
+    offsite_mirror_raid_prom: "{{ offsite_mirror_textfile_dir }}/nas-raid.prom"
+    offsite_mirror_raid_run_prom: "{{ offsite_mirror_textfile_dir }}/nas-raid-run.prom"
     offsite_mirror_stub_dir: /tmp/offsite-mirror-stub
     offsite_mirror_stub_cache: /tmp/offsite-mirror-stub/cache
     offsite_mirror_stub_spaced: "/tmp/offsite-mirror-stub/cache/DiskStation 1 backup"
+    offsite_mirror_stub_mdstat: /tmp/offsite-mirror-stub/mdstat
     # The stub dir first, so the script's bare `ssh` resolves to it; bash and the
     # coreutils it calls still resolve to the real binaries behind it.
     offsite_mirror_stub_path: "{{ offsite_mirror_stub_dir }}:/usr/sbin:/usr/bin:/sbin:/bin"
+    # Healthy 4-bay Synology with 3 populated HDD bays (md0/md1 are [4/3] [UUU_]
+    # when healthy) plus a 2-disk NVMe RAID1 (md3).
+    offsite_mirror_stub_mdstat_healthy: |
+      Personalities : [linear] [raid0] [raid1] [raid10] [raid6] [raid5] [raid4] [raidF1]
+      md2 : active raid5 sata2p5[0] sata1p5[3] sata3p5[1]
+            15606599168 blocks super 1.2 level 5, 64k chunk, algorithm 2 [3/3] [UUU]
+            bitmap: 0/117 pages [0KB], 65536KB chunk
+
+      md3 : active raid1 nvme0n1p3[0] nvme1n1p3[1]
+            379987008 blocks super 1.2 [2/2] [UU]
+
+      md1 : active (auto-read-only) raid1 sata2p2[0] sata1p2[2] sata3p2[1]
+            2097088 blocks [4/3] [UUU_]
+
+      md0 : active raid1 sata2p1[0] sata1p1[2] sata3p1[1]
+            8388544 blocks [4/3] [UUU_]
+
+      unused devices: <none>
+    # Exercises degraded [3/2] + active recovery, active check (monthly scrub),
+    # active resync, queued resync=DELAYED (must read 0), and an inactive array
+    # carrying no [N/M] status line at all.
+    offsite_mirror_stub_mdstat_degraded: |
+      Personalities : [linear] [raid0] [raid1] [raid10] [raid6] [raid5] [raid4] [raidF1]
+      md2 : active raid5 sata2p5[0] sata3p5[1] sata1p5[3](F)
+            15606599168 blocks super 1.2 level 5, 64k chunk, algorithm 2 [3/2] [UU_]
+            [========>............]  recovery = 42.1% (3285189120/7803299584) finish=310.2min speed=195000K/sec
+
+      md3 : active raid1 nvme0n1p3[0] nvme1n1p3[1]
+            379987008 blocks super 1.2 [2/2] [UU]
+            [=====>...............]  check =  4.2% (15959454/379987008) finish=12.3min speed=178651K/sec
+
+      md1 : active (auto-read-only) raid1 sata2p2[0] sata1p2[2] sata3p2[1]
+            2097088 blocks [4/3] [UUU_]
+            resync=DELAYED
+
+      md0 : inactive sata2p1[0](S) sata3p1[1](S)
+            8388544 blocks super 1.2
+
+      md4 : active raid1 nvme2n1p1[0] nvme3n1p1[1]
+            1048576 blocks super 1.2 [2/2] [UU]
+            [============>........]  resync =100.0% (1048576/1048576) finish=0.0min speed=100000K/sec
+
+      unused devices: <none>
     # What the NAS would answer with, one group per cache directory in the order
     # the remote's glob walked them. Group 1 is a previous endpoint's, months
     # stale, and it deliberately arrives *ahead* of the live home-backup manifest
@@ -58,6 +104,8 @@
       loop:
         - "{{ offsite_mirror_script }}"
         - "{{ offsite_mirror_metric_script }}"
+        - "{{ offsite_mirror_raid_script }}"
+        - "{{ offsite_mirror_raid_metric_script }}"
         - "{{ offsite_mirror_ssh_key }}"
         - "{{ offsite_mirror_ssh_key }}.pub"
         - "{{ offsite_mirror_known_hosts }}"
@@ -69,37 +117,48 @@
         that:
           - offsite_mirror_files.results[0].stat.executable
           - offsite_mirror_files.results[1].stat.executable
-          - offsite_mirror_files.results[2].stat.exists
-          - offsite_mirror_files.results[2].stat.mode == '0600'
-          - offsite_mirror_files.results[3].stat.exists
+          - offsite_mirror_files.results[2].stat.executable
+          - offsite_mirror_files.results[3].stat.executable
           - offsite_mirror_files.results[4].stat.exists
+          - offsite_mirror_files.results[4].stat.mode == '0600'
+          - offsite_mirror_files.results[5].stat.exists
+          - offsite_mirror_files.results[6].stat.exists
         fail_msg: "the probe's scripts, private key or known_hosts are missing or wrongly moded"
         quiet: true
 
     # daemon_reload is a no-op read here: it makes the module gather and return
     # the unit's systemctl-show properties to assert against.
-    - name: Read the probe timer's state
+    - name: Read the probe timers' state
       ansible.builtin.systemd_service:
-        name: offsite-mirror.timer
+        name: "{{ item }}"
         daemon_reload: true
-      register: offsite_mirror_timer
+      loop:
+        - offsite-mirror.timer
+        - nas-raid.timer
+      register: offsite_mirror_timers
       become: true
 
-    - name: The timer is enabled on the daily cadence
+    - name: The timers are enabled on their declared cadences
       ansible.builtin.assert:
         that:
-          - offsite_mirror_timer.status.ActiveState == 'active'
-          - offsite_mirror_timer.status.UnitFileState == 'enabled'
-          - "'11:17' in offsite_mirror_timer.status.TimersCalendar"
-        fail_msg: "the probe timer is not enabled on the daily cadence"
+          - offsite_mirror_timers.results[0].status.ActiveState == 'active'
+          - offsite_mirror_timers.results[0].status.UnitFileState == 'enabled'
+          - "'11:17' in offsite_mirror_timers.results[0].status.TimersCalendar"
+          - offsite_mirror_timers.results[1].status.ActiveState == 'active'
+          - offsite_mirror_timers.results[1].status.UnitFileState == 'enabled'
+          - "':23:00' in offsite_mirror_timers.results[1].status.TimersCalendar"
+        fail_msg: "the probe timers are not enabled on their declared cadences"
         quiet: true
 
     # Started by the role, so a tick could land mid-verify and rewrite the files
-    # under the arms below. The unit stays; only the schedule goes.
-    - name: Stop the timer for the duration of the checks
+    # under the arms below. The units stay; only the schedules go.
+    - name: Stop the timers for the duration of the checks
       ansible.builtin.systemd_service:
-        name: offsite-mirror.timer
+        name: "{{ item }}"
         state: stopped
+      loop:
+        - offsite-mirror.timer
+        - nas-raid.timer
       become: true
 
     # ── Stub arms: no tier has a Synology to read, so the parse is driven through
@@ -459,10 +518,252 @@
         fail_msg: "a cache directory whose name holds a space was skipped by the remote walk"
         quiet: true
 
-    # Restore the schedule the checks stopped, so verify re-runs clean against the
-    # same converged instance.
-    - name: Restart the probe timer
+    # ── NAS RAID probe arms: exercise the /proc/mdstat remote-half script and
+    # parser against realistic Synology fixtures covering healthy [4/3] mirrors,
+    # degraded arrays, active scrub/resync/recovery lines, delayed resyncs, an
+    # inactive array, a garbled SSH reply, and an unreachable NAS.
+    - name: Point the ssh stub at the stub mdstat path for the remote half
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          exec sh -s -- "{{ offsite_mirror_stub_mdstat }}"
+        dest: "{{ offsite_mirror_stub_dir }}/ssh"
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+
+    - name: Plant a healthy 4-bay 3-disk /proc/mdstat fixture
+      ansible.builtin.copy:
+        content: "{{ offsite_mirror_stub_mdstat_healthy }}"
+        dest: "{{ offsite_mirror_stub_mdstat }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: Run the RAID probe against the healthy /proc/mdstat
+      ansible.builtin.command: "{{ offsite_mirror_raid_script }}"
+      environment:
+        PATH: "{{ offsite_mirror_stub_path }}"
+      changed_when: false
+      become: true
+
+    - name: Read the healthy RAID metrics
+      ansible.builtin.slurp:
+        src: "{{ offsite_mirror_raid_prom }}"
+      register: offsite_mirror_raid_healthy
+      become: true
+
+    - name: Healthy arrays publish expected, override, active, total and idle resync metrics
+      vars:
+        prom: "{{ offsite_mirror_raid_healthy.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'nas_raid_array_expected{array=\"md0\"} 1' in prom"
+          - "'nas_raid_array_expected{array=\"md1\"} 1' in prom"
+          - "'nas_raid_array_expected{array=\"md2\"} 1' in prom"
+          - "'nas_raid_array_expected{array=\"md3\"} 1' in prom"
+          - "'nas_raid_expected_active_disks{array=\"md0\"} 3' in prom"
+          - "'nas_raid_expected_active_disks{array=\"md1\"} 3' in prom"
+          - "'nas_raid_expected_active_disks{array=\"md2\"}' not in prom"
+          - "'nas_raid_expected_active_disks{array=\"md3\"}' not in prom"
+          - "'nas_raid_active_disks{array=\"md0\"} 3' in prom"
+          - "'nas_raid_total_disks{array=\"md0\"} 4' in prom"
+          - "'nas_raid_active_disks{array=\"md1\"} 3' in prom"
+          - "'nas_raid_total_disks{array=\"md1\"} 4' in prom"
+          - "'nas_raid_active_disks{array=\"md2\"} 3' in prom"
+          - "'nas_raid_total_disks{array=\"md2\"} 3' in prom"
+          - "'nas_raid_active_disks{array=\"md3\"} 2' in prom"
+          - "'nas_raid_total_disks{array=\"md3\"} 2' in prom"
+          - "'nas_raid_resync_active{array=\"md0\"} 0' in prom"
+          - "'nas_raid_resync_active{array=\"md1\"} 0' in prom"
+          - "'nas_raid_resync_active{array=\"md2\"} 0' in prom"
+          - "'nas_raid_resync_active{array=\"md3\"} 0' in prom"
+        fail_msg: "healthy /proc/mdstat arrays were not parsed accurately"
+        quiet: true
+
+    - name: Plant a degraded and scrubbing /proc/mdstat fixture
+      ansible.builtin.copy:
+        content: "{{ offsite_mirror_stub_mdstat_degraded }}"
+        dest: "{{ offsite_mirror_stub_mdstat }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: Run the RAID probe against the degraded and scrubbing /proc/mdstat
+      ansible.builtin.command: "{{ offsite_mirror_raid_script }}"
+      environment:
+        PATH: "{{ offsite_mirror_stub_path }}"
+      changed_when: false
+      become: true
+
+    - name: Read the degraded RAID metrics
+      ansible.builtin.slurp:
+        src: "{{ offsite_mirror_raid_prom }}"
+      register: offsite_mirror_raid_degraded
+      become: true
+
+    - name: Degraded, scrubbing, resyncing, delayed and inactive arrays parse accurately
+      vars:
+        prom: "{{ offsite_mirror_raid_degraded.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'nas_raid_active_disks{array=\"md2\"} 2' in prom"
+          - "'nas_raid_total_disks{array=\"md2\"} 3' in prom"
+          - "'nas_raid_resync_active{array=\"md2\"} 1' in prom"
+          - "'nas_raid_active_disks{array=\"md3\"} 2' in prom"
+          - "'nas_raid_resync_active{array=\"md3\"} 1' in prom"
+          - "'nas_raid_active_disks{array=\"md1\"} 3' in prom"
+          - "'nas_raid_resync_active{array=\"md1\"} 0' in prom"
+          - "'nas_raid_active_disks{array=\"md0\"} 0' in prom"
+          - "'nas_raid_total_disks{array=\"md0\"}' not in prom"
+          - "'nas_raid_resync_active{array=\"md0\"} 0' in prom"
+          - "'nas_raid_active_disks{array=\"md4\"} 2' in prom"
+          - "'nas_raid_resync_active{array=\"md4\"} 1' in prom"
+        fail_msg: "degraded or scrubbing /proc/mdstat states were not parsed accurately"
+        quiet: true
+
+    # A garbled or empty SSH answer that still exits 0 must fail the probe and
+    # leave the previous payload untouched rather than declaring every array gone.
+    - name: Plant an empty /proc/mdstat fixture
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ offsite_mirror_stub_mdstat }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: Run the RAID probe against empty mdstat output
+      ansible.builtin.command: "{{ offsite_mirror_raid_script }}"
+      environment:
+        PATH: "{{ offsite_mirror_stub_path }}"
+      register: offsite_mirror_raid_empty_run
+      failed_when: false
+      changed_when: false
+      become: true
+
+    - name: Read the RAID payload after empty mdstat output
+      ansible.builtin.slurp:
+        src: "{{ offsite_mirror_raid_prom }}"
+      register: offsite_mirror_raid_after_empty
+      become: true
+
+    - name: Empty mdstat output fails closed and preserves the previous payload
+      ansible.builtin.assert:
+        that:
+          - offsite_mirror_raid_empty_run.rc != 0
+          - "'unexpected /proc/mdstat output' in offsite_mirror_raid_empty_run.stderr"
+          - offsite_mirror_raid_after_empty.content == offsite_mirror_raid_degraded.content
+        fail_msg: "empty mdstat output did not fail closed"
+        quiet: true
+
+    # A valid /proc/mdstat with zero assembled arrays must succeed under set -u
+    # and still publish the declared arrays so NasRaidDegraded catches them gone.
+    - name: Plant a valid zero-array /proc/mdstat fixture
+      ansible.builtin.copy:
+        content: |
+          Personalities : [raid1] [raid5]
+          unused devices: <none>
+        dest: "{{ offsite_mirror_stub_mdstat }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: Run the RAID probe against a valid zero-array /proc/mdstat
+      ansible.builtin.command: "{{ offsite_mirror_raid_script }}"
+      environment:
+        PATH: "{{ offsite_mirror_stub_path }}"
+      changed_when: false
+      become: true
+
+    - name: Read the RAID payload after a valid zero-array mdstat
+      ansible.builtin.slurp:
+        src: "{{ offsite_mirror_raid_prom }}"
+      register: offsite_mirror_raid_zero
+      become: true
+
+    - name: A valid zero-array mdstat publishes declarations and no observed array metrics
+      vars:
+        prom: "{{ offsite_mirror_raid_zero.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'nas_raid_array_expected{array=\"md0\"} 1' in prom"
+          - "'nas_raid_array_expected{array=\"md2\"} 1' in prom"
+          - "'nas_raid_active_disks{' not in prom"
+          - "'nas_raid_total_disks{' not in prom"
+          - "'nas_raid_resync_active{' not in prom"
+        fail_msg: "a valid zero-array /proc/mdstat was not published cleanly"
+        quiet: true
+
+    - name: Fire the RAID probe unit against an unreachable NAS
       ansible.builtin.systemd_service:
-        name: offsite-mirror.timer
+        name: nas-raid.service
         state: started
+      failed_when: false
+      changed_when: false
+      become: true
+
+    - name: Read the RAID probe unit's result
+      ansible.builtin.systemd_service:
+        name: nas-raid.service
+      register: offsite_mirror_raid_unit
+      become: true
+
+    - name: Read the RAID outcome metric and payload after the failed run
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ offsite_mirror_raid_run_prom }}"
+        - "{{ offsite_mirror_raid_prom }}"
+      register: offsite_mirror_raid_after_fail
+      become: true
+
+    - name: An unreachable NAS records a failed RAID probe and leaves the payload untouched
+      vars:
+        run_prom: "{{ offsite_mirror_raid_after_fail.results[0].content | b64decode }}"
+        payload: "{{ offsite_mirror_raid_after_fail.results[1].content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - offsite_mirror_raid_unit.status.ActiveState == 'failed'
+          - "'nas_raid_success 0' in run_prom"
+          - "'nas_raid_last_run_timestamp_seconds ' in run_prom"
+          - payload == (offsite_mirror_raid_zero.content | b64decode)
+        fail_msg: "an unreachable NAS did not degrade the RAID probe cleanly"
+        quiet: true
+
+    - name: Run the RAID metric hook as a successful run would
+      ansible.builtin.command: "{{ offsite_mirror_raid_metric_script }}"
+      environment:
+        SERVICE_RESULT: success
+      changed_when: false
+      become: true
+
+    - name: Read the RAID outcome metric after the simulated success
+      ansible.builtin.slurp:
+        src: "{{ offsite_mirror_raid_run_prom }}"
+      register: offsite_mirror_raid_after_success
+      become: true
+
+    - name: The RAID hook records a successful run
+      vars:
+        run_prom: "{{ offsite_mirror_raid_after_success.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'nas_raid_success 1' in run_prom"
+        fail_msg: "the RAID outcome hook did not record a successful run"
+        quiet: true
+
+    # Restore the schedules the checks stopped, so verify re-runs clean against
+    # the same converged instance.
+    - name: Restart the probe timers
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+      loop:
+        - offsite-mirror.timer
+        - nas-raid.timer
       become: true

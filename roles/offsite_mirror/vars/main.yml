@@ -5,3 +5,4 @@
 # claim of zero.
 offsite_mirror_cache_dir: /volume1/@tmp/synobackup_cache
 offsite_mirror_nas_sqlite3: /usr/bin/sqlite3
+offsite_mirror_mdstat_path: /proc/mdstat

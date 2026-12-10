@@ -507,10 +507,11 @@ reports green while the whole container store lands on the SD card. Confirm with
    ssh-keyscan -H auspex >>/etc/arbites/ssh/known_hosts
    ```
 
-5. Re-authorise the off-site coverage probe. Its key lives on the SD card, not
-   the NVMe, so the reflash destroyed it and the play minted a fresh pair while
-   the NAS still authorises the old public half. Until the new one is installed
-   the only watch on off-site coverage stays down (`OffsiteMirrorProbeFailed`):
+5. Re-authorise the off-site coverage and NAS RAID probes. Their shared key
+   lives on the SD card, not the NVMe, so the reflash destroyed it and the play
+   minted a fresh pair while the NAS still authorises the old public half. Until
+   the new one is installed both NAS probes stay down (`NasRaidProbeFailed`
+   after 90m, `OffsiteMirrorProbeFailed` after 25h):
 
    ```bash
    sudo cat /etc/offsite-mirror/id_ed25519.pub
@@ -565,11 +566,11 @@ DSM. It is still the fleet's backup *target*, and still the thing every other
 host's recovery depends on.
 
 DSM's native SMART and RAID monitoring emails the operator on any disk or array
-fault — the array-health signal, since the NAS runs no `node_exporter` by design
-— so degradation is caught before it becomes a recovery event. The fleet's own
-signal that the NAS is gone is the blackbox `tcp_connect` probe of its NFS port,
-raising `ProbeDown`; it holds no monitoring data, so losing it is no longer a
-monitoring outage.
+fault, and `auspex`'s hourly `nas-raid` probe watches `/proc/mdstat` over SSH
+and raises `NasRaidDegraded`, so array degradation is caught before it becomes a
+recovery event. The fleet's own signal that the NAS is gone is the blackbox
+`tcp_connect` probe of its NFS port, raising `ProbeDown`; it holds no monitoring
+data, so losing it is no longer a monitoring outage.
 
 Recover the appliance with DSM (Hyper Backup / the RAID) — intact disks under a
 reinstalled DSM need the volume encryption key from Prerequisites — then re-export
@@ -584,11 +585,11 @@ the same mapping and exported to it alone, which is the share's whole point — 
 compromised public box reaches only its own repos; `solar` and `scholam` also
 mount `scriptorum`. Those mounts are what the arr stack and the backups run on.
 
-The off-site coverage probe on `auspex` breaks too: re-add its public key
-(`/etc/offsite-mirror/id_ed25519.pub`) to the `jonny` account's `authorized_keys`
-on the rebuilt NAS, and `rm /etc/offsite-mirror/known_hosts` on auspex — the role
-creates that pin once with `force: false` and will not re-pin the new host key on
-its own.
+The off-site coverage and NAS RAID probes on `auspex` break too: re-add their
+shared public key (`/etc/offsite-mirror/id_ed25519.pub`) to the `jonny`
+account's `authorized_keys` on the rebuilt NAS, and `rm /etc/offsite-mirror/known_hosts`
+on auspex — the role creates that pin once with `force: false` and will not
+re-pin the new host key on its own.
 
 The `*-podman-backup` and `*-home-backup` restic repos and the `/scriptorum/photos`
 library are also mirrored off-site to a Hetzner storage box by three Synology Hyper
