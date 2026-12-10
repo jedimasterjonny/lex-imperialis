@@ -38,6 +38,9 @@ home_backup_paths:
 # is the master secret. The repos are encrypted now, but it still must not enter
 # one: the repo key itself comes from the vault, so a snapshot holding the vault
 # password turns any future repo-key disclosure into a full-vault disclosure.
+# The glob is a backstop for a stray copy under another name, such as
+# `.lex-vault-pass.pre-rekey`. It drops anything else so named too, directories
+# whole: a vault-pass branch's git ref and reflog, or its worktree, go unbacked-up.
 home_backup_excludes:
   - .cache
   - .npm
@@ -51,7 +54,7 @@ home_backup_excludes:
   - .local/share/claude/versions
   - .local/share/uv/python
   - .claude/remote
-  - .vault_pass
+  - "*vault?pass*"
 
 # Weekly, on a slot no other scheduled job uses — a day after the podman backup
 # (Wed 00:00 on solar) and its off-site mirror (Wed 02:00), so the two restic runs

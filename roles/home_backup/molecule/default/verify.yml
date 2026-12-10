@@ -26,8 +26,9 @@
     - name: The script excludes the vault password
       ansible.builtin.assert:
         that:
-          - "'--exclude=.vault_pass' in (home_backup_script_content.content | b64decode)"
-        fail_msg: "the home backup script does not exclude .vault_pass"
+          - >-
+            "--exclude='*vault?pass*'" in (home_backup_script_content.content | b64decode)
+        fail_msg: "the home backup script does not exclude *vault?pass*"
         quiet: true
 
     # daemon_reload is a no-op that just makes the module gather and return the
