@@ -527,6 +527,9 @@
           - >-
             '# TYPE autoupdate_uncleaned_packages gauge'
             in (autoupdate_cleanup_metric.content | b64decode)
+          # Snapshot metrics belong to MicroOS alone; non-transactional hosts
+          # neither call snapper nor emit autoupdate_snapshots*.
+          - "'autoupdate_snapshots' not in (autoupdate_cleanup_metric.content | b64decode)"
         fail_msg: "the cleanup hook does not uninstall unneeded packages and publish what it left"
         quiet: true
 
@@ -608,6 +611,241 @@
             - /usr/sbin/transactional-update
             - /var/tmp/molecule-transactional-update.args
             - /var/tmp/molecule-autoupdate-cleanup.sh
+
+    # The boot-time half of the MicroOS hook: renders the transactional arm and
+    # drives its bare invocation against a stub snapper and fixture state files,
+    # covering normal weeks, --continue weeks, broken pruning, rollbacks,
+    # post-cleanup runs, missing state file / fresh-image fallbacks and
+    # fail-closed behaviour when snapper reports no active snapshot.
+    - name: The MicroOS boot hook publishes snapshot hygiene metrics
+      when: "'debian' not in group_names"
+      become: true
+      block:
+        - name: Create directories for the snapper stub and temporary textfile output
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          loop:
+            - /var/tmp/molecule-snapper-bin
+            - /var/tmp/molecule-autoupdate-textfile
+
+        - name: Stand stubs in for snapper and zypper
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "/var/tmp/molecule-snapper-bin/{{ item.name }}"
+            owner: root
+            group: root
+            mode: "0755"
+          loop:
+            - name: snapper
+              content: |
+                #!/bin/sh
+                printf '%s\n' "$@" > /var/tmp/molecule-snapper.args
+                if [ -n "${SNAPPER_RC:-}" ]; then
+                  exit "$SNAPPER_RC"
+                fi
+                cat /var/tmp/molecule-snapper.csv
+            # Real zypper is already exercised by the two blocks above; stubbing
+            # it here keeps the snapshot matrix fast and isolates fail-closed
+            # assertions from transient mirror errors.
+            - name: zypper
+              content: |
+                #!/bin/sh
+                printf 'No packages found.\n'
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Render the MicroOS cleanup hook pointed at the temporary textfile dir
+          ansible.builtin.copy:
+            content: >-
+              {{ lookup('ansible.builtin.template',
+                        playbook_dir ~ '/../../templates/autoupdate-cleanup.sh.j2') }}
+            dest: /var/tmp/molecule-autoupdate-cleanup.sh
+            owner: root
+            group: root
+            mode: "0755"
+          vars:
+            autoupdate_transactional: true
+            autoupdate_textfile_dir: /var/tmp/molecule-autoupdate-textfile
+
+        - name: Verify snapshot totals and untagged counts across tukit states
+          ansible.builtin.shell: |
+            set -euo pipefail
+            printf '%s\n' "$SNAPPER_CSV" > /var/tmp/molecule-snapper.csv
+            if [ -n "$TU_STATE_SET" ]; then
+              mkdir -p /var/lib/misc
+              printf '%s\n' "$TU_STATE" > /var/lib/misc/transactional-update.state
+            else
+              rm -f /var/lib/misc/transactional-update.state
+            fi
+            PATH="/var/tmp/molecule-snapper-bin:$PATH" /var/tmp/molecule-autoupdate-cleanup.sh
+            expected_args="$(printf '%s\n' --csvout --no-headers list --disable-used-space --columns number,active,cleanup)"
+            [ "$(cat /var/tmp/molecule-snapper.args)" = "$expected_args" ]
+            grep -qx '# TYPE autoupdate_snapshots gauge' /var/tmp/molecule-autoupdate-textfile/autoupdate-cleanup.prom
+            grep -qx '# TYPE autoupdate_snapshots_untagged gauge' /var/tmp/molecule-autoupdate-textfile/autoupdate-cleanup.prom
+            awk '/^autoupdate_snapshots(_untagged)? / {print}' /var/tmp/molecule-autoupdate-textfile/autoupdate-cleanup.prom
+          args:
+            executable: /bin/bash
+          environment:
+            SNAPPER_CSV: "{{ item.csv }}"
+            TU_STATE_SET: "{{ '1' if item.state is not none else '' }}"
+            TU_STATE: "{{ item.state | default('', true) }}"
+          loop:
+            # Normal week: previous-booted (#9) and active (#10) are both untagged.
+            - label: normal week
+              csv: |-
+                0,no,
+                5,no,number
+                8,no,number
+                9,no,
+                10,yes,
+              state: |-
+                LAST_WORKING_SNAPSHOTS="9"
+                UNUSED_SNAPSHOTS="10"
+              expect:
+                - "autoupdate_snapshots 4"
+                - "autoupdate_snapshots_untagged 0"
+            # --continue week: #9 (previous-booted), #10 (dup) and #11 (active continue) are all untagged.
+            - label: continue week
+              csv: |-
+                0,no,
+                5,no,number
+                8,no,number
+                9,no,
+                10,no,
+                11,yes,
+              state: |-
+                LAST_WORKING_SNAPSHOTS="9"
+                UNUSED_SNAPSHOTS="10 11"
+              expect:
+                - "autoupdate_snapshots 5"
+                - "autoupdate_snapshots_untagged 0"
+            # Broken cleanup (one missed week): identical snapper rows to --continue,
+            # distinguished by LAST_WORKING_SNAPSHOTS naming #10 as previous-booted.
+            - label: broken cleanup one missed week
+              csv: |-
+                0,no,
+                5,no,number
+                8,no,number
+                9,no,
+                10,no,
+                11,yes,
+              state: |-
+                LAST_WORKING_SNAPSHOTS="9 10"
+                UNUSED_SNAPSHOTS="11"
+              expect:
+                - "autoupdate_snapshots 5"
+                - "autoupdate_snapshots_untagged 1"
+            # Multiple old untagged snapshots (plus an entry > active ignored in state).
+            - label: broken cleanup multiple old snapshots
+              csv: |-
+                0,no,
+                5,no,number
+                7,no,
+                8,no,
+                9,no,
+                10,yes,
+              state: |-
+                LAST_WORKING_SNAPSHOTS="7 8 9 12"
+                UNUSED_SNAPSHOTS="10"
+              expect:
+                - "autoupdate_snapshots 5"
+                - "autoupdate_snapshots_untagged 2"
+            # Rollback to #9: LAST_WORKING_SNAPSHOTS names active (#9) itself,
+            # and failed newer snapshots (#10, #11) above active are not counted.
+            - label: rollback to previous snapshot
+              csv: |-
+                0,no,
+                8,no,number
+                9,yes,
+                10,no,
+                11,no,
+              state: |-
+                LAST_WORKING_SNAPSHOTS="9"
+                UNUSED_SNAPSHOTS="10 11"
+              expect:
+                - "autoupdate_snapshots 4"
+                - "autoupdate_snapshots_untagged 0"
+            # Manual `transactional-update cleanup` empties LAST_WORKING_SNAPSHOTS;
+            # cutoff becomes active (#10), so an untracked old untagged #6 still alerts.
+            - label: post manual cleanup with untracked old snapshot
+              csv: |-
+                0,no,
+                6,no,
+                8,no,number
+                9,no,number
+                10,yes,
+              state: |-
+                LAST_WORKING_SNAPSHOTS=""
+                UNUSED_SNAPSHOTS="10"
+              expect:
+                - "autoupdate_snapshots 4"
+                - "autoupdate_snapshots_untagged 1"
+            # State file absent on an updated host: tukit cleanup can no longer
+            # tag #9, so cutoff defaults to active (#10) and #9 fails loud.
+            - label: state file absent fails loud
+              csv: |-
+                0,no,
+                8,no,number
+                9,no,
+                10,yes,
+              state: null
+              expect:
+                - "autoupdate_snapshots 3"
+                - "autoupdate_snapshots_untagged 1"
+            # Fresh image with only one numbered snapshot and no state file: quiet.
+            - label: fresh image single snapshot
+              csv: |-
+                0,no,
+                1,yes,
+              state: null
+              expect:
+                - "autoupdate_snapshots 1"
+                - "autoupdate_snapshots_untagged 0"
+          loop_control:
+            label: "{{ item.label }}"
+          register: autoupdate_snapshot_cases
+          changed_when: false
+          failed_when: autoupdate_snapshot_cases.rc != 0 or autoupdate_snapshot_cases.stdout_lines != item.expect
+
+        - name: Verify the hook fails closed when snapper fails or reports no active snapshot
+          ansible.builtin.shell: |
+            set -eu
+            printf 'sentinel\n' > /var/tmp/molecule-autoupdate-textfile/autoupdate-cleanup.prom
+            printf '%s\n' "$SNAPPER_CSV" > /var/tmp/molecule-snapper.csv
+            rm -f /var/lib/misc/transactional-update.state
+            if PATH="/var/tmp/molecule-snapper-bin:$PATH" /var/tmp/molecule-autoupdate-cleanup.sh; then
+              exit 1
+            fi
+            grep -qx 'sentinel' /var/tmp/molecule-autoupdate-textfile/autoupdate-cleanup.prom
+          environment:
+            SNAPPER_CSV: "{{ item.csv }}"
+            SNAPPER_RC: "{{ item.rc }}"
+          loop:
+            - label: no active numbered snapshot
+              csv: "0,no,"
+              rc: ""
+            - label: snapper exits non-zero
+              csv: ""
+              rc: "1"
+          loop_control:
+            label: "{{ item.label }}"
+          changed_when: false
+      always:
+        - name: Remove the snapper stub, fixtures and temporary textfile dir
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /var/tmp/molecule-snapper-bin
+            - /var/tmp/molecule-snapper.args
+            - /var/tmp/molecule-snapper.csv
+            - /var/tmp/molecule-autoupdate-cleanup.sh
+            - /var/tmp/molecule-autoupdate-textfile
+            - /var/lib/misc/transactional-update.state
 
     # This pins the selector's transactional branch and nothing else — the
     # defaults template lazily, so shadowing the facts they read resolves them as

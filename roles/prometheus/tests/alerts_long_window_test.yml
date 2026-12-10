@@ -1,21 +1,23 @@
 ---
 # The long-window half of the alert unit tests, split out for its evaluation grid.
 #
-# promtool sets evaluation_interval per file, not per test group, and these two
+# promtool sets evaluation_interval per file, not per test group, and these
 # cases cost what they do because of it: each evaluation recomputes an aggregate
 # over a multi-day window, and the case has to run the full window out before the
-# rule means anything. At the 5m grid alerts_test.yml needs, the pair spent 18 of
-# the hook's 40 seconds. An hourly grid runs them in 2.
+# rule means anything. At the 5m grid alerts_test.yml needs, the original pair
+# spent 18 of the hook's 40 seconds; an hourly grid ran them in 2.
 #
-# What stays in alerts_test.yml is the MicroOSBuildStale case that pins for: 3h to
-# within five minutes either side. That precision is the grid, so it cannot come
-# here: at an hourly grid a for: silently shortened to 2h30m still passes it.
-# Checked by mutation rather than argued — the same mutation is caught at 5m.
+# What stays in alerts_test.yml are the cases that pin a sub-hour or 5m-precise
+# for: window (MicroOSBuildStale's for: 3h, AutoupdateSnapshotsUntagged's
+# for: 1h). That precision is the grid, so it cannot come here: at an hourly grid
+# a for: silently shortened to 2h30m still passes. Checked by mutation rather
+# than argued — the same mutation is caught at 5m.
 #
-# Neither case below pins anything the coarser grid can lose. UnifiFirmwareUpdatePending
-# carries no for: at all, and the MicroOSBuildStale case here asserts a shortened
-# offset guard would have gone active AND run its for: out hours before the single
-# evaluation it makes.
+# No case below pins anything the coarser grid can lose. UnifiFirmwareUpdatePending
+# carries no for: at all, MicroOSBuildStale here asserts a shortened offset guard
+# would have gone active AND run its for: out hours before the single evaluation
+# it makes, and AutoupdateSnapshotsUntagged here pins the 9d cycle window and
+# immediate resolve on 0.
 #
 # The 5m series interval is not the same knob and does not move: a series sampled
 # sparser than the lookback reads as stale between evaluations, so no rule could
@@ -74,4 +76,55 @@ tests:
       # from raising one of these for every pending update it inherits.
       - eval_time: 100h
         alertname: UnifiFirmwareUpdatePending
+        exp_alerts: []
+
+  # AutoupdateSnapshotsUntagged's 9d cycle window on the hourly grid.
+  # - Mid-week out-of-band reboot (`0 -> 1` for 5d, then weekly `cleanup dup`
+  #   returns it to `0`) stays quiet because the prior 0 remains inside [9d].
+  # - Broken cleanup (`0` for 24h, `1` for 7d, a brief reboot scrape gap `_`,
+  #   then `2` thereafter) stays quiet until the 24h zero leaves the half-open
+  #   (t-9d, t] window at 240h (entering pending there), then fires past
+  #   for: 1h at 241h with the live count (2, not the min 1) and clears
+  #   immediately once republished as 0.
+  - interval: 5m
+    name: untagged snapshots ride out a mid-week reboot and alert after a full cycle
+    input_series:
+      # 0 for 24h (t=0..24h = 289 samples: 0x288), 1 for 120h (5d = 1440), then 0.
+      - series: 'autoupdate_snapshots_untagged{job="node",instance="solar:9100"}'
+        values: "0x288 1x1440 0x1500"
+      # 0 for 24h (last 0 at 24h00m = sample 288 -> 0x288), 1 for 7d (2016),
+      # 15m reboot gap (_ _ _), 2 through 259h (800), then cleared to 0.
+      - series: 'autoupdate_snapshots_untagged{job="node",instance="rogue-trader:9100"}'
+        values: "0x288 1x2016 _ _ _ 2x800 0x100"
+    alert_rule_test:
+      # Mid-week transient never alerts while > 0.
+      - eval_time: 140h
+        alertname: AutoupdateSnapshotsUntagged
+        exp_alerts: []
+      # Last 0 on rogue-trader was at 24h00m, so at 240h00m the half-open
+      # (24h, 240h] range first goes > 0 and the rule enters pending (inside for: 1h).
+      - eval_time: 240h
+        alertname: AutoupdateSnapshotsUntagged
+        exp_alerts: []
+      # Past 9d + for: 1h: fires with the live value (2), not min_over_time (1).
+      - eval_time: 241h
+        alertname: AutoupdateSnapshotsUntagged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: rogue-trader:9100
+            exp_annotations:
+              summary: "2 untagged root snapshot(s) on rogue-trader:9100"
+              description: >-
+                rogue-trader:9100 has had 2 numbered root snapshot(s) older than the
+                previous-booted snapshot with no snapper cleanup algorithm across a full
+                update cycle — snapper will never prune them. Inspect with
+                `snapper list --disable-used-space`, tag tracked ones with
+                `transactional-update cleanup` (or `snapper modify -c number <ids>` for
+                untracked snapshots), then re-run `autoupdate-cleanup.sh` to republish, or
+                this stands until the next boot rewrites the metric.
+      # Repaired and republished as 0 (at sample 3110 = 259h10m): clears immediately.
+      - eval_time: 260h
+        alertname: AutoupdateSnapshotsUntagged
         exp_alerts: []

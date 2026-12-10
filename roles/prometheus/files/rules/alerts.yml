@@ -1382,6 +1382,42 @@ groups:
             `autoupdate-cleanup.sh` to republish, or this stands until that host's next
             weekly update rewrites the metric.
 
+      # MicroOS snapshot pruning hygiene. Since transactional-update 6.2.0, new
+      # snapshots carry no snapper cleanup algorithm until `cleanup` marks them on
+      # the next cycle, so without `cleanup` every weekly snapshot accumulates for
+      # ever. autoupdate-cleanup.service publishes autoupdate_snapshots_untagged
+      # at boot counting only numbered root snapshots older than the
+      # previous-booted snapshot whose cleanup column is empty — sparing the
+      # previous-booted snapshot and the update's own 1-2 snapshots, which are
+      # legitimately untagged until the following week's `cleanup dup`.
+      #
+      # min_over_time(...[9d]) > 0 waits out one weekly update cycle (matching
+      # AutoupdateOverdue) so an out-of-band mid-week `transactional-update` +
+      # reboot — such as an Ansible package install or AutoupdatePackagesUncleaned's
+      # own MicroOS remediation, neither of which runs `cleanup` — does not page
+      # before the next weekly `cleanup dup` clears it. Reading the window from
+      # the TSDB rather than a multi-day `for:` survives both hosts' weekly
+      # reboots (like UnifiFirmwareUpdatePending), fires in 1h if already broken
+      # with no prior 0 in history, preserves the live count in $value via the
+      # leading selector, and resolves immediately once 0 is republished.
+      - alert: AutoupdateSnapshotsUntagged
+        expr: >-
+          autoupdate_snapshots_untagged > 0
+          and min_over_time(autoupdate_snapshots_untagged[9d]) > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} untagged root snapshot(s) on {{ $labels.instance }}"
+          description: >-
+            {{ $labels.instance }} has had {{ $value }} numbered root snapshot(s) older
+            than the previous-booted snapshot with no snapper cleanup algorithm across
+            a full update cycle — snapper will never prune them. Inspect with
+            `snapper list --disable-used-space`, tag tracked ones with
+            `transactional-update cleanup` (or `snapper modify -c number <ids>` for
+            untracked snapshots), then re-run `autoupdate-cleanup.sh` to republish, or
+            this stands until the next boot rewrites the metric.
+
       # WordPress auto-applies minor core releases (and any plugins or themes the
       # operator opted into) on its own twice-daily cadence; the 24h for: plus the
       # six-hourly check keeps the gauge fresh enough that those clear first, so
