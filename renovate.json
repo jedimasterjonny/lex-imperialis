@@ -2,6 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:best-practices",
+    "helpers:pinGitHubActionDigestsToSemver",
     ":automergeMinor",
     ":automergeDigest",
     ":enablePreCommit",
@@ -140,14 +141,20 @@
       "automerge": true
     },
     {
-      "description": "Renovate reads no releaseTimestamp for a digest (renovate#38656), and minimumReleaseAgeBehaviour defaults to timestamp-required, so these park forever on a stability-days check no elapsed time clears. Sets no automerge, so the cadvisor/caddy rule below still holds.",
+      "description": "Renovate reads no releaseTimestamp for a digest (renovate#38656), and minimumReleaseAgeBehaviour defaults to timestamp-required, so these park forever on a stability-days check no elapsed time clears. Sets no automerge, so the automerge-off rules below still hold.",
       "matchUpdateTypes": ["digest", "pinDigest"],
       "minimumReleaseAge": null
     },
     {
-      "description": "No registry read here returns a releaseTimestamp, so a container version bump parks the same way. The rule above covers digests on the other datasources, where the github-actions pins live.",
+      "description": "No registry read here returns a releaseTimestamp, so a container version bump parks the same way. The rule above covers digests on the other datasources, where the github-actions and frozen pre-commit pins live.",
       "matchDatasources": ["docker"],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Block force-pushed or re-pointed Git tags on GitHub Actions and frozen pre-commit hooks from automerging with zero cooldown, leaving Docker digest rebuilds unaffected.",
+      "matchDatasources": ["github-tags"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": false
     },
     {
       "description": "No unattended bump where a compromised image reads the host or fronts the internet. cadvisor runs as root with a read-only bind of the whole host filesystem; caddy terminates TLS for the public sites, holds the Cloudflare API token, and alone publishes 80/443. node_exporter is deliberately absent: it mounts the host D-Bus system bus, but runs as an unprivileged uid systemd refuses StartTransientUnit, and its molecule verify asserts that user. Must stay after the pinDigest rule — later rules win, and flatten reapplies packageRules after the update-type presets, so this has the last word.",
@@ -158,9 +165,40 @@
       "automerge": false
     },
     {
+      "description": "Public WordPress stack stays off automerge: wordpress serves internet traffic (covers both the web and cli tags), mariadb is stateful with MARIADB_AUTO_UPGRADE and restarts wordpress via Requires= (co-bumped in docs/disaster-recovery.md), and valkey is its object cache.",
+      "matchPackageNames": [
+        "docker.io/library/wordpress",
+        "docker.io/library/mariadb",
+        "docker.io/valkey/valkey"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Batch wordpress web and cli bumps into one weekly review PR.",
+      "matchPackageNames": ["docker.io/library/wordpress"],
+      "groupName": "wordpress",
+      "schedule": ["before 5am on monday"]
+    },
+    {
       "description": "arbites installs this ansible and applies the fleet as root, so an unattended bump is unread root code on every host. Hashing the pin would not help: pip's hash mode is per-invocation, so it would force a hashed closure onto requirements-dev.txt too.",
       "matchPackageNames": ["ansible"],
       "automerge": false
+    },
+    {
+      "description": "Require human review on actions handling GCP WIF credentials, contents:write App tokens, or CLAUDE_OAUTH_TOKEN.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": [
+        "google-github-actions/auth",
+        "actions/create-github-app-token",
+        "anthropics/claude-code-action"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Releases near-daily; batch into one weekly review PR.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["anthropics/claude-code-action"],
+      "schedule": ["before 5am on monday"]
     },
     {
       "description": "linuxserver images carry legacy build-number, two-part and four-part tags that docker versioning reads as upgrades; their releases are strict semver.",
@@ -184,6 +222,12 @@
       "automergeSchedule": ["after 2am and before 6am"],
       "platformAutomerge": false,
       "rebaseWhen": "conflicted"
+    },
+    {
+      "description": "Holds NET_ADMIN, VPN config, and root /custom-cont-init.d/10-killswitch, and owns the shared arr netns (PartOf bounces the joiners). groupName null pulls it out of arr containers so it never automerges with the media apps.",
+      "matchPackageNames": ["lscr.io/linuxserver/wireguard"],
+      "groupName": null,
+      "automerge": false
     },
     {
       "description": "google and google-beta release in lockstep, so two PRs are the same bump twice. matchDatasources keeps this off google-github-actions/auth.",
