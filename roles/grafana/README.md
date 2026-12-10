@@ -50,7 +50,7 @@ non-root as its own user (472) on an unprivileged port, so it adds none back.
   **First-init only**: it is read when Grafana creates the admin user, so setting
   it later re-renders the env file and restarts the container while the running
   instance keeps the password it already has. Changing a live one also needs
-  `podman exec grafana grafana cli admin reset-admin-password <new>`.
+  the `grafana cli` reset in [`docs/secret-rotation.md`](../../docs/secret-rotation.md).
 - `grafana_domain` — vhost domain; follows `caddy_domain`.
 
 The image (`grafana_image`) is pinned by digest and each dashboard revision
