@@ -291,9 +291,33 @@
         - .vault_pass
       become: true
 
+    # Seed sentinel apply-metrics files ahead of the unchanged-HEAD, paused and
+    # ExecCondition runs below so we can assert none of those non-apply ticks
+    # overwrite or delete them.
+    - name: Seed sentinel apply-metrics files before non-apply runs
+      ansible.builtin.copy:
+        content: "# sentinel\n"
+        dest: "{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - "{{ arbites_full_apply_metric_file }}"
+        - "{{ arbites_fast_apply_metric_file }}"
+      become: true
+
     - name: Run the reconcile script with HEAD unchanged
       ansible.builtin.command: "{{ arbites_script }}"
       register: arbites_unchanged
+      changed_when: false
+      become: true
+
+    # Mirror ExecStopPost right after the idle run (before the paused run's
+    # startup cleanup could clear an accidental handoff).
+    - name: Run the metric hook after the unchanged-HEAD reconcile
+      ansible.builtin.command: "{{ arbites_metric_script }}"
+      environment:
+        SERVICE_RESULT: success
       changed_when: false
       become: true
 
@@ -363,14 +387,29 @@
       failed_when: false
       become: true
 
+    - name: Read the apply-metrics sentinels after idle, paused and ExecCondition runs
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ arbites_full_apply_metric_file }}"
+        - "{{ arbites_fast_apply_metric_file }}"
+      register: arbites_apply_sentinels
+      # The assert below reports a missing sentinel; failing here would strand the pause flag.
+      failed_when: false
+      become: true
+
     # Cleared before the assert, not after it: the flag is the one mutation this
     # verify would otherwise leave behind, and it short-circuits the
     # unchanged-HEAD arm above, so a re-run against the same instance would fail
-    # there rather than here.
-    - name: Clear the pause flag
+    # there rather than here. Remove the sentinel metric files beside it.
+    - name: Clear the pause flag and sentinel apply-metrics files
       ansible.builtin.file:
-        path: "{{ arbites_pause_flag }}"
+        path: "{{ item }}"
         state: absent
+      loop:
+        - "{{ arbites_pause_flag }}"
+        - "{{ arbites_full_apply_metric_file }}"
+        - "{{ arbites_fast_apply_metric_file }}"
       become: true
 
     - name: The pause flag short-circuits the reconcile to a clean no-op
@@ -390,3 +429,312 @@
           the ExecCondition does not skip, as a success, just while autoupdate runs:
           {{ arbites_condition.results | map(attribute='stdout_lines') | to_json }}
         quiet: true
+
+    - name: Idle, paused and ExecCondition ticks leave both apply-metrics files untouched
+      ansible.builtin.assert:
+        that:
+          - not (item.failed | default(false))
+          - "(item.content | default('') | b64decode) == '# sentinel\n'"
+        fail_msg: "a non-apply tick overwrote or deleted {{ item.item }}"
+        quiet: true
+      loop: "{{ arbites_apply_sentinels.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # Drive the real rendered reconcile script end-to-end in a scratch harness
+    # (local bare git remote + stubbed bin/ and venv/) so every apply path —
+    # full after fast-path fallback, fast, record-only, autoupdate hold, failed
+    # full, and early failure — is exercised without mutating the container.
+    - name: Exercise the reconcile script's apply-metrics paths end-to-end
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          trap 'echo "apply-metrics harness failed at line $LINENO" >&2' ERR
+
+          mkdir -p "$tmp/state" "$tmp/textfile" "$tmp/state/venv/bin"
+          cat >"$tmp/state/venv/bin/ansible" <<EOF
+          #!/bin/bash
+          if [ -e "$tmp/autoupdate-busy" ]; then
+              echo '{"plays":[{"tasks":[{"hosts":{"solar":{"stdout":"active"}}}]}]}'
+          else
+              echo '{"plays":[{"tasks":[{"hosts":{}}]}]}'
+          fi
+          EOF
+          cat >"$tmp/state/venv/bin/pip" <<'EOF'
+          #!/bin/bash
+          exit 0
+          EOF
+          chmod +x "$tmp/state/venv/bin/ansible" "$tmp/state/venv/bin/pip"
+
+          git init --bare -b {{ arbites_branch }} "$tmp/origin.git" >/dev/null
+          git clone "$tmp/origin.git" "$tmp/work" >/dev/null 2>&1
+          git -C "$tmp/work" config user.email test@example.invalid
+          git -C "$tmp/work" config user.name test
+          mkdir -p "$tmp/work/bin"
+          touch "$tmp/work/requirements.txt"
+
+          cat >"$tmp/work/bin/apply-paths.sh" <<EOF
+          #!/bin/bash
+          [ ! -e "$tmp/inert" ] && echo "roles/solar/tasks/main.yml"
+          exit 0
+          EOF
+          cat >"$tmp/work/bin/container-refresh.sh" <<EOF
+          #!/bin/bash
+          if [ -e "$tmp/fast-ok" ]; then
+              echo "container-refresh: bumped"
+              exit 0
+          fi
+          # Simulate a failed fast path that printed a recap before aborting.
+          echo "PLAY RECAP *********************************************************************"
+          echo "solar                      : ok=1    changed=99   unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   "
+          exit 1
+          EOF
+          cat >"$tmp/work/bin/fleet-apply.sh" <<EOF
+          #!/bin/bash
+          [ "\$(stat -c %a "$tmp/state/apply.log")" = "600" ] || exit 99
+          if [ -e "$tmp/full-early-fail" ]; then
+              echo "fleet-apply.sh: no hosts in the inventory" >&2
+              exit 1
+          fi
+          echo "[this_host] --- before"
+          echo "[this_host] +++ after"
+          echo "[this_host] +PLAY RECAP *********************************************************************"
+          echo "[this_host] +solar                      : ok=1    changed=77   unreachable=0    failed=0    skipped=0    rescued=0    ignored=0"
+          echo "[solar] PLAY RECAP *********************************************************************"
+          echo ""
+          echo "[auspex] TASK [common : check] *********************************************************"
+          if [ -e "$tmp/full-fail" ]; then
+              echo "[solar] solar                      : ok=40   changed=1    unreachable=0    failed=1    skipped=2    rescued=0    ignored=0   "
+              echo "[auspex] PLAY RECAP *********************************************************************"
+              echo "[auspex] auspex                     : ok=0    changed=0    unreachable=1    failed=0    skipped=0    rescued=0    ignored=0   "
+              echo "[rogue-trader] PLAY RECAP *********************************************************************"
+              echo "[rogue-trader] rogue-trader               : ok=50   changed=0    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   "
+              echo "[this_host] PLAY RECAP *********************************************************************"
+              echo "[this_host] this_host                  : ok=60   changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   "
+              exit 2
+          fi
+          echo "[solar] solar                      : ok=150  changed=2    unreachable=0    failed=0    skipped=12   rescued=0    ignored=0   "
+          echo "[auspex] PLAY RECAP *********************************************************************"
+          echo "[auspex] auspex                     : ok=88   changed=0    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   "
+          echo "[rogue-trader] PLAY RECAP *********************************************************************"
+          echo "[rogue-trader] rogue-trader               : ok=95   changed=0    unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   "
+          echo "[this_host] PLAY RECAP *********************************************************************"
+          printf '[this_host] \033[0;33mthis_host\033[0m : \033[0;32mok=110\033[0m '
+          printf '\033[0;33mchanged=1\033[0m unreachable=0 failed=0 skipped=8 rescued=0 ignored=0\n'
+          exit 0
+          EOF
+          chmod +x "$tmp/work/bin/"*.sh
+          git -C "$tmp/work" add -A
+          git -C "$tmp/work" commit -q -m "seed"
+          git -C "$tmp/work" push -q origin {{ arbites_branch }}
+          c1="$(git -C "$tmp/work" rev-parse HEAD)"
+
+          git clone "$tmp/origin.git" "$tmp/state/repo" >/dev/null 2>&1
+          echo "$c1" >"$tmp/state/last-applied-sha"
+
+          sed -e "s|{{ arbites_state_dir }}|$tmp/state|g" \
+              -e "s|{{ arbites_textfile_dir }}|$tmp/textfile|g" \
+              {{ arbites_script }} >"$tmp/arbites.sh"
+          sed -e "s|{{ arbites_state_dir }}|$tmp/state|g" \
+              -e "s|{{ arbites_textfile_dir }}|$tmp/textfile|g" \
+              {{ arbites_metric_script }} >"$tmp/arbites-metric.sh"
+          chmod +x "$tmp/arbites.sh" "$tmp/arbites-metric.sh"
+          run_prom="$tmp/textfile/arbites.prom"
+          full_prom="$tmp/textfile/arbites-apply-full.prom"
+          fast_prom="$tmp/textfile/arbites-apply-fast.prom"
+
+          # Mirror systemd: run ExecStart then ExecStopPost with SERVICE_RESULT,
+          # returning ExecStart's exact exit code (failing loudly if the hook fails).
+          run_tick() {
+              local rc=0 result=success
+              "$tmp/arbites.sh" || rc=$?
+              [ "$rc" -eq 0 ] || result=exit-code
+              SERVICE_RESULT="$result" "$tmp/arbites-metric.sh" || return 98
+              return "$rc"
+          }
+
+          advance() {
+              echo "$1" >>"$tmp/work/marker"
+              git -C "$tmp/work" add marker
+              git -C "$tmp/work" commit -q -m "$1"
+              git -C "$tmp/work" push -q origin {{ arbites_branch }}
+              git -C "$tmp/work" rev-parse HEAD
+          }
+
+          assert_valid_prom() {
+              local f=$1
+              [ "$(stat -c %a "$f")" = "644" ]
+              ! grep -vE '^(# (HELP|TYPE) [a-z_]+ |[a-z_]+(\{host="[A-Za-z0-9._-]+"\})? [0-9]+$)' "$f"
+          }
+
+          # 1. Full apply after failed fast-path fallback: live --diff streams,
+          # interleaved sharded output + ANSI codes parse cleanly, decoys ignored.
+          c2="$(advance full)"
+          out="$(run_tick)"
+          grep -q '^\[this_host\] +++ after$' <<<"$out"
+          [ "$(cat "$tmp/state/last-applied-sha")" = "$c2" ]
+          [ ! -e "$tmp/state/apply-incomplete" ]
+          [ ! -e "$tmp/state/apply-state" ]
+          [ ! -e "$tmp/state/apply.log" ]
+          [ ! -e "$fast_prom" ]
+          [ -z "$(find "$tmp/textfile" -name '.arbites*.prom.*')" ]
+          grep -qx 'arbites_success 1' "$run_prom"
+          assert_valid_prom "$full_prom"
+          grep -qx 'arbites_last_full_apply_success 1' "$full_prom"
+          grep -qE '^arbites_last_full_apply_duration_seconds [0-9]+$' "$full_prom"
+          grep -qE '^arbites_last_full_apply_timestamp_seconds [0-9]+$' "$full_prom"
+          grep -qx 'arbites_last_full_apply_changed{host="auspex"} 0' "$full_prom"
+          grep -qx 'arbites_last_full_apply_changed{host="rogue-trader"} 0' "$full_prom"
+          grep -qx 'arbites_last_full_apply_changed{host="solar"} 2' "$full_prom"
+          grep -qx 'arbites_last_full_apply_changed{host="this_host"} 1' "$full_prom"
+          cp "$full_prom" "$tmp/full.prom"
+
+          # 2. Fast apply writes arbites-apply-fast.prom without touching full.
+          c3="$(advance fast)"
+          touch "$tmp/fast-ok"
+          out="$(run_tick)"
+          grep -q 'container-refresh: bumped' <<<"$out"
+          [ "$(cat "$tmp/state/last-applied-sha")" = "$c3" ]
+          [ ! -e "$tmp/state/apply-incomplete" ]
+          [ ! -e "$tmp/state/apply-state" ]
+          [ -z "$(find "$tmp/textfile" -name '.arbites*.prom.*')" ]
+          assert_valid_prom "$fast_prom"
+          grep -qE '^arbites_last_fast_apply_duration_seconds [0-9]+$' "$fast_prom"
+          grep -qE '^arbites_last_fast_apply_timestamp_seconds [0-9]+$' "$fast_prom"
+          cmp -s "$tmp/full.prom" "$full_prom"
+          cp "$fast_prom" "$tmp/fast.prom"
+          rm -f "$tmp/fast-ok"
+
+          # 2b. Unchanged-HEAD (idle) tick must not touch either apply metric file.
+          run_tick >/dev/null
+          cmp -s "$tmp/full.prom" "$full_prom"
+          cmp -s "$tmp/fast.prom" "$fast_prom"
+
+          # 3. Record-only (inert) range must not touch either apply metric file.
+          c4="$(advance inert)"
+          touch "$tmp/inert"
+          run_tick >/dev/null
+          [ "$(cat "$tmp/state/last-applied-sha")" = "$c4" ]
+          cmp -s "$tmp/full.prom" "$full_prom"
+          cmp -s "$tmp/fast.prom" "$fast_prom"
+          rm -f "$tmp/inert"
+
+          # 4. Autoupdate-held cycle must not touch either apply metric file.
+          advance held >/dev/null
+          touch "$tmp/autoupdate-busy"
+          run_tick >/dev/null
+          [ "$(cat "$tmp/state/last-applied-sha")" = "$c4" ]
+          cmp -s "$tmp/full.prom" "$full_prom"
+          cmp -s "$tmp/fast.prom" "$fast_prom"
+          rm -f "$tmp/autoupdate-busy"
+
+          # 5. Failed full apply: preserves exact non-zero exit code, leaves
+          # last-applied-sha and apply-incomplete intact, records success=0 with
+          # duration/timestamp and omits changed samples, leaving fast intact.
+          touch "$tmp/full-fail"
+          rc=0
+          run_tick >/dev/null || rc=$?
+          [ "$rc" -eq 2 ]
+          [ "$(cat "$tmp/state/last-applied-sha")" = "$c4" ]
+          [ -e "$tmp/state/apply-incomplete" ]
+          [ ! -e "$tmp/state/apply-state" ]
+          [ ! -e "$tmp/state/apply.log" ]
+          grep -qx 'arbites_success 0' "$run_prom"
+          assert_valid_prom "$full_prom"
+          grep -qx 'arbites_last_full_apply_success 0' "$full_prom"
+          grep -qE '^arbites_last_full_apply_duration_seconds [0-9]+$' "$full_prom"
+          grep -qE '^arbites_last_full_apply_timestamp_seconds [0-9]+$' "$full_prom"
+          ! grep -q '^arbites_last_full_apply_changed{' "$full_prom"
+          cmp -s "$tmp/fast.prom" "$fast_prom"
+          rm -f "$tmp/full-fail"
+
+          # 6. Killed/timed-out stalled full apply: ExecStopPost still records
+          # success=0 and the elapsed duration and cleans up handoff files.
+          now="$(date +%s)"
+          printf 'full %s\n' "$((now - 42))" >"$tmp/state/apply-state"
+          echo "partial" >"$tmp/state/apply.log"
+          SERVICE_RESULT=signal "$tmp/arbites-metric.sh"
+          [ ! -e "$tmp/state/apply-state" ]
+          [ ! -e "$tmp/state/apply.log" ]
+          grep -qx 'arbites_success 0' "$run_prom"
+          assert_valid_prom "$full_prom"
+          grep -qx 'arbites_last_full_apply_success 0' "$full_prom"
+          dur="$(awk '$1 == "arbites_last_full_apply_duration_seconds" {print $2}' "$full_prom")"
+          [ "$dur" -ge 42 ]
+          ! grep -q '^arbites_last_full_apply_changed{' "$full_prom"
+          cp "$full_prom" "$tmp/killed.prom"
+
+          # 7. exec-condition skips ExecStart: a stale handoff from a power loss
+          # must not overwrite either apply metric file.
+          printf 'fast %s\n' "$((now - 123))" >"$tmp/state/apply-state"
+          SERVICE_RESULT=exec-condition "$tmp/arbites-metric.sh"
+          grep -qx 'arbites_success 1' "$run_prom"
+          cmp -s "$tmp/killed.prom" "$full_prom"
+          cmp -s "$tmp/fast.prom" "$fast_prom"
+          [ -e "$tmp/state/apply-state" ]
+          rm -f "$tmp/state/apply-state"
+
+          # 8. Early failure before any PLAY RECAP: preserves exit code, writes
+          # valid failure metrics with zero changed samples and no malformed lines.
+          rm -f "$full_prom"
+          touch "$tmp/full-early-fail"
+          rc=0
+          run_tick >/dev/null 2>&1 || rc=$?
+          [ "$rc" -eq 1 ]
+          [ ! -e "$tmp/state/apply-state" ]
+          [ ! -e "$tmp/state/apply.log" ]
+          assert_valid_prom "$full_prom"
+          grep -qx 'arbites_last_full_apply_success 0' "$full_prom"
+          ! grep -q '^arbites_last_full_apply_changed{' "$full_prom"
+          rm -f "$tmp/full-early-fail"
+
+          # 9. run_captured preserves command exit status, handles an empty
+          # log_file, and removes a partial log when tee fails without failing a
+          # clean apply.
+          source <(sed -n '/^run_captured() {/,/^}/p' {{ arbites_script }})
+          streamed="$(run_captured "" echo "direct-line")"
+          [ "$streamed" = "direct-line" ]
+          mkdir -p "$tmp/stubbin"
+          cat >"$tmp/stubbin/tee" <<'EOF'
+          #!/bin/bash
+          echo "partial" >"$1"
+          cat
+          exit 1
+          EOF
+          chmod +x "$tmp/stubbin/tee"
+          streamed="$(PATH="$tmp/stubbin:$PATH" run_captured "$tmp/partial.log" echo "live-line" 2>/dev/null)"
+          [ "$streamed" = "live-line" ]
+          [ ! -e "$tmp/partial.log" ]
+          rc=0
+          run_captured "$tmp/ok.log" bash -c 'exit 7' || rc=$?
+          [ "$rc" -eq 7 ]
+
+          # 10. Real ansible-playbook from the installed venv, sharded with
+          # fleet-apply.sh's `[host] ` prefix, parses cleanly through
+          # arbites-metric.sh (guards against upstream PLAY RECAP drift).
+          cat >"$tmp/real.yml" <<'EOF'
+          ---
+          - name: Real recap probe
+            hosts: localhost
+            connection: local
+            gather_facts: false
+            tasks:
+              - name: Unchanged task
+                ansible.builtin.debug:
+                  msg: ok
+              - name: Changed task
+                ansible.builtin.command: "true"
+                changed_when: true
+          EOF
+          {{ arbites_venv_dir }}/bin/ansible-playbook -i localhost, "$tmp/real.yml" 2>&1 \
+              | sed -u '/./s/^/[localhost] /' >"$tmp/state/apply.log"
+          printf 'full %s\n' "$(date +%s)" >"$tmp/state/apply-state"
+          SERVICE_RESULT=success "$tmp/arbites-metric.sh"
+          assert_valid_prom "$full_prom"
+          grep -qx 'arbites_last_full_apply_success 1' "$full_prom"
+          grep -qx 'arbites_last_full_apply_changed{host="localhost"} 1' "$full_prom"
+        executable: /bin/bash
+      changed_when: false
+      become: true

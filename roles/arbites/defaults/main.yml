@@ -44,12 +44,17 @@ arbites_host_key_checking: true
 arbites_script: /usr/local/sbin/arbites.sh
 arbites_metric_script: /usr/local/sbin/arbites-metric.sh
 
-# node_exporter textfile-collector directory the outcome metric is written to.
-# Must match the node_exporter role's node_exporter_textfile_directory so
-# Prometheus scrapes what this writes; the file path is derived once for the
-# metric hook that writes it and the scenario that reads it back.
+# node_exporter textfile-collector directory the reconcile metrics are written
+# to (arbites.prom for the ExecStopPost outcome written on every tick,
+# arbites-apply-full.prom for full fleet applies, arbites-apply-fast.prom for
+# container fast-path applies). Must match the node_exporter role's
+# node_exporter_textfile_directory so Prometheus scrapes what this writes; each
+# path is derived once for the script that writes it and the scenario that reads
+# it back.
 arbites_textfile_dir: /var/lib/node_exporter/textfile_collector
 arbites_metric_file: "{{ arbites_textfile_dir }}/arbites.prom"
+arbites_full_apply_metric_file: "{{ arbites_textfile_dir }}/arbites-apply-full.prom"
+arbites_fast_apply_metric_file: "{{ arbites_textfile_dir }}/arbites-apply-fast.prom"
 
 # Reconcile cadence. Every 15 min with a 2 min jitter: the unchanged-HEAD
 # short-circuit makes an idle run near-free, so a merge reaches the fleet within
@@ -72,6 +77,11 @@ arbites_github_repo: "{{ arbites_clone_url | regex_replace('^https://github\\.co
 # Carries the in-flight deployment's id from the reconcile script to the
 # ExecStopPost hook that posts its final state.
 arbites_deployment_id_file: "{{ arbites_state_dir }}/deployment-id"
+# Carries the in-flight apply's mode and start epoch (plus 0600 full-apply
+# stdout capture) from the reconcile script to the ExecStopPost hook that
+# publishes arbites-apply-full.prom and arbites-apply-fast.prom.
+arbites_apply_state_file: "{{ arbites_state_dir }}/apply-state"
+arbites_apply_log_file: "{{ arbites_state_dir }}/apply.log"
 # The token reaches both scripts through this 0600 EnvironmentFile — never the
 # world-readable unit, never the 0755 scripts.
 arbites_env_file: "{{ arbites_config_dir }}/env"
