@@ -145,6 +145,20 @@
       - name: photos-backup
         folders:
           - /scriptorum/photos
+    # mdraid arrays expected on administratum, as the hourly nas-raid probe
+    # compares /proc/mdstat against. Every array the NAS reports (declared or
+    # not) is watched against mdstat's own active < total; this list catches a
+    # vanished array, and the override below covers DSM's chassis-wide root and
+    # swap mirrors (md0, md1), which read [4/3] [UUU_] when healthy on a 4-bay
+    # NAS with 3 populated bays. Remove the override if Bay 4 is populated.
+    offsite_mirror_raid_arrays:
+      - md0
+      - md1
+      - md2
+      - md3
+    offsite_mirror_raid_expected_active:
+      md0: 3
+      md1: 3
     # The containers the R2 bucket must hold, one per Hyper Backup task, and the
     # set R2MirrorContainerMissing measures it against. `prefix` is the target
     # directory each task writes under. The photo library is not copied to R2.
