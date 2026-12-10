@@ -1,9 +1,5 @@
 [Unit]
 Description=cAdvisor container metrics exporter
-{% if cadvisor_after %}
-Wants={{ cadvisor_after }}
-After={{ cadvisor_after }}
-{% endif %}
 
 [Container]
 ContainerName=cadvisor

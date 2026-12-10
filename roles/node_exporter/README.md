@@ -27,13 +27,6 @@ private IP (e.g. a WireGuard address) so the exporter never listens on its
 public interface; pair that with a source-scoped `firewalld` rule. Opening
 `9100/tcp` for the scraper is the playbook's job, not the role's.
 
-When that address belongs to a VPN interface, set `node_exporter_after` to a
-unit that waits for it (e.g. `NetworkManager-wait-online.service`) so the
-exporter starts after the interface and the bind can't race the address at boot.
-A LAN address needs nothing here:
-`common` holds `network-online.target` until the default connection's IPv4
-address is configured (`common_online_requires_ipv4`).
-
 ## Textfile collector
 
 The role creates `node_exporter_textfile_directory` (default
