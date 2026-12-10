@@ -72,9 +72,10 @@ old one, with Ansible reporting changed and nothing detecting the divergence
 re-key is neither). Where the tunnel is not up, the reload's autoconnect brings
 it up with the new profile already in force, so the activation is skipped.
 
-Activation flaps the interface, so a rotation driven over this tunnel re-keys
-the path it is running on, and a key the peer does not yet accept does not come
-back. Rotate at the host's public address, as `docs/secret-rotation.md` has it.
+Activation flaps the interface, so an apply that changes the key re-keys the
+path it is running on, and a key the peer does not yet accept does not come
+back. Rotate with the key live at runtime before the apply, as
+`docs/secret-rotation.md` has it.
 
 ## DNS priority
 
