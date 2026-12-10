@@ -171,6 +171,8 @@ the main checkout.
 | `probes` | episode starts clustered within 2 minutes: many targets at once is a shared cause (gateway, DNS); one target alone is that service |
 | `fs` | free space now against the window start, one line per filesystem |
 | `restarts` | every container start a scrape saw; match them to arbites applies and the schedule before calling them crashes |
+| `shmem` | `node_memory_Shmem_bytes` now, window peak, `>= 1 GiB` episodes and swap beside it — catches wedged tmpfs sessions (such as `/transcode`, which cAdvisor does not report) pushing a host into swap |
+| `airtime` | external radio airtime (`total - rx - tx`) by AP, radio and serving channel, plus a Europe/London hour-of-day breakdown for elevated or active 2.4 GHz radios; checks `unpoller_prometheus_cache_age_seconds` first — catches diurnal emitters and channel-move regressions |
 
 The scripts don't cover everything, so query the rest by hand:
 
@@ -188,8 +190,8 @@ The scripts don't cover everything, so query the rest by hand:
 
 What to query:
 
-- **Memory and load:** minimum memory available, swap peak, OOM kills,
-  iowait and PSI peaks, and when they happened.
+- **Memory and load:** minimum memory available, OOM kills, iowait and PSI
+  peaks, and when they happened (`shmem` already covers `Shmem` and swap peaks).
 - **Hardware:** temperature maxima, NIC errors and drops, and time-sync status.
 - **Backups:** `home_backup_*`, `offsite_mirror_task_last_success_timestamp_seconds`,
   `offsite_mirror_task_duration_seconds`, and the `r2_mirror_container_bytes`

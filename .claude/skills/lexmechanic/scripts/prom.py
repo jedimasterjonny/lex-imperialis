@@ -3,10 +3,11 @@
 
     prom.py --prom http://auspex:<port> [--since YYYY-MM-DD] REPORT
 
-REPORT is one of: now alerts jobs reboots probes fs restarts. Prometheus keeps
-UTC; everything here prints Europe/London, the clock the fleet, the schedule and
-the operator all use. Range queries are chunked because the API refuses more
-than 11,000 points per series. Output goes through unifi.py's scrub.
+REPORT is one of: now alerts jobs reboots probes fs restarts shmem airtime.
+Prometheus keeps UTC; everything here prints Europe/London, the clock the
+fleet, the schedule and the operator all use. Range queries are chunked because
+the API refuses more than 11,000 points per series. Output goes through
+unifi.py's scrub.
 """
 
 import argparse
@@ -22,8 +23,17 @@ from datetime import datetime, timedelta
 from unifi import DEFAULT_DAYS, LONDON, say, scrub, since
 
 MAX_POINTS = 10_000
+STEP = 60
+EPISODE_GAP = 120
+GIB = 1024**3
 LIST_MOUNTS_UP_TO = 3
 LIST_STARTS_UP_TO = 12
+LIST_EPISODES_UP_TO = 12
+SHMEM_HIGH_GIB = 1.0
+UNPOLLER_STALE_SECONDS = 300
+AIRTIME_HIGH = 0.40
+AIRTIME_DIURNAL_MIN = 0.30
+RADIO_24GHZ = "ng"
 # Labels that identify nothing useful in a report, or that the public-repo habit
 # keeps out of output (addresses, MACs, serials, controller URLs).
 NOISY = {
@@ -48,6 +58,17 @@ LOCAL_FS = (
     "node_filesystem_avail_bytes"
     '{fstype!~"tmpfs|ramfs|overlay|squashfs|vfat|efivarfs|fuse.*"}'
 )
+SWAP_USED = "clamp_min(node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes, 0)"
+RADIO_TOTAL = (
+    "max by (name, radio) (unpoller_device_radio_channel_utilization_total_ratio)"
+)
+RADIO_RX = (
+    "max by (name, radio) (unpoller_device_radio_channel_utilization_receive_ratio)"
+)
+RADIO_TX = (
+    "max by (name, radio) (unpoller_device_radio_channel_utilization_transmit_ratio)"
+)
+RADIO_CHANNEL = "max by (name, radio) (unpoller_device_radio_channel)"
 
 
 class Prom:
@@ -107,9 +128,11 @@ def labels(metric: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in sorted(metric.items()) if k not in NOISY)
 
 
-def clusters(items: list[tuple[float, str]], gap: float) -> list[list[tuple]]:
-    """Group (time, label) pairs in time order, split at gaps over `gap` s."""
-    groups: list[list[tuple]] = []
+def clusters[T](
+    items: list[tuple[float, T]], gap: float
+) -> list[list[tuple[float, T]]]:
+    """Group (time, value) pairs in time order, split at gaps over `gap` s."""
+    groups: list[list[tuple[float, T]]] = []
     for item in sorted(items):
         if groups and item[0] - groups[-1][-1][0] <= gap:
             groups[-1].append(item)
@@ -258,6 +281,260 @@ def report_restarts(p: Prom, a: argparse.Namespace) -> None:
         say(f"{host:14s} {name[:30]:30s} {len(times):3d}  {shown}{more}")
 
 
+def shmem_episodes(
+    samples: list[tuple[float, float]], threshold: float, gap: float = EPISODE_GAP
+) -> list[tuple[float, float, float]]:
+    """Collapse samples at or above `threshold` into (start, end, peak) runs.
+
+    >>> shmem_episodes([(0, 0.5), (60, 1.2), (120, 1.8), (600, 1.1)], 1.0)
+    [(60.0, 120.0, 1.8), (600.0, 600.0, 1.1)]
+    >>> shmem_episodes([(0, 0.5), (60, 0.9)], 1.0)
+    []
+    """
+    runs = clusters([(float(t), float(v)) for t, v in samples if v >= threshold], gap)
+    return [(run[0][0], run[-1][0], max(v for _, v in run)) for run in runs]
+
+
+def by_instance(results: list[dict]) -> dict[str, float]:
+    return {r["metric"]["instance"]: float(r["value"][1]) for r in results}
+
+
+def series_by_instance(results: list[dict]) -> dict[str, list[tuple[float, float]]]:
+    out: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for series in results:
+        if series["values"]:
+            inst = series["metric"]["instance"]
+            out[inst].extend((float(t), float(v)) for t, v in series["values"])
+    return out
+
+
+def report_shmem(p: Prom, a: argparse.Namespace) -> None:
+    now_sh = by_instance(p.query("node_memory_Shmem_bytes"))
+    now_sw = by_instance(p.query(SWAP_USED))
+    sh_series = series_by_instance(
+        p.range("node_memory_Shmem_bytes", a.start, a.end, STEP)
+    )
+    sw_series = series_by_instance(p.range(SWAP_USED, a.start, a.end, STEP))
+    hosts = sorted(set(now_sh) | set(sh_series) | set(now_sw) | set(sw_series))
+    if not hosts:
+        say("no node_memory_Shmem_bytes series in window")
+        return
+    say(f"== shmem & swap per host (GiB; high >= {SHMEM_HIGH_GIB:.1f} GiB)")
+    say(
+        f"{'host':20s} {'shmem now':>9s} {'max (peak time)':27s} "
+        f"{'swap now':>8s} {'max (peak time)':27s} high"
+    )
+    all_eps: list[tuple[str, list[tuple[float, float, float]]]] = []
+    for host in hosts:
+        cur_sh = f"{now_sh[host] / GIB:9.2f}" if host in now_sh else f"{'n/a':>9s}"
+        pts = sh_series.get(host, [])
+        if pts:
+            peak_ts, peak_val = max(pts, key=lambda pt: (pt[1], -pt[0]))
+            peak_sh = f"{peak_val / GIB:5.2f} ({when(peak_ts)})"
+            eps = shmem_episodes(pts, SHMEM_HIGH_GIB * GIB, EPISODE_GAP)
+            hours = sum(e - s + STEP for s, e, _ in eps) / 3600
+            high_s = f"n={len(eps)} {hours:.1f}h" if eps else "-"
+        else:
+            peak_sh, eps, high_s = "n/a", [], "-"
+        cur_sw = f"{now_sw[host] / GIB:8.2f}" if host in now_sw else f"{'n/a':>8s}"
+        sw_pts = sw_series.get(host, [])
+        if sw_pts:
+            sw_ts, sw_val = max(sw_pts, key=lambda pt: (pt[1], -pt[0]))
+            max_sw = (
+                f"{sw_val / GIB:5.2f} ({when(sw_ts)})" if sw_val > 0 else f"{0.0:5.2f}"
+            )
+        else:
+            max_sw = "n/a"
+        say(f"{host:20s} {cur_sh} {peak_sh:27s} {cur_sw} {max_sw:27s} {high_s}")
+        if eps:
+            all_eps.append((host, eps))
+    say(f"== shmem >= {SHMEM_HIGH_GIB:.1f} GiB episodes")
+    if not all_eps:
+        say("none")
+        return
+    for host, eps in all_eps:
+        if len(eps) > LIST_EPISODES_UP_TO:
+            omitted = len(eps) - LIST_EPISODES_UP_TO
+            say(f"{host:20s} ({omitted} earlier episodes omitted)")
+        for start, end, peak in eps[-LIST_EPISODES_UP_TO:]:
+            hours = (end - start + STEP) / 3600
+            say(
+                f"{host:20s} {when(start)} .. {when(end)}  "
+                f"{hours:5.1f}h  peak={peak / GIB:.2f} GiB"
+            )
+
+
+def percentile(ordered: list[float], q: float) -> float:
+    """Linearly interpolated quantile `q` in [0, 1] over non-empty sorted data.
+
+    >>> percentile([0.25], 0.9)
+    0.25
+    >>> percentile([0.0, 0.25, 0.5, 0.75], 0.5)
+    0.375
+    >>> percentile([0.0, 0.25, 0.5, 1.0], 1.0)
+    1.0
+    """
+    pos = q * (len(ordered) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+
+
+def airtime_stats(
+    values: list[float], high: float = AIRTIME_HIGH
+) -> tuple[int, float, float, float, float]:
+    """Return (n, p50, p90, max, high_share) for non-empty ratio samples.
+
+    >>> airtime_stats([0.0, 0.25, 0.5, 0.75, 1.0])
+    (5, 0.5, 0.9, 1.0, 0.6)
+    >>> airtime_stats([0.45])
+    (1, 0.45, 0.45, 0.45, 1.0)
+    """
+    ordered = sorted(values)
+    return (
+        len(ordered),
+        percentile(ordered, 0.5),
+        percentile(ordered, 0.9),
+        ordered[-1],
+        sum(v >= high for v in ordered) / len(ordered),
+    )
+
+
+def external_airtime(
+    total: dict[float, float],
+    rx: dict[float, float],
+    tx: dict[float, float],
+    channel: dict[float, float],
+) -> dict[int | None, list[tuple[float, float]]]:
+    """Split max(0, total - rx - tx) samples by serving channel.
+
+    >>> external_airtime(
+    ...     {0.0: 0.50, 60.0: 0.10, 120.0: 0.60, 180.0: 0.20},
+    ...     {0.0: 0.05, 60.0: 0.08},
+    ...     {0.0: 0.05, 60.0: 0.05},
+    ...     {0.0: 1.0, 60.0: 1.0, 120.0: 6.0},
+    ... )
+    {1: [(0.0, 0.4), (60.0, 0.0)], 6: [(120.0, 0.6)], None: [(180.0, 0.2)]}
+    """
+    by_channel: dict[int | None, list[tuple[float, float]]] = defaultdict(list)
+    for ts, tot in sorted(total.items()):
+        ext = max(0.0, round(tot - rx.get(ts, 0.0) - tx.get(ts, 0.0), 6))
+        chan = round(channel[ts]) if ts in channel else None
+        by_channel[chan].append((ts, ext))
+    return dict(by_channel)
+
+
+def by_london_hour(samples: list[tuple[float, float]]) -> dict[int, list[float]]:
+    """Group (timestamp, value) samples by Europe/London hour of day (0..23).
+
+    >>> by_london_hour([(1704067200.0, 0.1), (1719792000.0, 0.2)])
+    {0: [0.1], 1: [0.2]}
+    """
+    hours: dict[int, list[float]] = defaultdict(list)
+    for ts, val in samples:
+        hours[datetime.fromtimestamp(ts, LONDON).hour].append(val)
+    return dict(hours)
+
+
+def series_by_radio(
+    results: list[dict],
+) -> dict[tuple[str, str], dict[float, float]]:
+    out: dict[tuple[str, str], dict[float, float]] = defaultdict(dict)
+    for series in results:
+        if series["values"]:
+            m = series["metric"]
+            key = (m.get("name", "?"), m.get("radio", "?"))
+            out[key].update((float(t), float(v)) for t, v in series["values"])
+    return out
+
+
+def check_unpoller_cache(p: Prom, a: argparse.Namespace) -> None:
+    rows = p.query("unpoller_prometheus_cache_age_seconds")
+    cur_max = 0.0
+    if not rows:
+        say(
+            "WARNING: unpoller_prometheus_cache_age_seconds absent "
+            "— unpoller may be down"
+        )
+    else:
+        ages = [float(r["value"][1]) for r in rows]
+        cur_max = max(ages)
+        if any(age < 0 for age in ages):
+            say(
+                f"WARNING: unpoller cache has never refreshed (age={min(ages):.0f}s) "
+                "— unpoller_* data may be absent or stale"
+            )
+        elif cur_max > UNPOLLER_STALE_SECONDS:
+            say(
+                f"WARNING: unpoller cache is stale ({cur_max:.0f}s old) "
+                "— unpoller_* series may be frozen"
+            )
+        else:
+            say(f"unpoller cache age: {cur_max:.0f}s")
+    window = f"{max(1, round(a.end - a.start))}s"
+    peak_rows = p.query(
+        f"max_over_time(unpoller_prometheus_cache_age_seconds[{window}])", a.end
+    )
+    if peak_rows:
+        window_max = max(float(r["value"][1]) for r in peak_rows)
+        if window_max > max(UNPOLLER_STALE_SECONDS, cur_max):
+            say(
+                f"WARNING: unpoller cache peaked at {window_max:.0f}s in window "
+                "— some samples may be frozen snapshots"
+            )
+
+
+def fmt_airtime_stats(values: list[float]) -> str:
+    n, p50, p90, peak, high = airtime_stats(values)
+    return (
+        f"{n:7d}  {p50 * 100:5.1f}%  {p90 * 100:5.1f}%  "
+        f"{peak * 100:5.1f}%  {high * 100:5.1f}%"
+    )
+
+
+def report_airtime(p: Prom, a: argparse.Namespace) -> None:
+    check_unpoller_cache(p, a)
+    total = series_by_radio(p.range(RADIO_TOTAL, a.start, a.end, STEP))
+    if not total:
+        say("no unpoller radio airtime series in window")
+        return
+    rx = series_by_radio(p.range(RADIO_RX, a.start, a.end, STEP))
+    tx = series_by_radio(p.range(RADIO_TX, a.start, a.end, STEP))
+    ch = series_by_radio(p.range(RADIO_CHANNEL, a.start, a.end, STEP))
+    high_col = f">={AIRTIME_HIGH * 100:.0f}%"
+    cols = f"{'samples':>7s}  {'p50':>6s}  {'p90':>6s}  {'max':>6s}  {high_col:>6s}"
+    say("== external airtime by AP, radio, channel (total - rx - tx)")
+    say(f"{'ap':20s} {'radio':5s} {'ch':>4s} {cols}  span")
+    diurnal: list[tuple[str, str, str, list[tuple[float, float]]]] = []
+    for key in sorted(total):
+        name, radio = key
+        by_ch = external_airtime(
+            total[key], rx.get(key, {}), tx.get(key, {}), ch.get(key, {})
+        )
+        radio_peak = max(v for pts in by_ch.values() for _, v in pts)
+        elevated = radio_peak >= AIRTIME_DIURNAL_MIN or (
+            radio == RADIO_24GHZ and radio_peak > 0
+        )
+        for chan, pts in sorted(
+            by_ch.items(),
+            key=lambda kv: (kv[1][0][0], -1 if kv[0] is None else kv[0]),
+        ):
+            chan_s = "?" if chan is None else str(chan)
+            vals = [v for _, v in pts]
+            span = f"{when(pts[0][0])} .. {when(pts[-1][0])}"
+            say(f"{name:20s} {radio:5s} {chan_s:>4s} {fmt_airtime_stats(vals)}  {span}")
+            if elevated and not (chan == 0 and max(vals) == 0):
+                diurnal.append((name, radio, chan_s, pts))
+    if not diurnal:
+        say("== diurnal external airtime: none elevated")
+        return
+    for name, radio, chan_s, pts in diurnal:
+        say(f"== diurnal external airtime (Europe/London): {name} {radio} ch={chan_s}")
+        say(f"{'hour':4s} {cols}")
+        for hour, vals in sorted(by_london_hour(pts).items()):
+            say(f"{hour:02d}   {fmt_airtime_stats(vals)}")
+
+
 REPORTS = {
     "now": report_now,
     "alerts": report_alerts,
@@ -266,6 +543,8 @@ REPORTS = {
     "probes": report_probes,
     "fs": report_fs,
     "restarts": report_restarts,
+    "shmem": report_shmem,
+    "airtime": report_airtime,
 }
 
 
