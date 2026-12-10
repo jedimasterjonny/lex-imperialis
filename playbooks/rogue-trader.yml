@@ -82,17 +82,9 @@
     # node_exporter and cadvisor bind the WireGuard address only, so the public
     # interface never exposes them. The scrape rides the WG tunnel but arrives
     # with the LAN source (the router forwards it without NAT), so the ports are
-    # permitted from the LAN subnet. Start the units after the tunnel so the bind
-    # can't race wg0's address at boot. NetworkManager owns the tunnel now, and it
-    # exposes no per-connection unit, so the barrier is the wait-online service:
-    # it holds until every autoconnect profile has reached activated state, which
-    # is address-configured rather than merely link-present. It has to be a unit
-    # that waits on the tunnel, which wg-quick@wg0.service does not:
-    # roles/wireguard_client/README.md, Ordering.
+    # permitted from the LAN subnet.
     node_exporter_listen_address: 192.168.3.4:9100
-    node_exporter_after: NetworkManager-wait-online.service
     cadvisor_listen_ip: 192.168.3.4
-    cadvisor_after: NetworkManager-wait-online.service
     # Home backup after solar (Thu 01:00) and scholam (Thu 02:00), before the
     # off-site mirror (Thu 04:00). rogue-trader already mounts xenos for
     # podman_backup, so no extra NFS setup is needed.

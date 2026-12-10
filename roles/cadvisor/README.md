@@ -50,8 +50,4 @@ keeping `cpu`, `cpuLoad`, `memory`, `network`, `disk`, `diskIO`, and `oom_event`
 pair that with a source-scoped `firewalld` rule. Opening the port for the
 scraper is the playbook's job, not the role's.
 
-When that address belongs to a VPN interface, set `cadvisor_after` to a unit
-that waits for it (e.g. `NetworkManager-wait-online.service`) so cadvisor starts
-after the interface and the bind can't race the address at boot.
-
 The image (`cadvisor_image`) is pinned by digest; renovate bumps it.

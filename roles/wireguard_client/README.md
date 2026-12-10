@@ -98,12 +98,10 @@ mount whose 1 MiB rsize turns a wrong MTU into a stall rather than an error.
 
 ## Ordering
 
-Consumers that bind the tunnel address must be ordered after
-`NetworkManager-wait-online.service`, which waits for autoconnect profiles to
-reach activated state. `wg-quick@<iface>.service` is not that barrier: with no
-`/etc/wireguard/<iface>.conf` it fails to start, and the `Wants=` and `After=`
-that `node_exporter` and `cadvisor` render both tolerate a failed start, so an
-ordering left pointing at it fails open.
+A quadlet that binds the tunnel address needs no ordering of its own: by default
+its unit wants and is ordered after `network-online.target`, which pulls in
+`NetworkManager-wait-online.service`. That returns at NetworkManager's
+startup-complete or its timeout, so the ordering is best-effort.
 
 ## What the container tier cannot test
 

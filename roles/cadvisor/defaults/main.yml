@@ -4,11 +4,6 @@
 cadvisor_listen_ip: ""
 cadvisor_port: 8080
 
-# Units this one must start after (space-separated; becomes Wants= + After=). A
-# host that binds a VPN-interface address sets the interface's unit here so the
-# bind can't race the address at boot. Empty for a host binding every interface.
-cadvisor_after: ""
-
 # cadvisor is heavyweight at its defaults. Poll container stats every 30s rather
 # than the default 1s, drop per-container labels, and disable the high-cardinality
 # collectors the dashboard never reads — keeping cpu, cpuLoad, memory, network,
