@@ -295,6 +295,44 @@ tests:
         alertname: AutoupdatePackagesUncleaned
         exp_alerts: []
 
+  # MicroOS snapshot hygiene, short-horizon half: pins the 1h for: window on the
+  # 5m grid, the negative polarity (0 silent) and immediate resolution when 0 is
+  # republished. The 9d cycle window that rides out a mid-week out-of-band
+  # transactional-update reboot sits in alerts_long_window_test.yml.
+  - interval: 1m
+    name: untagged snapshots older than the previous boot alert, and clear when tagged
+    input_series:
+      - series: 'autoupdate_snapshots_untagged{job="node",instance="rogue-trader:9100"}'
+        values: "2x70 0x50"
+      - series: 'autoupdate_snapshots_untagged{job="node",instance="solar:9100"}'
+        values: "0x120"
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: AutoupdateSnapshotsUntagged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: rogue-trader:9100
+            exp_annotations:
+              summary: "2 untagged root snapshot(s) on rogue-trader:9100"
+              description: >-
+                rogue-trader:9100 has had 2 numbered root snapshot(s) older than the
+                previous-booted snapshot with no snapper cleanup algorithm across a full
+                update cycle — snapper will never prune them. Inspect with
+                `snapper list --disable-used-space`, tag tracked ones with
+                `transactional-update cleanup` (or `snapper modify -c number <ids>` for
+                untracked snapshots), then re-run `autoupdate-cleanup.sh` to republish, or
+                this stands until the next boot rewrites the metric.
+      # Still inside for:, so the case above cannot pass against a shortened window.
+      - eval_time: 55m
+        alertname: AutoupdateSnapshotsUntagged
+        exp_alerts: []
+      # Tagged and republished as zero.
+      - eval_time: 75m
+        alertname: AutoupdateSnapshotsUntagged
+        exp_alerts: []
+
   # FilesystemReadOnly carves out the MicroOS root, which is read-only by design.
   # The carve-out is the kind that silently over-reaches, so all three polarities
   # are named: the state it must ignore, and the two neighbouring states it must
