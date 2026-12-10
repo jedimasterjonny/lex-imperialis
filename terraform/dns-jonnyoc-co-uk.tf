@@ -25,6 +25,7 @@ resource "cloudflare_dns_record" "couk_apex_a" {
   content = "192.0.2.1"
   ttl     = 1
   proxied = true
+  comment = "Placeholder origin; the redirect rule in edge-jonnyoc-co-uk.tf answers at the edge"
 }
 
 resource "cloudflare_dns_record" "couk_www" {
@@ -34,6 +35,7 @@ resource "cloudflare_dns_record" "couk_www" {
   content = "192.0.2.1"
   ttl     = 1
   proxied = true
+  comment = "Placeholder origin; the redirect rule in edge-jonnyoc-co-uk.tf answers at the edge"
 }
 
 # --- Email: Cloudflare Email Routing (SPF + DMARC managed; MX + DKIM are read_only) ---
