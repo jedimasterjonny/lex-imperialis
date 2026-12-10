@@ -123,6 +123,23 @@ instead, so the count describes the snapshot the host is running — after the
 update's reboot and after a hand removal's alike. A count that fails there
 leaves the unit failed, which `SystemdUnitFailed` reports.
 
+The same MicroOS boot run publishes two snapshot hygiene gauges into
+`autoupdate-cleanup.prom`: `autoupdate_snapshots` (numbered root snapshots) and
+`autoupdate_snapshots_untagged` (numbered snapshots older than the
+previous-booted snapshot with an empty snapper `cleanup` column). It queries
+`snapper --csvout --no-headers list --disable-used-space --columns
+number,active,cleanup` so btrfs never starts a quota rescan, and reads the
+newest `LAST_WORKING_SNAPSHOTS` entry below the active snapshot from
+`/var/lib/misc/transactional-update.state` (defaulting to the active snapshot
+when none exists, so a missing state file fails loud). That cutoff spares the
+previous-booted snapshot and the update's 1–2 new snapshots — legitimately
+untagged under `transactional-update >= 6.2.0` until the next `cleanup dup` —
+while catching broken pruning across both normal and `--continue` weeks.
+`AutoupdateSnapshotsUntagged` alerts once `autoupdate_snapshots_untagged > 0`
+has held for 9 d (a weekly cycle plus grace, riding out mid-week out-of-band
+reboots), or after 1 h with no prior `0` in TSDB. Non-transactional hosts
+neither call snapper nor emit either gauge.
+
 The hook is `-`-prefixed for more than the metric's sake: a solver problem in the
 removal must not cost the host its reboot onto the new kernel. A failed removal
 still publishes on openSUSE, where the recount is a separate read; on Debian it
@@ -167,13 +184,14 @@ a `*_success` metric, a `ScheduledJobMetricMissing` roster entry and the paired
 rules behind it — more machinery than a warning-severity gauge over two local
 reads is worth.
 
-rogue-trader is where the transactional arm runs, and the only place that arm's
-command is proven: no molecule tier boots MicroOS, so the scenario pins the
-selector and the update unit's missing cleanup hook against shadowed facts and
-nothing more. The boot unit is asserted absent elsewhere, never installed or
-booted under test, and the cleanup's transactional arm — which only decides not
-to remove — is never rendered under test at all. The
-removal on the other two arms is proven for real: the scenario strands a
-dependency on each platform and asserts the hook uninstalls it. The
-stop-before-mask ordering is no longer unproven either — the Debian platform
-ships both apt timers active, so it exercises the two tasks for real.
+rogue-trader is where the transactional arm runs, and the only place it is
+proven against a real snapshot tree: no molecule tier boots MicroOS, so the
+scenario pins the selector and the update unit's `remove` hook against shadowed
+facts, and drives the rendered MicroOS `autoupdate-cleanup.sh` through stubs —
+`transactional-update` for the `remove` subcommand, and `snapper` plus fixture
+state files for the boot-time snapshot parser. The boot unit itself is asserted
+absent elsewhere, never installed or booted under test. The removal on the other
+two arms is proven for real: the scenario strands a dependency on each platform
+and asserts the hook uninstalls it. The stop-before-mask ordering is no longer
+unproven either — the Debian platform ships both apt timers active, so it
+exercises the two tasks for real.

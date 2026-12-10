@@ -1,11 +1,13 @@
 # {{ ansible_managed }}
 [Unit]
-Description=Count the packages the last update left behind
+Description=Count leftover packages and untagged snapshots at boot
 # MicroOS only, the count autoupdate.service's pre-reboot hook takes elsewhere:
 # what the dup removed is still installed in the snapshot it ran from, and
-# counted there it reads as orphaned for a week. At boot the count reads the snapshot the host is
-# running. After the network because zypper may refresh its metadata first, and
-# a repository that fails to load turns every package it carries into an orphan.
+# counted there it reads as orphaned for a week. At boot the count reads the
+# snapshot the host is running and publishes its snapper hygiene gauges beside
+# the package counts. After the network because zypper may refresh its metadata
+# first, and a repository that fails to load turns every package it carries into
+# an orphan.
 Wants=network-online.target
 After=network-online.target
 
