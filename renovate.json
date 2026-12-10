@@ -146,12 +146,12 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "No registry read here returns a releaseTimestamp, so a container version bump parks the same way. The rule above covers digests on the other datasources, where the github-actions pins live.",
+      "description": "No registry read here returns a releaseTimestamp, so a container version bump parks the same way. The rule above covers digests on the other datasources, where the github-actions and frozen pre-commit pins live.",
       "matchDatasources": ["docker"],
       "minimumReleaseAge": null
     },
     {
-      "description": "Block force-pushed or re-pointed Git tags on GitHub Actions from automerging with zero cooldown, leaving Docker digest rebuilds unaffected.",
+      "description": "Block force-pushed or re-pointed Git tags on GitHub Actions and frozen pre-commit hooks from automerging with zero cooldown, leaving Docker digest rebuilds unaffected.",
       "matchDatasources": ["github-tags"],
       "matchUpdateTypes": ["digest"],
       "automerge": false

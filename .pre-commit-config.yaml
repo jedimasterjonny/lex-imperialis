@@ -4,7 +4,7 @@
 # tools, so their versions live in exactly one place — requirements-dev.txt.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
@@ -28,14 +28,14 @@ repos:
   # off in .editorconfig-checker.json — it fights the intentional Jinja-expression
   # alignment in the YAML, markdown prose, and the vendored LICENSE.
   - repo: https://github.com/editorconfig-checker/editorconfig-checker.python
-    rev: 3.11.1
+    rev: e8b4e28241a9ae8296ba6e4a491b5da4eda73283 # frozen: 3.11.1
     hooks:
       - id: editorconfig-checker
   # gitleaks backstops detect-private-key, catching tokens, passwords, and
   # cloud credentials the lone key check misses. Stays remote like the other
   # binary hooks.
   - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.1
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
     hooks:
       - id: gitleaks
   # actionlint lints .github/workflows/*.yml for GitHub Actions semantics yamllint
@@ -48,7 +48,7 @@ repos:
   # venv-pinned one under `make pre-commit` — so embedded and standalone scripts
   # face the same shellcheck.
   - repo: https://github.com/rhysd/actionlint
-    rev: v1.7.12
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
     hooks:
       - id: actionlint
   # markdownlint-cli2 lints every tracked *.md for structure and style yamllint and
@@ -58,7 +58,7 @@ repos:
   # golang; the rev is renovate-tracked (:enablePreCommit). Rules live in
   # .markdownlint-cli2.yaml — every default on, only MD013 line-length relaxed.
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.24.2
+    rev: d4df4cec471ce155946474590d7b95920f623ccb # frozen: v0.24.2
     hooks:
       - id: markdownlint-cli2
   # renovate-config-validator schema-checks renovate.json — its custom regex
@@ -68,7 +68,7 @@ repos:
   # stays remote and builds through pre-commit's node toolchain like markdownlint;
   # the rev is renovate-tracked (:enablePreCommit).
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 45.16.2
+    rev: 9cd5af5db9baff27748b7a2c4acc190d6a8fe4ea # frozen: 45.16.2
     hooks:
       - id: renovate-config-validator
         args: [--strict]
