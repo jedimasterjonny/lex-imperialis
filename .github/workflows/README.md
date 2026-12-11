@@ -152,14 +152,14 @@ go green, usually first. Everything else resolves to `conflicted` and is never
 refreshed: operator branches, and every dependency held off automerge in
 `renovate.json`, which is the highest-reach set in the repo.
 
-Strict also blocked merging a stale branch, which `unattended-author` was
-silently relying on: it applies the branch tree to the fleet and then merges,
-carrying no up-to-date step of its own, so a `main` that moved during the apply
-now lands unapplied and untested — and `arbites` puts it on the fleet within 15
-minutes regardless. The guard belongs in that skill's own merge phase; it is not
-there yet and nothing tracks it. GitHub's merge queue would fix this and is not
-available: it is limited to organisation-owned repositories, and this one is
-owned by a user account.
+Strict also blocked merging a stale branch, which `unattended-author` now guards
+itself: it checks `origin/main` is an ancestor of `HEAD` before applying and
+again immediately before `gh pr merge --match-head-commit`, halting instead of
+merging if `main` moved. A residual sub-second race remains between that
+pre-merge check and GitHub executing the merge — anything landing in that window
+would merge unapplied until `arbites` converges it within ~15 minutes. GitHub's
+merge queue would close that window and is not available: it is limited to
+organisation-owned repositories, and this one is owned by a user account.
 
 ## firebase
 
