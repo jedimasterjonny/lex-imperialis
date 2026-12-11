@@ -1460,17 +1460,19 @@ tests:
         alertname: ProbeSSLCertExpiringSoon
         exp_alerts: []
 
-  # The three backup *Failed rules share one shape and one risk: each reads a metric
+  # The four backup *Failed rules share one shape and one risk: each reads a metric
   # family written by a different role's script, so a rule naming a family nothing
   # publishes is silent forever and indistinguishable from a healthy fleet — the trap
   # ScheduledJobMetricMissing exists for, on the very rules it protects. One case
-  # reads all three, each failing on a host that actually runs it.
+  # reads all four, each failing on a host that actually runs it.
   - interval: 5m
     name: each backup family's failure raises its own alert and no other
     input_series:
       - series: 'podman_backup_success{job="node",instance="solar:9100"}'
         values: "0x10"
       - series: 'home_backup_success{job="node",instance="scholam:9100"}'
+        values: "0x10"
+      - series: 'photos_backup_success{job="node",instance="scholam:9100"}'
         values: "0x10"
       - series: 'wordpress_db_dump_success{job="node",instance="rogue-trader:9100"}'
         values: "0x10"
@@ -1496,6 +1498,16 @@ tests:
               summary: "home backup failed on scholam:9100"
               description: "The last home directory backup run on scholam:9100 failed."
       - eval_time: 20m
+        alertname: PhotosBackupFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: scholam:9100
+            exp_annotations:
+              summary: "photos backup failed on scholam:9100"
+              description: "The last photo library backup run on scholam:9100 failed."
+      - eval_time: 20m
         alertname: WordpressDbDumpFailed
         exp_alerts:
           - exp_labels:
@@ -1505,7 +1517,7 @@ tests:
             exp_annotations:
               summary: "WordPress database dump failed on rogue-trader:9100"
               description: "The last WordPress database dump on rogue-trader:9100 failed — the DR fallback for a broken in-place upgrade is now stale."
-      # Inside for:, so all three are pending — one assertion pins the window they share.
+      # Inside for:, so all four are pending — one assertion pins the window they share.
       - eval_time: 10m
         alertname: PodmanBackupFailed
         exp_alerts: []
@@ -1527,6 +1539,8 @@ tests:
         values: "-604800x20"
       - series: 'home_backup_last_run_timestamp_seconds{job="node",instance="solar:9100"}'
         values: "-604800x20"
+      - series: 'photos_backup_last_run_timestamp_seconds{job="node",instance="scholam:9100"}'
+        values: "-604800x20"
       - series: 'autoupdate_last_run_timestamp_seconds{job="node",instance="solar:9100"}'
         values: "-604800x20"
       # Daily.
@@ -1546,6 +1560,9 @@ tests:
         exp_alerts: []
       - eval_time: 1h5m
         alertname: HomeBackupOverdue
+        exp_alerts: []
+      - eval_time: 1h5m
+        alertname: PhotosBackupOverdue
         exp_alerts: []
       - eval_time: 1h5m
         alertname: AutoupdateOverdue
@@ -1579,9 +1596,9 @@ tests:
         exp_alerts: []
 
   # The mirror of the healthy case: every gauge just past its own threshold, so each
-  # rule fires for the job that has genuinely stopped. All seven share a 1h for:,
+  # rule fires for the job that has genuinely stopped. All eight share a 1h for:,
   # and each is asserted separately at 55m rather than once for the set — the shared
-  # window is seven independent copies of the same literal, so one of them shortened
+  # window is eight independent copies of the same literal, so one of them shortened
   # is exactly the edit a single assertion would wave through.
   - interval: 5m
     name: each scheduled job past its grace alerts
@@ -1589,6 +1606,8 @@ tests:
       - series: 'podman_backup_last_run_timestamp_seconds{job="node",instance="solar:9100"}'
         values: "-694800x20"
       - series: 'home_backup_last_run_timestamp_seconds{job="node",instance="solar:9100"}'
+        values: "-694800x20"
+      - series: 'photos_backup_last_run_timestamp_seconds{job="node",instance="scholam:9100"}'
         values: "-694800x20"
       - series: 'autoupdate_last_run_timestamp_seconds{job="node",instance="solar:9100"}'
         values: "-781200x20"
@@ -1621,6 +1640,16 @@ tests:
             exp_annotations:
               summary: "home backup overdue on solar:9100"
               description: "solar:9100 has not run a home directory backup in over 8 days."
+      - eval_time: 1h5m
+        alertname: PhotosBackupOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: scholam:9100
+            exp_annotations:
+              summary: "photos backup overdue on scholam:9100"
+              description: "scholam:9100 has not run a photo library backup in over 8 days."
       - eval_time: 1h5m
         alertname: AutoupdateOverdue
         exp_alerts:
@@ -1672,12 +1701,15 @@ tests:
               summary: "fleet reconcile stale on scholam:9100"
               description: "scholam:9100 has not completed a fleet reconcile in over 2 hours."
       # Every gauge above is already past its threshold at the first evaluation, so
-      # these seven are the 1h for: and nothing else.
+      # these eight are the 1h for: and nothing else.
       - eval_time: 55m
         alertname: PodmanBackupOverdue
         exp_alerts: []
       - eval_time: 55m
         alertname: HomeBackupOverdue
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: PhotosBackupOverdue
         exp_alerts: []
       - eval_time: 55m
         alertname: AutoupdateOverdue
@@ -2674,6 +2706,8 @@ tests:
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="podman-backup.service",state="failed"}'
         values: "1x10"
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="home-backup.service",state="failed"}'
+        values: "1x10"
+      - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="photos-backup.service",state="failed"}'
         values: "1x10"
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="autoupdate.service",state="failed"}'
         values: "1x10"

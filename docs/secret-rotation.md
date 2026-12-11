@@ -73,8 +73,8 @@ applies `main` within ~15 minutes, so the merge *is* the apply.
 Add first, and split the add from the remove across a mirror run:
 
 1. While the old key is still the rendered one, add the new one to every repo that
-   host owns — two on solar and rogue-trader (podman and home, one host key opens
-   both), one each on scholam (home) and auspex (podman); paths in
+   host owns — two on solar and rogue-trader (podman and home) and on scholam (home
+   and photos), one host key opening both, and one on auspex (podman); paths in
    [backups.md](backups.md), and `/etc/restic` is
    `0700 root` so these need sudo:
    `sudo restic -r <repo> --password-file /etc/restic/password key add --new-password-file <file>`.
