@@ -41,12 +41,13 @@ the commands). `google_project` carries `prevent_destroy` + `deletion_policy =
 `infra-shared.tf` is the keyless-CI plumbing: a dedicated `jonnyoc-infra-shared`
 project holding a Workload Identity Federation pool that lets GitHub Actions
 authenticate to GCP with no service-account keys. Three CI identities in
-`jedimasterjonny/lex-imperialis` federate in — the Firebase Hosting deploy
+`jedimasterjonny/lex-imperialis` federate in — a merge's Firebase Hosting deploy
 impersonates the deploy SA in `jonnyoc-website`, a PR's `tofu plan` impersonates
 a read-only `tofu-plan` SA, and a merge's `tofu apply` impersonates a write
 `tofu-apply` SA (scoped to the two managed projects — no project create/delete or
 billing changes, which stay local operator applies). The pool/provider trust the
-whole owner; per-SA bindings pin the exact repo. `outputs.tf` exposes the
+whole owner; per-SA bindings pin the exact repo for `tofu-plan` and `main` only
+for `tofu-apply` and the Firebase deploy SA. `outputs.tf` exposes the
 provider resource name and the SA emails for the workflows' `auth` steps.
 
 State lives in a GCS bucket (`google_storage_bucket.tofu_state` in

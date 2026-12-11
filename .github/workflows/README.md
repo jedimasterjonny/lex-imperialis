@@ -11,7 +11,7 @@ place; **claude review** posts an advisory code review on a PR you label. Most
 guard PRs; **firebase** and **terraform** also act on a merge to `main`.
 
 A **draft PR runs only lint**. The other PR workflows guard their work (molecule
-tiers, the site build/preview, the terraform plan, the `go.sum` amend) behind the
+tiers, the site build, the terraform plan, the `go.sum` amend) behind the
 PR's non-draft state, so a draft costs no billable VM, plan, or deploy; their
 always-reporting gate checks (`molecule-gate`, `site-gate`, `terraform-gate`)
 stay green off the skipped work in the meantime. `ready_for_review` is added to
@@ -159,34 +159,32 @@ owned by a user account.
 
 ## firebase
 
-Two workflows deploy the `jonnyoc-site` Hugo site to Firebase Hosting (project
-`jonnyoc-website`). Both set up Go (for the Hugo Module theme fetch) and a pinned
-Hugo, authenticate keylessly via Workload Identity Federation (the deploy SA in
-`terraform/`) so no Firebase secret is needed, and run a pinned `firebase-tools`;
-`firebase-tools` and `hugo-version` are renovate-tracked.
+Two workflows gate and deploy the `jonnyoc-site` Hugo site to Firebase Hosting
+(project `jonnyoc-website`). Both set up Go (for the Hugo Module theme fetch)
+and a pinned Hugo (`hugo-version` is renovate-tracked).
 
 **firebase (merge)** fires on a push to `main` under `jonnyoc-site/**`, builds
-`hugo --minify` (honouring `buildFuture=false`/`expiryDate`), and deploys the live
-channel.
+`hugo --minify` (honouring `buildFuture=false`/`expiryDate`), re-checks the CSP
+`script-src` hashes, pre-warms the pinned `firebase-tools` before GCP auth (so
+npm install runs without credentials in the environment), authenticates keylessly
+via Workload Identity Federation (main-branch only — the deploy SA in
+`terraform/`), and deploys the live channel (`firebase-tools` is renovate-tracked).
 
-**firebase (preview)** runs on every PR (no path filter, like molecule) so its
+**firebase (check)** runs on every PR (no path filter, like molecule) so its
 `site-gate` check is always reported. A `discover` job scopes it to PRs touching
-`jonnyoc-site/` or this workflow — `*.md` is kept, unlike terraform's discover,
-since the site's content is markdown. In scope, it splits into a **build** job
-that builds exactly as the merge deploy does (`hugo --minify`, no secret, so it
-runs for fork PRs too) and a best-effort **preview** job that rebuilds with
-`hugo -E -F --minify` (future and expired content included for review),
-authenticates, and deploys a 30-day `preview-<PR#>` channel — same-repo PRs only,
-since forks can't reach WIF. A Firebase flake fails only the preview, never the gate.
+`jonnyoc-site/`, `bin/check-csp-hashes.py`, or this workflow — `*.md` is kept,
+unlike terraform's discover, since the site's content is markdown. In scope, the
+**build** job builds exactly as the merge deploy does (`hugo --minify`, no
+secret, so it runs for fork PRs too) and checks the CSP `script-src` hashes.
 
 ### site-gate
 
 A fixed-name summary job (`if: always()`, `needs:` `discover` and `build`) that
 fails if either failed or was cancelled and passes when the build skips (a
 non-site PR). It reflects the secret-free build — which runs on every in-scope PR,
-forks included — not the preview, so a preview-deploy flake can't redden it and it
-gates exactly the content the live deploy builds. This is the required check the
-`main` ruleset uses so a build-breaking hugo or theme bump can't automerge.
+forks included — and gates the exact content the live deploy builds. This is the
+required check the `main` ruleset uses so a build-breaking hugo or theme bump
+can't automerge.
 
 ## terraform
 
@@ -370,7 +368,7 @@ leaves a `pull-requests: write` `GITHUB_TOKEN` in its place, but it returns
 before the OIDC exchange and so drops the workflow-file check below with it, and
 it moves the review's comments to `github-actions[bot]` — the author
 `review-outcome` keys on, and an identity this repo already disambiguates with
-markers elsewhere, as the Firebase preview comment does. Denying the primitives
+markers elsewhere, as the terraform plan comment does. Denying the primitives
 costs neither.
 
 That skill stops before reviewing when the PR "does not need code review (e.g.

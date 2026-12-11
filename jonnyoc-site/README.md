@@ -1,10 +1,9 @@
 # jonnyoc-site
 
 The `jonnyoc.uk` website: a Hugo static site, Blowfish theme pulled as a Hugo
-Module (`go.mod`). CI builds and deploys it to Firebase Hosting (project
-`jonnyoc-website`) on any change under `jonnyoc-site/` — a push to `main` deploys
-the live channel, a PR a 30-day preview channel
-(`.github/workflows/firebase-hosting-*.yml`).
+Module (`go.mod`). CI builds and checks it on any PR touching `jonnyoc-site/`
+and deploys the live channel to Firebase Hosting (project `jonnyoc-website`) on
+push to `main` (`.github/workflows/firebase-hosting-*.yml`).
 
 Local preview needs `hugo` **and** `go` on PATH (the theme is a Hugo Module,
 fetched via the Go toolchain) — the `dev` role provisions both on the
