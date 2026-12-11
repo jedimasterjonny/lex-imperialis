@@ -228,19 +228,22 @@ gated plan), and passes when a non-infra PR skips the plan.
 
 ## hugo go.sum autofix
 
-Fires on a PR touching `jonnyoc-site/go.{mod,sum}`. Blowfish (the Hugo theme) is
-an indirect gomod require, so Renovate's `go get` records only its `/go.mod` hash
-and leaves the superseded lines behind; only Hugo's own tooling records the
-content hash, and the Mend-hosted Renovate app can't run it. This job regenerates
-a complete, tidy `go.sum` (`hugo mod tidy` plus a build) and amends it into the
-Renovate commit, so each bump stays one clean commit rather than growing a
-checksum-fixup churn.
+Fires on a PR touching `jonnyoc-site/go.{mod,sum}` (gated to non-draft,
+same-repo `renovate[bot]` PRs). Blowfish (the Hugo theme) is an indirect gomod
+require, so Renovate's `go get` records only its `/go.mod` hash and leaves the
+superseded lines behind; only Hugo's own tooling records the content hash, and
+the Mend-hosted Renovate app can't run it. This job regenerates a complete, tidy
+`go.sum` (`hugo mod tidy` plus a build) and amends it into the Renovate commit,
+so each bump stays one clean commit rather than growing a checksum-fixup churn.
 
 The amend is force-pushed with a short-lived token from the `lexographer` **GitHub
 App** (`AUTOFIX_APP_ID` / `AUTOFIX_APP_KEY`), not `GITHUB_TOKEN`: a `GITHUB_TOKEN`
-push wouldn't re-trigger the required `site-gate` check and would hang the PR. It
-can't loop — the push only happens when `go.sum` is incomplete, which the pushed
-fix clears. Fork PRs are skipped (read-only token, unpushable branch).
+push wouldn't re-trigger the required `site-gate` check and would hang the PR.
+The App token is minted only when `go.sum` actually changed and passed
+transiently via `GIT_CONFIG_*` environment variables (never persisted in
+`.git/config`). It can't loop — the push only happens when `go.sum` is
+incomplete, which the pushed fix clears. Fork PRs are skipped (read-only token,
+unpushable branch).
 
 ## claude review
 
