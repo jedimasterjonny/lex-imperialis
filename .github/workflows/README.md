@@ -299,19 +299,19 @@ which is the one case that most needs to stay in it.
 own discretion — #497 got a "no issues found" comment, while #485 and #491 got
 nothing from runs that spent four minutes doing the work — and an empty PR reads
 exactly like a review that never fired. So when the review succeeds and the
-Claude App left neither an issue comment nor an inline one, this job says so in
-a line of its own, with the run's turn count and duration read from the
-action's execution file — numbers only, since that file is the transcript the
-action keeps out of the log. They tell a run that stopped before reviewing
-(#957: two and three turns, under seven seconds) from one that reviewed and
-stayed quiet. It checks both lists, since findings land on the diff and the
-summary does not, and matches `claude` and `claude[bot]` because GraphQL and
-REST disagree on a bot's login. It holds `pull-requests: write` for the same
-reason `request-signoff` does, and for the same reason is a job the agent's
-shell never enters. Unlike sign-off it is not gated on the PR's author: the
-ambiguity is identical on the owner's own labelled PRs. It stays silent after a
-failed review — that is what the check status is for, and "no findings" would be
-a claim nobody verified.
+Claude App left neither an issue comment nor an inline one during this run, this
+job says so in a line of its own, with the run's turn count and duration read
+from the action's execution file (falling back when metrics are absent) —
+numbers only, since that file is the transcript the action keeps out of the log.
+They tell a run that stopped before reviewing (#957: two and three turns, under
+seven seconds) from one that reviewed and stayed quiet. It checks both REST
+comment lists scoped to `created_at >= started_at` (so an earlier run's comment
+cannot mask a silent re-run), matching `user.type == "Bot"` and `claude[bot]`.
+It holds `pull-requests: write` for the same reason `request-signoff` does, and
+for the same reason is a job the agent's shell never enters. Unlike sign-off it
+is not gated on the PR's author: the ambiguity is identical on the owner's own
+labelled PRs. It stays silent after a failed review — that is what the check
+status is for, and "no findings" would be a claim nobody verified.
 
 Two inputs here are unpinned, against the discipline everything else follows.
 The model is deliberate — the action takes Claude Code's own default, and a
