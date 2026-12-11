@@ -3,16 +3,18 @@
 Backups land on the NAS from two directions. Three fleet and photo data sets —
 container volumes, home directories, and the photo library — are each guarded
 twice: against silent corruption where they sit (a btrfs scrub) and against loss
-of the NAS itself (an off-site mirror) — and the restic repos a third time, in a
-second off-site copy that shares neither provider nor route with the first. The
-operator's laptop separately backs itself up to the NAS over Time Machine —
+of the NAS itself (an off-site mirror) — and the podman and home restic repos a
+third time, in a second off-site copy that shares neither provider nor route with
+the first. The photo library also has an on-NAS restic repo, for version history.
+The operator's laptop separately backs itself up to the NAS over Time Machine —
 scrubbed like the rest, but not mirrored off-site, since the laptop is its own
-second copy. Seven layers:
+second copy. Eight layers:
 
 | Layer | Protects | On the NAS | Cadence | Owned by |
 | --- | --- | --- | --- | --- |
 | Podman volume backup | container state on `solar`, `rogue-trader` and `auspex` (its TSDB excluded) | per-host restic repo under `astropath`, `xenos` for `rogue-trader` | weekly | `podman_backup` role — this repo |
 | Home directory backup | `/home` on `solar`, `scholam`, and `rogue-trader` | per-host restic repo under `astropath`, `xenos` for `rogue-trader` | weekly | `home_backup` role — this repo |
+| Photo library backup | `/scriptorum/photos` | `scholam`'s restic repo under `scriptorum` | weekly | `restic_backup` role, in `scholam`'s play — this repo |
 | Photo library | the Google Photos archive | `/scriptorum/photos` | on demand | [`negative-space`](https://github.com/jedimasterjonny/negative-space) — external |
 | Laptop Time Machine | the operator's laptop | `time-machine` SMB share, a sibling of `scriptorum` on the same array (1 TB cap) | hourly when the laptop is on the network | macOS + DSM — external |
 | Bit-rot scrub | every block on both arrays | `scriptorum` + `astropath` | monthly | DSM — NAS-side |
@@ -31,11 +33,13 @@ document — last-run values, not budgets. The R2 tasks have none: DSM's manifes
 for a cloud target records no duration, which is the same gap `r2_mirror` exists
 for.
 
-The first two are Ansible-managed — `podman_backup` and `home_backup`, both thin
-consumers of the shared `restic_backup` engine. Their repos share one export,
+The first three are Ansible-managed, all on the shared `restic_backup` engine —
+`podman_backup` and `home_backup` as thin consumers of it, the photo library
+backup as a direct entry in `scholam`'s play. The podman and home repos share one export,
 `astropath`, except `rogue-trader`'s: the public box writes to `xenos`, exported
 to it alone, so a compromise there reaches its own two repos and no others. The
-rest are DSM tasks on the
+photo repo sits on `scriptorum` beside the library, which `astropath` is too small
+to hold. The rest are DSM tasks on the
 NAS or an external app — recorded here, not codified. `auspex` runs
 `podman_backup` alone, and without its Prometheus TSDB: a year of derived data
 with no copy, accepted, since losing it costs dashboards and it re-records from
@@ -92,6 +96,20 @@ a NAS-side Hyper Backup task at Thu 04:00, an hour clear of the last run
 year-round. Role mechanics:
 [`roles/home_backup/README.md`](../roles/home_backup/README.md).
 
+## Photo library backup
+
+`scholam` snapshots `/scriptorum/photos` with restic to
+`/nfs/scriptorum/scholam-photos-backup`, weekly on Tuesday 01:00, keeping the
+same 8 weekly then 6 monthly snapshots under `scholam`'s host key. It is the
+library's only version history: the share has no snapshots and the off-site
+mirror below is a plain copy. Synology's `@eaDir` metadata is left out; DSM
+regenerates it. No quiescing — nothing writes the library but `negative-space`,
+run by hand. No Hyper Backup task covers the repo, so a lost NAS takes the
+history with it and the library comes back as its last mirrored state. Each run `restic check`s the repo with the same rotating data-pack
+re-read, so corruption pages as `PhotosBackupFailed`; a missed run raises
+`PhotosBackupOverdue`. Role mechanics:
+[`roles/restic_backup/README.md`](../roles/restic_backup/README.md).
+
 ## Photo library — negative-space
 
 A Google Photos Takeout, exported by hand onto the NAS, is turned into a
@@ -120,8 +138,8 @@ DSM runs a btrfs data scrub monthly across both arrays — `scriptorum` and
 `astropath` — reading every block against its checksum and recovering any
 mismatch from the array's redundancy, so silent bit-rot in the photo library or
 the restic repos is corrected in place rather than copied to the off-site
-mirror. It complements restic's own data-pack re-read, which covers the podman
-and home repos alike. For the media and the Time Machine share, which have no
+mirror. It complements restic's own data-pack re-read, which covers every
+restic repo. For the media and the Time Machine share, which have no
 off-site copy at all, the scrub is the only protection there is. Nothing in this
 repo watches it: reading a scrub's result needs root on the NAS, which this repo
 does not have, so its failure signal is DSM's mail alone.
@@ -137,14 +155,15 @@ repo's. That gate is Hetzner's network, so it removes internet-wide scanning and
 nothing more; the box's real protection remains its SSH credentials. Every repo
 is encrypted with a per-host restic key held in the vault, so the off-site copy
 is opaque to the provider — and unreadable without the vault password, which is
-the single key to every backup. `photos-backup` is not a restic repo: the
-library is mirrored in the clear. Each is a true mirror — a file removed on the
+the single key to every backup. The `photos-backup` task mirrors the library
+itself, in the clear, not a restic repo. Each is a true mirror — a file removed on the
 NAS is removed off-site too, so a pruned restic snapshot or a deleted photo does
 not linger. Because there is no version history, the off-site copy protects
 against loss of the NAS and nothing else: for the restic repos that is
 survivable, since their snapshot history travels inside the repo, but
 `/scriptorum/photos` has no share snapshots on either volume, so a deleted or
-corrupted photo is gone from both copies within a week. They sit on separate
+corrupted photo is gone from both copies within a week and survives only in the
+photo library backup above. They sit on separate
 weekly slots so they don't contend on the uplink, each after the run it copies
 so it never captures a mid-write repo:
 
@@ -208,10 +227,10 @@ Role mechanics: [`roles/offsite_mirror/README.md`](../roles/offsite_mirror/READM
 
 ## Second off-site copy — R2
 
-A seventh layer answers the one thing port-wander cannot: both the NAS and the
+An eighth layer answers the one thing port-wander cannot: both the NAS and the
 storage box failing together, or the mirror faithfully copying damage onto the
-only other copy. Two DSM Hyper Backup tasks write the restic repos to the
-Cloudflare R2 bucket `reclusiam`, provisioned in
+only other copy. Two DSM Hyper Backup tasks write the podman and home restic
+repos to the Cloudflare R2 bucket `reclusiam`, provisioned in
 [`terraform/r2-reclusiam.tf`](../terraform/r2-reclusiam.tf) and hinted to
 Western Europe — port-wander is in Finland, so a regional loss cannot take both.
 `podman-backup-r2` copies the three `*-podman-backup` repos on Wednesday 06:00 and
