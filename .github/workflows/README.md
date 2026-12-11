@@ -56,7 +56,7 @@ surfaces as a failed `arbites` apply rather than a red check. A `discover` job
 reads the PR diff and emits one role matrix per tier; each tier job runs only
 when its matrix is non-empty, with `fail-fast: false`. Concurrency is per-ref
 and cancels superseded PR runs (the hetzner teardown backstop still fires on
-cancel).
+failure or cancel).
 
 ### discover
 
@@ -114,15 +114,19 @@ retrying a red run once — the transient openSUSE mirror and image-server
 flakes outlast a single run's in-play retries. The `hetzner` job passes
 `HCLOUD_TOKEN` from the `MOLECULE_HCLOUD_TOKEN` secret — a token scoped to a
 throwaway Hetzner project with no production server — so it never decrypts the
-vault (the one PR-triggered path that otherwise would). It sets `MOLECULE_RUN_ID`
-per run so concurrent VM and SSH-key names never collide, and carries an
-`if: cancelled()` teardown so a killed run never orphans a billable VM.
+vault (the one PR-triggered path that otherwise would). Fork PRs skip `hetzner`
+(they lack `MOLECULE_HCLOUD_TOKEN`), which fails `molecule-gate` cleanly when
+`hetzner` is in scope. It sets `MOLECULE_RUN_ID` per run so concurrent VM and
+SSH-key names never collide, and carries an `if: failure() || cancelled()`
+teardown backstop (with retries in `molecule/hetzner/destroy.yml`) so a failed
+or killed run never orphans a billable VM.
 
 ### molecule-gate
 
 A fixed-name summary job (`if: always()`, `needs:` `discover` plus both CI
-tiers) that fails if `discover` or any tier failed or was cancelled, and passes
-when tiers skip. The per-role matrix job names vary per PR and can't be named
+tiers) that fails if `discover` or any tier failed, was cancelled, or was
+skipped while in scope (e.g. a fork PR touching a hetzner-tested role), and
+passes when tiers skip out of scope. The per-role matrix job names vary per PR and can't be named
 as required checks, and a required check that never reports blocks the merge —
 so this one stable, always-reported check is what the `main` branch ruleset
 requires, alongside `pre-commit`, `secret-scan`, and the `terraform-gate` and
