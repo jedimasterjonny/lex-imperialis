@@ -19,8 +19,9 @@ permissions:
   contents: read
 
 # Per-ref, not global: different PRs run side by side; a re-push supersedes its
-# own in-flight run (the hetzner teardown backstop still fires on cancel). Within
-# a run, the matrix legs are already parallel and use distinct VM names.
+# own in-flight run (the hetzner teardown backstop still fires on failure or
+# cancel). Within a run, the matrix legs are already parallel and use distinct
+# VM names.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -199,7 +200,13 @@ jobs:
   hetzner:
     name: hetzner (${{ matrix.role }})
     needs: discover
-    if: needs.discover.outputs.hetzner != '[]'
+    # Fork PRs lack MOLECULE_HCLOUD_TOKEN; skip them rather than fail at the
+    # token assert (molecule-gate below fails cleanly when hetzner is in scope,
+    # mirroring terraform.yml).
+    if: >-
+      needs.discover.outputs.hetzner != '[]'
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -216,6 +223,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up the dev venv
+        id: venv
         uses: ./.github/actions/venv
 
       # HCLOUD_TOKEN is the CI test-project token (a repo secret scoped to a
@@ -229,11 +237,13 @@ jobs:
           HCLOUD_TOKEN: ${{ secrets.MOLECULE_HCLOUD_TOKEN }}
         run: make test-hetzner ROLE="$ROLE"
 
-      # Backstop for cancellation (timeout/manual/supersede), where molecule is
-      # killed before its own --destroy=always teardown and would orphan a
-      # billable VM. Success and failure both already tear down.
+      # Backstop for failure or cancellation (timeout/manual/supersede, or a
+      # failed molecule run whose own --destroy=always teardown failed or never
+      # ran) so a billable VM is never orphaned. destroy.yml is idempotent and
+      # retried; guarded on venv setup so an early setup failure doesn't fail
+      # again calling a missing molecule binary.
       - name: Tear down the Hetzner server
-        if: cancelled()
+        if: (failure() || cancelled()) && steps.venv.outcome == 'success'
         env:
           ROLE: ${{ matrix.role }}
           HCLOUD_TOKEN: ${{ secrets.MOLECULE_HCLOUD_TOKEN }}

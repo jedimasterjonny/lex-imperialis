@@ -7,12 +7,12 @@
 # the display name is the requested "infra-shared".
 #
 # Three CI identities federate in from jedimasterjonny/lex-imperialis:
-#   - the Firebase Hosting deploy, impersonating the deploy SA in jonnyoc-website
+#   - the Firebase Hosting deploy on merge to main, impersonating the deploy SA in jonnyoc-website
 #   - `tofu plan` on a PR, impersonating the read-only tofu-plan SA created here
 #   - `tofu apply` on merge to main, impersonating the write tofu-apply SA here
 # The pool/provider trusts the whole owner; the per-SA bindings pin the exact
-# repo — and, for the write tofu-apply SA, the main branch — that may impersonate
-# each SA.
+# repo for `tofu-plan` and the main branch for `tofu-apply` and the Firebase
+# deploy SA.
 
 locals {
   infra_shared_services = [
@@ -26,8 +26,8 @@ locals {
   github_owner = "jedimasterjonny"
   github_repo  = "jedimasterjonny/lex-imperialis"
 
-  # The exact-repo principal the tofu-plan and deploy SA bindings trust (they run
-  # on PRs too); the write tofu-apply SA gets the tighter repo + main-branch one.
+  # Exact-repo principal for `tofu-plan` (runs on PRs); main-branch principal
+  # for both `tofu-apply` and the Firebase deploy SA.
   github_repo_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${local.github_repo}"
   github_main_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_ref/${local.github_repo}@refs/heads/main"
 }
@@ -86,7 +86,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "google.subject"             = "assertion.sub"
     "attribute.repository"       = "assertion.repository"
     "attribute.repository_owner" = "assertion.repository_owner"
-    # repo@ref composite, for the main-only tofu-apply binding below.
+    # repo@ref composite, for the main-only bindings below.
     "attribute.repository_ref" = "assertion.repository + '@' + assertion.ref"
   }
 
@@ -105,12 +105,13 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 }
 
-# --- Deploy SA (in jonnyoc-website): let the repo impersonate it ----------
+# --- Deploy SA (in jonnyoc-website): main-branch only --------------------
 
 resource "google_service_account_iam_member" "github_action_wif" {
   service_account_id = google_service_account.github_action.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = local.github_repo_principal
+  # Main-branch only: a PR branch (which could edit workflows) can't reach it.
+  member = local.github_main_principal
 }
 
 # --- Read-only SA for `tofu plan` in CI ----------------------------------

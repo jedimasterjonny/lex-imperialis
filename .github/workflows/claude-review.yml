@@ -53,6 +53,7 @@ jobs:
       # the README — which the job's status alone cannot be told apart from a
       # review that ran and found nothing. review-outcome needs that apart.
       conclusion: ${{ steps.claude.outputs.conclusion }}
+      started_at: ${{ steps.start.outputs.at }}
       turns: ${{ steps.measure.outputs.turns }}
       seconds: ${{ steps.measure.outputs.seconds }}
     steps:
@@ -68,6 +69,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap socat
+
+      - name: Record review start time
+        id: start
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Review the pull request
         id: claude
@@ -114,9 +119,17 @@ jobs:
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
-          jq -r 'map(select(.type == "result")) | last
-            | "turns=\(.num_turns)", "seconds=\(.duration_ms / 1000 | round)"' \
-            "$EXECUTION_FILE" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          [ -s "$EXECUTION_FILE" ] || exit 0
+          if metrics=$(jq -r '
+            (if type == "array" then ([.[] | objects | select(.type == "result")] | last) else empty end) // empty
+            | select((.num_turns | type) == "number" and (.duration_ms | type) == "number")
+            | "turns=\(.num_turns)", "seconds=\(.duration_ms / 1000 | round)"
+          ' "$EXECUTION_FILE"); then
+            [ -z "$metrics" ] || printf '%s\n' "$metrics" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not parse review metrics from execution file; skipping metrics."
+          fi
 
   request-signoff:
     name: request sign-off
@@ -163,23 +176,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STARTED_AT: ${{ needs.review.outputs.started_at }}
           TURNS: ${{ needs.review.outputs.turns }}
           DURATION: ${{ needs.review.outputs.seconds }}
         run: |
           set -euo pipefail
+          : "${STARTED_AT:?missing review start timestamp}"
           # Findings land as review comments on the diff, the summary as an
-          # issue comment, so both lists are needed — checking only one would
-          # label a PR that got inline findings "no findings". The app's login
-          # is `claude` through GraphQL and `claude[bot]` through REST.
-          authors=$(
-            gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments \
-              --jq '.comments[].author.login'
-            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate \
-              --jq '.[].user.login'
+          # issue comment, so both REST endpoints are checked. Scoping to
+          # created_at >= STARTED_AT keeps a comment from an earlier run on the
+          # same PR from hiding a silent re-run, and REST consistently
+          # identifies the app as Bot / claude[bot].
+          ids=$(
+            for ep in "repos/$GITHUB_REPOSITORY/issues/$PR/comments" "repos/$GITHUB_REPOSITORY/pulls/$PR/comments"; do
+              gh api --paginate --slurp "$ep" \
+                | jq -r --arg since "$STARTED_AT" \
+                    '.[][] | select(.created_at >= $since and .user.type == "Bot" and .user.login == "claude[bot]") | .id'
+            done
           )
-          if printf '%s\n' "$authors" | grep -qiE '^claude(\[bot\])?$'; then
+          if [ -n "$ids" ]; then
             echo "Review posted its own comment; nothing to add."
             exit 0
           fi
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
-            --body "Claude posted nothing after $TURNS turns in ${DURATION}s — [run]($RUN_URL)."
+          if [ -n "$TURNS" ] && [ -n "$DURATION" ]; then
+            body="Claude posted nothing after $TURNS turns in ${DURATION}s — [run]($RUN_URL)."
+          else
+            body="Claude posted nothing (no execution metrics recorded) — [run]($RUN_URL)."
+          fi
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$body"

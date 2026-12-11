@@ -36,33 +36,24 @@ concurrency:
 jobs:
   autofix:
     name: complete go.sum
-    # Fork PRs get a read-only token and an unpushable branch; skip them. Draft
-    # PRs skip too — no amend/force-push until the PR is ready (lint still runs).
+    # Restrict to non-draft, same-repo Renovate PRs: forks have an unpushable
+    # branch, drafts aren't amended/force-pushed until ready (lint still runs),
+    # and human PRs don't need Renovate's commit rewritten.
     if: >-
       ${{ github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.draft == false }}
+      && github.event.pull_request.draft == false
+      && github.event.pull_request.user.login == 'renovate[bot]' }}
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: ./jonnyoc-site
     steps:
-      # Mint a short-lived App token so the amend's push re-triggers the required
-      # checks (a GITHUB_TOKEN push wouldn't). Forks are skipped above, so the
-      # secrets are always available here.
-      - name: Mint a GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.AUTOFIX_APP_ID }}
-          private-key: ${{ secrets.AUTOFIX_APP_KEY }}
-          permission-contents: write # pin the token to contents:write, even if the App is over-granted
-
       - name: Check out the PR branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.head_ref }}
           fetch-depth: 0 # full history so the amend + force-push is clean
-          token: ${{ steps.app-token.outputs.token }} # push with the App token so checks re-trigger
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -77,7 +68,7 @@ jobs:
           extended: true
 
       # `hugo mod tidy` drops the superseded lines; the build downloads the theme
-      # and records its content hash — the same completion the preview build does
+      # and records its content hash — the same completion the site build does
       # — so together they yield the canonical two-line entry. Abort unless the
       # theme require survives tidy byte-identical: tidy resolves against
       # config/_default/module.toml, so on a major bump it silently reverts
@@ -85,9 +76,11 @@ jobs:
       # Renovate's commit, landing a no-op under a "to vN" message. A major needs
       # the module.toml import bumped in the same PR; until it is, fail loudly.
       - name: Regenerate a complete, tidy go.sum
+        id: regen
         env:
           HUGO_ENVIRONMENT: production
         run: |
+          set -euo pipefail
           theme_require() { grep -o 'github.com/nunocoracao/blowfish/[^ ]* v[^ ]*' go.mod || true; }
           before="$(theme_require)"
           hugo mod tidy
@@ -97,13 +90,32 @@ jobs:
             echo "::error::tidy rewrote the theme require (${before:-none} -> ${after:-none}); bump module.toml to match"
             exit 1
           }
-
-      - name: Fold the corrected go.sum into the Renovate commit
-        run: |
           if git diff --quiet -- go.mod go.sum; then
             echo 'go.sum already complete — nothing to fix.'
-            exit 0
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
+
+      # Mint a short-lived App token only when go.sum actually changed, so the
+      # amend's push re-triggers the required checks (a GITHUB_TOKEN push
+      # wouldn't). Forks are skipped above, so the secrets are always available
+      # here.
+      - name: Mint a GitHub App token
+        id: app-token
+        if: steps.regen.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.AUTOFIX_APP_ID }}
+          private-key: ${{ secrets.AUTOFIX_APP_KEY }}
+          permission-contents: write # pin the token to contents:write, even if the App is over-granted
+
+      - name: Fold the corrected go.sum into the Renovate commit
+        if: steps.regen.outputs.changed == 'true'
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
           orig="$(git rev-parse HEAD)"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -111,6 +123,12 @@ jobs:
           # Amend rather than stack a fixup commit, so each bump stays one clean
           # commit (Renovate's — author preserved). The App-token push re-triggers
           # the required checks on the amended head; the lease rejects the push if
-          # the branch moved since checkout.
+          # the branch moved since checkout. Authenticate via env-only git config
+          # so the token never reaches .git/config or argv.
           git commit --amend --no-edit
-          git push --force-with-lease="${GITHUB_HEAD_REF}:${orig}" origin HEAD:"${GITHUB_HEAD_REF}"
+          basic=$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$basic"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}" \
+            git push --force-with-lease="${GITHUB_HEAD_REF}:${orig}" origin HEAD:"${GITHUB_HEAD_REF}"

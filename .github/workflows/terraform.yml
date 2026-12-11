@@ -101,8 +101,8 @@ jobs:
     needs: discover
     # Run when terraform is in scope (always so, except a PR that doesn't touch
     # it) and this is not a fork PR — forks can't mint the WIF id-token or read
-    # the repo-secret plan tokens, so skip them cleanly (a skipped plan still
-    # passes terraform-gate) rather than fail red at the auth step.
+    # the repo-secret plan tokens, so skip them rather than fail red at the auth
+    # step (terraform-gate below then fails cleanly when terraform is in scope).
     # Push/dispatch/schedule always run.
     if: >-
       ${{ needs.discover.outputs.terraform == 'true'
@@ -195,10 +195,12 @@ jobs:
             && tofu -chdir=terraform plan -input=false -no-color -lock=false $detail -out=tfplan; } 2>&1 | tee plan.txt
           echo "exitcode=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
-      # One comment per PR, edited in place on re-push. Found by a hidden marker,
-      # not --edit-last, so it never clobbers the firebase preview comment (same
-      # bot author) on a PR that touches both trees. Truncated to stay under
-      # GitHub's 65536-char comment limit; the full plan is in the run log.
+      # One comment per PR, edited in place on re-push. Matched by hidden marker
+      # and github-actions[bot] author — not --edit-last (other workflows such
+      # as claude-review's review-outcome also post as github-actions[bot]), and
+      # author-filtered so a spoofed marker from another user can't redirect the
+      # PATCH. Truncated to stay under GitHub's 65536-char comment limit; the
+      # full plan is in the run log.
       - name: Comment the plan on the PR
         if: github.event_name == 'pull_request'
         env:
@@ -206,6 +208,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           CODE: ${{ steps.plan.outputs.exitcode }}
         run: |
+          set -euo pipefail
           status=$([ "$CODE" = 0 ] && echo 'ok' || echo "failed (exit $CODE)")
           {
             echo '<!-- tofu-plan -->'
@@ -220,10 +223,11 @@ jobs:
             echo
             echo '_Full output in the run log._'
           } > comment.md
-          id=$(gh pr view "$PR" --json comments \
-            --jq '[.comments[] | select(.body | contains("<!-- tofu-plan -->"))] | last | .url // empty')
+          id=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            | jq -r '[.[][] | select(.user.type == "Bot" and .user.login == "github-actions[bot]"
+              and ((.body // "") | contains("<!-- tofu-plan -->")))] | last | .id // empty')
           if [ -n "$id" ]; then
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${id##*-}" -f body="$(cat comment.md)" >/dev/null
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@comment.md >/dev/null
           else
             gh pr comment "$PR" --body-file comment.md
           fi
@@ -254,7 +258,7 @@ jobs:
         run: |
           set -euo pipefail
           destroys=$(tofu -chdir=terraform show -json tfplan \
-            | jq -r '.resource_changes[] | select(.change.actions | index("delete")) | .address')
+            | jq -r '(.resource_changes // [])[] | select((.change.actions // []) | index("delete")) | .address')
           if [ -n "$destroys" ]; then
             echo "::error::Plan would delete or replace resources — CI won't apply these; run 'make tofu-apply' locally:"
             printf '%s\n' "$destroys"

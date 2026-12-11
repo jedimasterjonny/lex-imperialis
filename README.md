@@ -157,7 +157,7 @@ GitHub Actions workflows:
 - `lint` — the pre-commit set on every PR and every push to `main`, plus a gitleaks scan of the checked-out commit.
 - `molecule` — the role tests. A discover job diffs the PR: a changed role runs whichever tiers it ships along with any role that consumes it through `include_role`, a change outside `roles/` is exercised through the `motd` harness, and a docs-only change runs nothing.
 - `terraform` — `tofu plan` on a PR, applied to live cloud infrastructure on merge.
-- `firebase` — the Hugo site: a preview channel per PR, the live channel on merge.
+- `firebase` — the Hugo site: built on a PR, deployed to the live channel on merge.
 
 Actions are pinned by commit SHA. No workflow holds a vault password: the Hetzner and Cloudflare tokens CI needs are secrets of their own, so the in-repo vault stays operator-only. GCP, and the terraform state bucket, authenticate keylessly through Workload Identity Federation.
 

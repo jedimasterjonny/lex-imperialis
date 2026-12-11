@@ -11,7 +11,7 @@ place; **claude review** posts an advisory code review on a PR you label. Most
 guard PRs; **firebase** and **terraform** also act on a merge to `main`.
 
 A **draft PR runs only lint**. The other PR workflows guard their work (molecule
-tiers, the site build/preview, the terraform plan, the `go.sum` amend) behind the
+tiers, the site build, the terraform plan, the `go.sum` amend) behind the
 PR's non-draft state, so a draft costs no billable VM, plan, or deploy; their
 always-reporting gate checks (`molecule-gate`, `site-gate`, `terraform-gate`)
 stay green off the skipped work in the meantime. `ready_for_review` is added to
@@ -56,7 +56,7 @@ surfaces as a failed `arbites` apply rather than a red check. A `discover` job
 reads the PR diff and emits one role matrix per tier; each tier job runs only
 when its matrix is non-empty, with `fail-fast: false`. Concurrency is per-ref
 and cancels superseded PR runs (the hetzner teardown backstop still fires on
-cancel).
+failure or cancel).
 
 ### discover
 
@@ -114,15 +114,19 @@ retrying a red run once — the transient openSUSE mirror and image-server
 flakes outlast a single run's in-play retries. The `hetzner` job passes
 `HCLOUD_TOKEN` from the `MOLECULE_HCLOUD_TOKEN` secret — a token scoped to a
 throwaway Hetzner project with no production server — so it never decrypts the
-vault (the one PR-triggered path that otherwise would). It sets `MOLECULE_RUN_ID`
-per run so concurrent VM and SSH-key names never collide, and carries an
-`if: cancelled()` teardown so a killed run never orphans a billable VM.
+vault (the one PR-triggered path that otherwise would). Fork PRs skip `hetzner`
+(they lack `MOLECULE_HCLOUD_TOKEN`), which fails `molecule-gate` cleanly when
+`hetzner` is in scope. It sets `MOLECULE_RUN_ID` per run so concurrent VM and
+SSH-key names never collide, and carries an `if: failure() || cancelled()`
+teardown backstop (with retries in `molecule/hetzner/destroy.yml`) so a failed
+or killed run never orphans a billable VM.
 
 ### molecule-gate
 
 A fixed-name summary job (`if: always()`, `needs:` `discover` plus both CI
-tiers) that fails if `discover` or any tier failed or was cancelled, and passes
-when tiers skip. The per-role matrix job names vary per PR and can't be named
+tiers) that fails if `discover` or any tier failed, was cancelled, or was
+skipped while in scope (e.g. a fork PR touching a hetzner-tested role), and
+passes when tiers skip out of scope. The per-role matrix job names vary per PR and can't be named
 as required checks, and a required check that never reports blocks the merge —
 so this one stable, always-reported check is what the `main` branch ruleset
 requires, alongside `pre-commit`, `secret-scan`, and the `terraform-gate` and
@@ -159,34 +163,32 @@ owned by a user account.
 
 ## firebase
 
-Two workflows deploy the `jonnyoc-site` Hugo site to Firebase Hosting (project
-`jonnyoc-website`). Both set up Go (for the Hugo Module theme fetch) and a pinned
-Hugo, authenticate keylessly via Workload Identity Federation (the deploy SA in
-`terraform/`) so no Firebase secret is needed, and run a pinned `firebase-tools`;
-`firebase-tools` and `hugo-version` are renovate-tracked.
+Two workflows gate and deploy the `jonnyoc-site` Hugo site to Firebase Hosting
+(project `jonnyoc-website`). Both set up Go (for the Hugo Module theme fetch)
+and a pinned Hugo (`hugo-version` is renovate-tracked).
 
 **firebase (merge)** fires on a push to `main` under `jonnyoc-site/**`, builds
-`hugo --minify` (honouring `buildFuture=false`/`expiryDate`), and deploys the live
-channel.
+`hugo --minify` (honouring `buildFuture=false`/`expiryDate`), re-checks the CSP
+`script-src` hashes, pre-warms the pinned `firebase-tools` before GCP auth (so
+npm install runs without credentials in the environment), authenticates keylessly
+via Workload Identity Federation (main-branch only — the deploy SA in
+`terraform/`), and deploys the live channel (`firebase-tools` is renovate-tracked).
 
-**firebase (preview)** runs on every PR (no path filter, like molecule) so its
+**firebase (check)** runs on every PR (no path filter, like molecule) so its
 `site-gate` check is always reported. A `discover` job scopes it to PRs touching
-`jonnyoc-site/` or this workflow — `*.md` is kept, unlike terraform's discover,
-since the site's content is markdown. In scope, it splits into a **build** job
-that builds exactly as the merge deploy does (`hugo --minify`, no secret, so it
-runs for fork PRs too) and a best-effort **preview** job that rebuilds with
-`hugo -E -F --minify` (future and expired content included for review),
-authenticates, and deploys a 30-day `preview-<PR#>` channel — same-repo PRs only,
-since forks can't reach WIF. A Firebase flake fails only the preview, never the gate.
+`jonnyoc-site/`, `bin/check-csp-hashes.py`, or this workflow — `*.md` is kept,
+unlike terraform's discover, since the site's content is markdown. In scope, the
+**build** job builds exactly as the merge deploy does (`hugo --minify`, no
+secret, so it runs for fork PRs too) and checks the CSP `script-src` hashes.
 
 ### site-gate
 
 A fixed-name summary job (`if: always()`, `needs:` `discover` and `build`) that
 fails if either failed or was cancelled and passes when the build skips (a
 non-site PR). It reflects the secret-free build — which runs on every in-scope PR,
-forks included — not the preview, so a preview-deploy flake can't redden it and it
-gates exactly the content the live deploy builds. This is the required check the
-`main` ruleset uses so a build-breaking hugo or theme bump can't automerge.
+forks included — and gates the exact content the live deploy builds. This is the
+required check the `main` ruleset uses so a build-breaking hugo or theme bump
+can't automerge.
 
 ## terraform
 
@@ -228,19 +230,22 @@ gated plan), and passes when a non-infra PR skips the plan.
 
 ## hugo go.sum autofix
 
-Fires on a PR touching `jonnyoc-site/go.{mod,sum}`. Blowfish (the Hugo theme) is
-an indirect gomod require, so Renovate's `go get` records only its `/go.mod` hash
-and leaves the superseded lines behind; only Hugo's own tooling records the
-content hash, and the Mend-hosted Renovate app can't run it. This job regenerates
-a complete, tidy `go.sum` (`hugo mod tidy` plus a build) and amends it into the
-Renovate commit, so each bump stays one clean commit rather than growing a
-checksum-fixup churn.
+Fires on a PR touching `jonnyoc-site/go.{mod,sum}` (gated to non-draft,
+same-repo `renovate[bot]` PRs). Blowfish (the Hugo theme) is an indirect gomod
+require, so Renovate's `go get` records only its `/go.mod` hash and leaves the
+superseded lines behind; only Hugo's own tooling records the content hash, and
+the Mend-hosted Renovate app can't run it. This job regenerates a complete, tidy
+`go.sum` (`hugo mod tidy` plus a build) and amends it into the Renovate commit,
+so each bump stays one clean commit rather than growing a checksum-fixup churn.
 
 The amend is force-pushed with a short-lived token from the `lexographer` **GitHub
 App** (`AUTOFIX_APP_ID` / `AUTOFIX_APP_KEY`), not `GITHUB_TOKEN`: a `GITHUB_TOKEN`
-push wouldn't re-trigger the required `site-gate` check and would hang the PR. It
-can't loop — the push only happens when `go.sum` is incomplete, which the pushed
-fix clears. Fork PRs are skipped (read-only token, unpushable branch).
+push wouldn't re-trigger the required `site-gate` check and would hang the PR.
+The App token is minted only when `go.sum` actually changed and passed
+transiently via `GIT_CONFIG_*` environment variables (never persisted in
+`.git/config`). It can't loop — the push only happens when `go.sum` is
+incomplete, which the pushed fix clears. Fork PRs are skipped (read-only token,
+unpushable branch).
 
 ## claude review
 
@@ -294,19 +299,19 @@ which is the one case that most needs to stay in it.
 own discretion — #497 got a "no issues found" comment, while #485 and #491 got
 nothing from runs that spent four minutes doing the work — and an empty PR reads
 exactly like a review that never fired. So when the review succeeds and the
-Claude App left neither an issue comment nor an inline one, this job says so in
-a line of its own, with the run's turn count and duration read from the
-action's execution file — numbers only, since that file is the transcript the
-action keeps out of the log. They tell a run that stopped before reviewing
-(#957: two and three turns, under seven seconds) from one that reviewed and
-stayed quiet. It checks both lists, since findings land on the diff and the
-summary does not, and matches `claude` and `claude[bot]` because GraphQL and
-REST disagree on a bot's login. It holds `pull-requests: write` for the same
-reason `request-signoff` does, and for the same reason is a job the agent's
-shell never enters. Unlike sign-off it is not gated on the PR's author: the
-ambiguity is identical on the owner's own labelled PRs. It stays silent after a
-failed review — that is what the check status is for, and "no findings" would be
-a claim nobody verified.
+Claude App left neither an issue comment nor an inline one during this run, this
+job says so in a line of its own, with the run's turn count and duration read
+from the action's execution file (falling back when metrics are absent) —
+numbers only, since that file is the transcript the action keeps out of the log.
+They tell a run that stopped before reviewing (#957: two and three turns, under
+seven seconds) from one that reviewed and stayed quiet. It checks both REST
+comment lists scoped to `created_at >= started_at` (so an earlier run's comment
+cannot mask a silent re-run), matching `user.type == "Bot"` and `claude[bot]`.
+It holds `pull-requests: write` for the same reason `request-signoff` does, and
+for the same reason is a job the agent's shell never enters. Unlike sign-off it
+is not gated on the PR's author: the ambiguity is identical on the owner's own
+labelled PRs. It stays silent after a failed review — that is what the check
+status is for, and "no findings" would be a claim nobody verified.
 
 Two inputs here are unpinned, against the discipline everything else follows.
 The model is deliberate — the action takes Claude Code's own default, and a
@@ -367,7 +372,7 @@ leaves a `pull-requests: write` `GITHUB_TOKEN` in its place, but it returns
 before the OIDC exchange and so drops the workflow-file check below with it, and
 it moves the review's comments to `github-actions[bot]` — the author
 `review-outcome` keys on, and an identity this repo already disambiguates with
-markers elsewhere, as the Firebase preview comment does. Denying the primitives
+markers elsewhere, as the terraform plan comment does. Denying the primitives
 costs neither.
 
 That skill stops before reviewing when the PR "does not need code review (e.g.

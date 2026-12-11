@@ -25,12 +25,20 @@
         api_token: "{{ hcloud_token }}"
         name: "{{ mol_platform.name }}"
         state: absent
+      register: mol_server_delete
+      until: mol_server_delete is succeeded
+      retries: 5
+      delay: 10
 
     - name: Delete the SSH key
       hetzner.hcloud.ssh_key:
         api_token: "{{ hcloud_token }}"
         name: "{{ mol_platform.name }}-key"
         state: absent
+      register: mol_ssh_key_delete
+      until: mol_ssh_key_delete is succeeded
+      retries: 5
+      delay: 10
 
     - name: Clear the Molecule instance config
       ansible.builtin.copy:
