@@ -16,10 +16,9 @@ exception — it is UTC, so `terraform drift plan` is the one row that drifts
 against the rest, landing 06:41 local in winter and 07:41 in summer.
 
 Both UK transitions land at 01:00 on a Sunday, so 01:00–02:00 is skipped in
-spring and runs twice in autumn. The three weekly rows in that hour — the
-photo library backup on scholam (Tue 01:00), `podman_backup` on rogue-trader
-(Wed 01:00) and `home_backup` on solar (Thu 01:00) — never meet it. Four
-interval timers do, daily: `arbites`,
+spring and runs twice in autumn. The two weekly rows in that hour —
+`podman_backup` on rogue-trader (Wed 01:00) and `home_backup` on solar (Thu
+01:00) — never meet it. Four interval timers do, daily: `arbites`,
 `beets-pipeline`, `nas-raid` and `inquisition` lose their ticks in that hour
 each spring and repeat them each autumn, which for a reconcile, a poll and two
 health checks is nothing. Keep new daily and Sunday jobs out of that hour.
@@ -53,7 +52,6 @@ Network API: `setting/mgmt` still reports the older combined scheme's
 | Mon 00:00 | `btrfs-balance` — solar, scholam, rogue-trader | `btrfsmaintenance_balance_period` |
 | Mon 03:00 | `autoupdate` — solar | `autoupdate_oncalendar`, role default |
 | Mon 06:41 winter, 07:41 summer | terraform drift plan | `.github/workflows/terraform.yml` |
-| Tue 01:00 | `restic_backup` photo library — scholam | `restic_backup_oncalendar`, `scholam.yml` |
 | Tue 03:00 | `autoupdate` — auspex | `autoupdate_oncalendar`, `auspex.yml` |
 | Tue 03:00 | `photos-backup` → port-wander | DSM task config |
 | Wed 00:00 | `podman_backup` — solar | `podman_backup_oncalendar`, `solar.yml` |

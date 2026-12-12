@@ -44,7 +44,7 @@ first (below), or drive the others from any machine meeting the above.
 
 ## What is and isn't backed up
 
-The full backup architecture — all eight layers — is in [`backups.md`](backups.md);
+The full backup architecture — all seven layers — is in [`backups.md`](backups.md);
 this is the recovery-relevant summary.
 
 `podman_backup` runs on `solar`, `rogue-trader` and `auspex`, writing a per-host
@@ -58,11 +58,6 @@ restic repo to `/nfs/astropath/<hostname>-home-backup` holding that host's `/hom
 minus re-acquirable churn and `.vault_pass` (see [`backups.md`](backups.md)).
 It shares the `restic_backup` engine with `podman_backup`, and both sets of repos
 sit under `astropath`.
-
-`scholam` also runs the engine over the `/scriptorum/photos` library, into
-`/nfs/scriptorum/scholam-photos-backup` under `scholam`'s host key. It has no
-off-site copy, so it restores a deleted or corrupted photo (see
-[Photo library](#photo-library)), not a lost NAS.
 
 `scholam`'s only podman workload is `node_exporter`, which is stateless, so it has
 no podman repo; its recoverable state is the git repo, `.vault_pass`, and its
@@ -94,8 +89,8 @@ The tasks reach the box through the `storagebox_gateway` forward on
 `rogue-trader`, so it is on the restore path as well as the backup path — see
 [administratum](#administratum-nas).
 
-**Second off-site copy:** two more Hyper Backup tasks write the podman and home
-restic repos to the Cloudflare R2 bucket `reclusiam` — `podman-backup-r2` Wednesday 06:00,
+**Second off-site copy:** two more Hyper Backup tasks write the restic repos to
+the Cloudflare R2 bucket `reclusiam` — `podman-backup-r2` Wednesday 06:00,
 `home-backup-r2` Thursday 06:00; the photo library is not among them. This is
 the copy to reach for when port-wander cannot serve: the NAS and the storage box
 lost together, no route back to the box, or the mirror having already copied the
@@ -562,29 +557,6 @@ resolves it before a human looks. A hit means the inhibition was engaged: the
 host is healthy and the fault is the webhook, not this runbook's path.
 Otherwise treat a missed beat as this host.
 
-## Photo library
-
-A photo deleted or damaged on the share comes back from the
-`scholam-photos-backup` repo by hand, on `scholam`, which holds the key. Restore
-into a scratch directory on the same share, so nothing lands on scholam's disk,
-then copy back what was lost:
-
-```bash
-sudo restic --password-file /etc/restic/password \
-  --repo /nfs/scriptorum/scholam-photos-backup \
-  restore latest --include /nfs/scriptorum/photos/2019 \
-  --target /nfs/scriptorum/photos-restore
-sudo rsync -a --checksum --numeric-ids \
-  /nfs/scriptorum/photos-restore/nfs/scriptorum/photos/2019/ \
-  /nfs/scriptorum/photos/2019/
-```
-
-Narrow `--include` to what was lost, or drop it for the whole library. Where the
-damage predates `latest`, `restic snapshots` and `restic find <file>` name the
-last good snapshot to restore instead. `--checksum` because a damaged photo
-keeps its size and mtime, which rsync's quick check would trust. No `--delete`:
-this merges back rather than replacing. Delete the scratch tree afterwards.
-
 ## administratum (NAS)
 
 **Not in this repo at all any more.** It left the inventory when its last Docker
@@ -622,8 +594,6 @@ re-pin the new host key on its own.
 The `*-podman-backup` and `*-home-backup` restic repos and the `/scriptorum/photos`
 library are also mirrored off-site to a Hetzner storage box by three Synology Hyper
 Backup tasks (podman Wednesday 02:00, home Thursday 04:00, photos Tuesday 03:00).
-`scholam-photos-backup` is not: a lost NAS takes the library's version history
-with it, and the library comes back as its last mirrored state.
 
 **Restore the path before the data.** The box refuses every source outside
 Hetzner, and a rebuilt NAS is outside it, so a restored Hyper Backup task pointed
@@ -646,7 +616,7 @@ rogue-trader's and auspex's backups can then be restored as normal. The laptop's
 SMB share on `scriptorum` is not mirrored off-site, so it is not recovered — the
 laptop simply resumes Time Machine onto the rebuilt share.
 
-The podman and home restic repos have a second off-site copy in the Cloudflare R2 bucket
+The restic repos have a second off-site copy in the Cloudflare R2 bucket
 `reclusiam`, written by two more Hyper Backup tasks (`podman-backup-r2`
 Wednesday 06:00, `home-backup-r2` Thursday 06:00; not the photo library). There
 is no path to restore first: the NAS reaches R2 directly over HTTPS. There is a
