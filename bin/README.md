@@ -72,8 +72,8 @@ renders for them, are never converged, and `arbites` applies main to the fleet
 within ~15 min. The edge list is derived from the tree's own `include_role` calls
 rather than kept here, and a shape it cannot read aborts the run instead of
 silently narrowing the matrix. Backs the discover job in
-`.github/workflows/molecule.yml`; the `patrol`, `refine`, and
-`unattended-author` skills call it to pick the scenarios to test or the
+`.github/workflows/molecule.yml`; the `patrol`, `refine`, `branch-finaliser`,
+and `unattended-author` skills call it to pick the scenarios to test or the
 host plays to apply.
 
 ## shellcheck-jinja.sh
