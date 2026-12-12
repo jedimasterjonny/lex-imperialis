@@ -166,11 +166,18 @@ scrape_configs:
 {% if prometheus_alertmanager_targets %}
 
   # The same targets the alerting block above routes to, scraped here for
-  # up{job="alertmanager"} and the delivery counters AlertmanagerNotificationsFailing
-  # reads. One address for both, so the one Alertmanager carries one instance label.
-  # Gated on the same var as that block, so an empty list leaves no job scraping
-  # nothing rather than one half of the pair rendering without the other.
+  # up{job="alertmanager"}, AlertmanagerNotificationsFailing, and
+  # AlertmanagerSilencesActive. One address for both, so the one Alertmanager
+  # carries one instance label; prometheus_alertmanager_instance overrides it
+  # when Alertmanager binds loopback so alerts still name the host. Gated on the
+  # same var as that block, so an empty list leaves no job scraping nothing
+  # rather than one half of the pair rendering without the other.
   - job_name: alertmanager
     static_configs:
       - targets: {{ prometheus_alertmanager_targets | to_json }}
+{% if prometheus_alertmanager_instance %}
+    relabel_configs:
+      - target_label: instance
+        replacement: {{ prometheus_alertmanager_instance | to_json }}
+{% endif %}
 {% endif %}

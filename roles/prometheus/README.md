@@ -61,6 +61,10 @@ watch the split. Scraper and TSDB on one host need none of it.
   path blipped rather than on Alertmanager being down. Delivering an alert about
   Alertmanager needs a live Alertmanager, so the `Watchdog` deadman is what
   surfaces a wholly dead one. Empty configures no alerting and loads no rules.
+- `prometheus_alertmanager_instance` — optional `instance` label override on the
+  `alertmanager` scrape job. Set when Alertmanager binds loopback so alerts
+  still name the host and TSDB history stays continuous while the scrape itself
+  remains on `127.0.0.1`.
 - `prometheus_node_targets` — `host:9100` node_exporter scrape targets.
 - `prometheus_cadvisor_targets` — `host:8080` cadvisor scrape targets, scraped at
   cadvisor's own 30s housekeeping interval rather than the global 15s, and with

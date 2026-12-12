@@ -3691,3 +3691,86 @@ tests:
       - eval_time: 5h5m
         alertname: NasRaidProbeOverdue
         exp_alerts: []
+
+  # Active Alertmanager silences suppress alerts by design; 3h outlasts
+  # enginseer's 2h maintenance silences while surfacing anything forgotten or
+  # planted without notice.
+  - interval: 5m
+    name: active alertmanager silences standing over 3h alert
+    input_series:
+      - series: 'alertmanager_silences{job="alertmanager",instance="auspex:9093",state="active"}'
+        values: "2x40"
+      - series: 'alertmanager_silences{job="alertmanager",instance="auspex:9093",state="pending"}'
+        values: "1x40"
+      - series: 'alertmanager_silences{job="alertmanager",instance="auspex:9093",state="expired"}'
+        values: "5x40"
+    alert_rule_test:
+      - eval_time: 2h55m
+        alertname: AlertmanagerSilencesActive
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: AlertmanagerSilencesActive
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: alertmanager
+              instance: auspex:9093
+              state: active
+            exp_annotations:
+              summary: "2 active Alertmanager silence(s) on auspex:9093"
+              description: >-
+                Alertmanager on auspex:9093 has had 2 active silence(s)
+                for over 3 hours — alerts matching those silences are being suppressed.
+
+  - interval: 5m
+    name: non-active or 2h maintenance alertmanager silences stay silent
+    input_series:
+      - series: 'alertmanager_silences{job="alertmanager",instance="auspex:9093",state="active"}'
+        values: "1x25 0x20"
+      - series: 'alertmanager_silences{job="alertmanager",instance="auspex:9093",state="pending"}'
+        values: "3x45"
+      - series: 'alertmanager_silences{job="alertmanager",instance="auspex:9093",state="expired"}'
+        values: "4x45"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: AlertmanagerSilencesActive
+        exp_alerts: []
+      - eval_time: 3h5m
+        alertname: AlertmanagerSilencesActive
+        exp_alerts: []
+
+  # A normal weekly autoupdate finishes in minutes; a host deferred for over 2h
+  # is either wedged in autoupdate or spoofing it to stay off main.
+  - interval: 5m
+    name: a host held by arbites for over 2h alerts
+    input_series:
+      - series: 'arbites_host_held{job="node",instance="scholam:9100",host="solar"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 1h55m
+        alertname: ArbitesHeld
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: ArbitesHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: scholam:9100
+              host: solar
+            exp_annotations:
+              summary: "fleet reconcile held for solar on scholam:9100"
+              description: >-
+                arbites on scholam:9100 has deferred solar due to
+                autoupdate for over 2 hours — last_applied has not advanced and
+                solar is not receiving commits.
+
+  - interval: 5m
+    name: a short autoupdate hold that clears within 2h stays silent
+    input_series:
+      - series: 'arbites_host_held{job="node",instance="scholam:9100",host="solar"}'
+        values: "1x6 0x30"
+    alert_rule_test:
+      - eval_time: 2h5m
+        alertname: ArbitesHeld
+        exp_alerts: []

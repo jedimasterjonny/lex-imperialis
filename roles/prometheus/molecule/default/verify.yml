@@ -101,6 +101,23 @@
       retries: 30
       delay: 2
 
+    # Alertmanager stays bound to loopback while prometheus_alertmanager_instance
+    # relabels the scraped instance label so alerts still name the host.
+    - name: The alertmanager job scrapes loopback with the relabelled instance
+      vars:
+        prometheus_alertmanager_active: >-
+          {{ prometheus_targets.json.data.activeTargets
+             | selectattr('labels.job', 'eq', 'alertmanager') | list }}
+      ansible.builtin.assert:
+        that:
+          - prometheus_alertmanager_active | length == 1
+          - (prometheus_alertmanager_active | first).scrapeUrl == 'http://localhost:9093/metrics'
+          - (prometheus_alertmanager_active | first).labels.instance == 'alertmanager-test:9093'
+        fail_msg: >-
+          the alertmanager scrape target {{ prometheus_alertmanager_active }} does not
+          scrape loopback with the configured instance label override.
+        quiet: true
+
     - name: Read the loaded alert rules
       ansible.builtin.uri:
         url: http://127.0.0.1:9090/api/v1/rules

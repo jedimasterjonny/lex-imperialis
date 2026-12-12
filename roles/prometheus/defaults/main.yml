@@ -36,6 +36,11 @@ prometheus_retention_time: 30d
 # until a host sets it.
 prometheus_alertmanager_targets: []
 
+# Optional `instance` label override for the alertmanager scrape job. Set when
+# Alertmanager binds loopback (127.0.0.1:9093) so Alertmanager alerts still name
+# the host and preserve TSDB series continuity without exposing 9093 on the LAN.
+prometheus_alertmanager_instance: ""
+
 # node_exporter scrape targets, each "host:9100".
 prometheus_node_targets: []
 
