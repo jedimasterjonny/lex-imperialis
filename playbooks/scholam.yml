@@ -11,6 +11,9 @@
     # Every login this host has logged came from itself or the two MacBooks,
     # and each client offers the hybrids.
     sshd_pq_kex_only: true
+    # Allow ssh -L so ad-hoc dev servers can bind 127.0.0.1 instead of opening
+    # ports on the LAN.
+    sshd_allow_tcp_forwarding: local
     # Staggered autoupdate: the control host updates last, after the other hosts
     # have taken the week's snapshots, so a brick surfaces before scholam reboots.
     autoupdate_oncalendar: "Fri *-*-* 03:00:00"
@@ -32,14 +35,34 @@
     # open only its own repos — the astropath export carries this host's and
     # the other LAN host's; rogue-trader's sit on xenos, off this export.
     restic_backup_password: "{{ scholam_restic_password }}"
-    firewalld_ports:
-      # node_exporter, scraped by the Prometheus on auspex over the LAN.
+    # Close node_exporter (now source-scoped to auspex below) and the retired
+    # ad-hoc dev-server ports globally.
+    firewalld_disabled_ports:
       - 9100/tcp
-      # The owner's ad-hoc dev servers.
       - 3000-3003/tcp
+    firewalld_rich_rules:
+      # node_exporter, scraped only by the Prometheus on auspex over the LAN.
+      - >-
+        rule family="ipv4"
+        source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
+        port port="9100" protocol="tcp" accept
     # Bind node_exporter to the LAN interface only, so it isn't exposed on
     # the incus and libvirt bridges.
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
+  pre_tasks:
+    # Resolve auspex's LAN IPv4 at apply time so the node_exporter rich rule
+    # keeps private addresses out of this public repo.
+    - name: Resolve auspex's LAN IPv4 address
+      ansible.builtin.getent:
+        database: ahostsv4
+        key: auspex
+
+    - name: Assert auspex resolved to a single IPv4 address
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['getent_ahostsv4'] | length == 1
+        fail_msg: "expected auspex to resolve to one IPv4 address, got {{ ansible_facts['getent_ahostsv4'] | list }}"
+        quiet: true
   roles:
     - common
     - sshd

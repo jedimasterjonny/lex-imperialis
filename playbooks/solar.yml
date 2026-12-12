@@ -43,9 +43,13 @@
     # and its perms, so the role creates no data dirs here.
     arr_data_root: /nfs/scriptorum/arr-data
     arr_data_dirs: {}
-    # Firewall openings beyond the ssh baseline. caddy serves http/https, and
-    # QUIC needs 443/udp too. Plex runs on the host network, so its ports are
-    # opened here: 32400 plus the GDM/DLNA discovery set.
+    # Plex runs on an isolated podman network (plex.network), so advertise both
+    # its Caddy hostname and solar's LAN IP:32400 instead of its 10.89.10.x
+    # container address.
+    arr_plex_advertise_ip: "https://plex.{{ caddy_domain }}:443,http://{{ ansible_facts['default_ipv4']['address'] }}:32400/"
+    # Firewall openings beyond the ssh baseline. caddy serves http/https (plus
+    # 443/udp for QUIC), and Plex publishes 32400/tcp for LAN clients, auspex
+    # and tautulli.
     firewalld_services:
       - ssh
       - http
@@ -53,16 +57,49 @@
     firewalld_ports:
       - 443/udp
       - 32400/tcp
+    # Close the retired Plex GDM/DLNA/Roku discovery ports and the globally-open
+    # exporter ports (now source-scoped to auspex below).
+    firewalld_disabled_ports:
       - 1900/udp
       - 5353/udp
       - 8324/tcp
       - 32410/udp
       - 32412-32414/udp
       - 32469/tcp
-      # node_exporter, scraped by the Prometheus on auspex over the LAN.
       - 9100/tcp
-      # cadvisor, scraped by the Prometheus on auspex over the LAN.
       - 8080/tcp
+    firewalld_rich_rules:
+      # node_exporter and cadvisor, scraped only by the Prometheus on auspex.
+      - >-
+        rule family="ipv4"
+        source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
+        port port="9100" protocol="tcp" accept
+      - >-
+        rule family="ipv4"
+        source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
+        port port="8080" protocol="tcp" accept
+    # Isolate plex.network (10.89.10.0/24): DROP all traffic to host INPUT
+    # except DNS (aardvark-dns on the bridge gateway), and drop all forwarded
+    # egress to RFC1918 while permitting public internet egress (plex.tv) and
+    # keeping established/related replies to inbound LAN/Caddy sessions intact.
+    firewalld_zones:
+      plex:
+        target: DROP
+        sources:
+          - 10.89.10.0/24
+        services:
+          - dns
+    firewalld_policies:
+      plex-egress:
+        ingress_zones:
+          - plex
+        egress_zones:
+          - ANY
+        target: ACCEPT
+        rich_rules:
+          - rule family="ipv4" destination address="10.0.0.0/8" drop
+          - rule family="ipv4" destination address="172.16.0.0/12" drop
+          - rule family="ipv4" destination address="192.168.0.0/16" drop
     # Bind node_exporter and cadvisor to the LAN interface only, so they aren't
     # exposed on solar's podman container networks.
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
@@ -98,6 +135,20 @@
     # open only its own repos — the astropath export carries this host's and
     # the other LAN host's; rogue-trader's sit on xenos, off this export.
     restic_backup_password: "{{ solar_restic_password }}"
+  pre_tasks:
+    # Resolve auspex's LAN IPv4 at apply time so the exporter rich rules keep
+    # private addresses out of this public repo.
+    - name: Resolve auspex's LAN IPv4 address
+      ansible.builtin.getent:
+        database: ahostsv4
+        key: auspex
+
+    - name: Assert auspex resolved to a single IPv4 address
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['getent_ahostsv4'] | length == 1
+        fail_msg: "expected auspex to resolve to one IPv4 address, got {{ ansible_facts['getent_ahostsv4'] | list }}"
+        quiet: true
   roles:
     - common
     - sshd

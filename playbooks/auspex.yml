@@ -37,22 +37,13 @@
     firewalld_ports:
       - 9090/tcp
       - 3001/tcp
-    # Close local-only and narrowly-scoped ports globally: 9100/tcp and 8080/tcp
-    # are scraped only by local host-networked Prometheus over lo, which firewalld
-    # accepts ahead of zone rules. 9093/tcp is likewise reached locally over lo by
-    # Prometheus and scoped to solar alone via rich rule below for Homepage's
-    # Alertmanager tile.
+    # Close local-only ports globally: 9093/tcp, 9100/tcp and 8080/tcp are
+    # reached only by local host-networked Prometheus over lo, which firewalld
+    # accepts ahead of zone rules. Alertmanager also binds 127.0.0.1:9093.
     firewalld_disabled_ports:
       - 9093/tcp
       - 9100/tcp
       - 8080/tcp
-    # roles/firewalld never prunes old rich rules, so if solar's DHCP lease ever
-    # changes the previous rule must be removed by hand.
-    firewalld_rich_rules:
-      - >-
-        rule family="ipv4"
-        source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
-        port port="9093" protocol="tcp" accept
     # Bind the LAN rather than the role's loopback default: Grafana on solar
     # queries this.
     prometheus_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9090"
@@ -114,16 +105,14 @@
     # neither.
     prometheus_unpoller_targets:
       - 127.0.0.1:9130
-    # Both routed to and scraped, from the one var: with the second scraper gone
-    # there is no longer any way for this Alertmanager to arrive under two
-    # instance labels. By hostname rather than loopback, for the reason the
-    # exporters bind the LAN above — this scrape is what yields
-    # up{job="alertmanager"} and the delivery counters
-    # AlertmanagerNotificationsFailing reads, and `localhost:9093` would title
-    # every one of those alerts with a name four other hosts could equally answer
-    # to.
+    # Both routed to and scraped from the one var. Alertmanager binds loopback
+    # only (alertmanager_listen_address default), matching unpoller above, so
+    # its unauthenticated API is never exposed on the LAN. Relabel the scraped
+    # instance to auspex:9093 so Alertmanager alerts still name this host and
+    # TSDB series stay continuous without binding 9093 on the LAN.
     prometheus_alertmanager_targets:
-      - auspex:9093
+      - 127.0.0.1:9093
+    prometheus_alertmanager_instance: auspex:9093
     # What the NAS's three Hyper Backup tasks must mirror off-site, as the
     # offsite_mirror probe measures each task's cached manifest against. Keep it in
     # step with docs/backups.md and with the tasks themselves: a repo added to a
@@ -249,7 +238,8 @@
           - https://grafana.{{ caddy_domain }}/api/health
           # homepage serves the apex, so this probes caddy itself on the way through.
           - https://{{ caddy_domain }}/api/healthcheck
-          # plex is host-networked and not proxied, so it is probed on its own port.
+          # plex publishes 32400/tcp directly on solar for LAN clients; keep the
+          # target on that port so its probe series stay continuous.
           - http://solar:32400/identity
       # transmission's RPC is auth-walled, so it answers 401, not 200 — which still
       # proves the daemon is serving.
@@ -293,20 +283,6 @@
       - module: tcp_ssh_banner
         targets:
           - 192.168.3.4:23
-  pre_tasks:
-    # Resolve solar's LAN IPv4 at apply time so the Alertmanager rich rule keeps
-    # private addresses out of this public repo.
-    - name: Resolve solar's LAN IPv4 address
-      ansible.builtin.getent:
-        database: ahostsv4
-        key: solar
-
-    - name: Assert solar resolved to a single IPv4 address
-      ansible.builtin.assert:
-        that:
-          - ansible_facts['getent_ahostsv4'] | length == 1
-        fail_msg: "expected solar to resolve to one IPv4 address, got {{ ansible_facts['getent_ahostsv4'] | list }}"
-        quiet: true
   roles:
     - common
     - sshd

@@ -31,8 +31,9 @@ homepage_services:
       - Plex:
           icon: plex.png
           description: Media server
-          href: http://solar:32400/web
-          # Host-networked and unproxied, and /identity answers without a token.
+          href: https://plex.{{ caddy_domain }}
+          # Plex sits on isolated plex.network and publishes 32400/tcp on the
+          # host; /identity answers without a token.
           siteMonitor: http://solar:32400/identity
           widget:
             type: plex
@@ -274,11 +275,18 @@ homepage_services:
       - Alertmanager:
           icon: alertmanager.png
           description: Alert routing
-          # No href: auspex:9093 is firewalled to solar so LAN browsers cannot
-          # reach Alertmanager's unauthenticated API directly, while siteMonitor
-          # still probes it from solar.
-          siteMonitor: http://auspex:9093/-/healthy
-          # No widget: homepage ships none for alertmanager.
+          # No href or siteMonitor: Alertmanager binds loopback on auspex so its
+          # unauthenticated API is unreachable off-host; liveness comes from the
+          # Prometheus scrape instead.
+          widget:
+            type: prometheusmetric
+            url: http://auspex:9090
+            refreshInterval: 60000
+            metrics:
+              - label: Up
+                query: up{job="alertmanager"}
+                format:
+                  type: number
   # Host health for the whole fleet, read from the Prometheus on auspex
   # rather than from each host's own exporter: one address to reach, and the
   # same series the alerts evaluate. RAM and Temp are MemoryLow and
