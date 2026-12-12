@@ -5,7 +5,16 @@
 	# so it would pin every sibling subdomain to HTTPS for a year.
 	header Strict-Transport-Security "max-age=31536000"
 {% endif %}
-	header X-Content-Type-Options nosniff
-	header Referrer-Policy strict-origin-when-cross-origin
+	# Defer so Caddy replaces rather than duplicates any header Next.js emits.
+	# CSP carries only frame-ancestors (no script-src) so Next.js inline scripts
+	# keep working.
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Content-Security-Policy "frame-ancestors 'self'"
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		defer
+	}
 	reverse_proxy homepage:3000
 }
