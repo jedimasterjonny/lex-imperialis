@@ -479,25 +479,6 @@ groups:
           summary: "home backup overdue on {{ $labels.instance }}"
           description: "{{ $labels.instance }} has not run a home directory backup in over 8 days."
 
-      - alert: PhotosBackupFailed
-        expr: photos_backup_success == 0
-        for: 15m
-        labels:
-          severity: critical
-        annotations:
-          summary: "photos backup failed on {{ $labels.instance }}"
-          description: "The last photo library backup run on {{ $labels.instance }} failed."
-      # The weekly timer caps a healthy run at ~7 days old; 8 gives a day's grace
-      # before flagging a run that never fired (the metric stops advancing).
-      - alert: PhotosBackupOverdue
-        expr: time() - photos_backup_last_run_timestamp_seconds > 8 * 86400
-        for: 1h
-        labels:
-          severity: warning
-        annotations:
-          summary: "photos backup overdue on {{ $labels.instance }}"
-          description: "{{ $labels.instance }} has not run a photo library backup in over 8 days."
-
       - alert: WordpressDbDumpFailed
         expr: wordpress_db_dump_success == 0
         for: 15m
@@ -517,9 +498,9 @@ groups:
           summary: "WordPress database dump overdue on {{ $labels.instance }}"
           description: "{{ $labels.instance }} has not produced a WordPress database dump in over 2 days."
 
-      # The rules above watch the copy that lands on the NAS. The six below
+      # The three rules above watch the copy that lands on the NAS. The six below
       # watch the copy that leaves it — three DSM Hyper Backup tasks mirroring the
-      # podman and home restic repos and the photo library off-site — where the fault that matters
+      # restic repos and the photo library off-site — where the fault that matters
       # is one DSM's own task notification cannot see: a task that stops copying a
       # folder still finishes and still reports success, so a repo falls out of the
       # off-site copy with every run green. rogue-trader-home-backup was out of the
@@ -1207,7 +1188,7 @@ groups:
       # Restricted to .service because node_exporter now also exports the
       # nfs-<name>.mount units NfsShareUnmounted reads, and a mount unit that fails to
       # mount is `failed` and not `active` at once — one fault, two alerts, on the same
-      # group_by reasoning. A matcher rather than a fifteenth name!~ alternative: that
+      # group_by reasoning. A matcher rather than a fourteenth name!~ alternative: that
       # roster is the set of units whose *_success metric carries a bespoke *Failed
       # rule, held clause-for-clause against ScheduledJobMetricMissing by
       # bin/check-alert-test-coverage.py, and a mount unit has no such metric to be
@@ -1215,7 +1196,7 @@ groups:
       - alert: SystemdUnitFailed
         expr: >-
           node_systemd_unit_state{state="failed", name=~".+[.]service",
-          name!~"(arbites|inquisition|smartmon|offsite-mirror|nas-raid|r2-mirror|podman-backup|home-backup|photos-backup|autoupdate|wordpress-cron|wordpress-db-dump|wordpress-update-check|wordpress-boost)[.]service"}
+          name!~"(arbites|inquisition|smartmon|offsite-mirror|nas-raid|r2-mirror|podman-backup|home-backup|autoupdate|wordpress-cron|wordpress-db-dump|wordpress-update-check|wordpress-boost)[.]service"}
           == 1
         for: 15m
         labels:
@@ -1843,7 +1824,6 @@ groups:
         expr: >-
           (group by (instance, name) (node_systemd_unit_state{name="podman-backup.service"}) unless on (instance) podman_backup_success)
           or (group by (instance, name) (node_systemd_unit_state{name="home-backup.service"}) unless on (instance) home_backup_success)
-          or (group by (instance, name) (node_systemd_unit_state{name="photos-backup.service"}) unless on (instance) photos_backup_success)
           or (group by (instance, name) (node_systemd_unit_state{name="wordpress-db-dump.service"}) unless on (instance) wordpress_db_dump_success)
           or (group by (instance, name) (node_systemd_unit_state{name="wordpress-cron.service"}) unless on (instance) wordpress_cron_success)
           or (group by (instance, name) (node_systemd_unit_state{name="wordpress-update-check.service"}) unless on (instance) wordpress_update_check_success)

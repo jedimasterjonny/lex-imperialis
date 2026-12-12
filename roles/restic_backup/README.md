@@ -62,9 +62,8 @@ there, initialise it, back up into it and exit 0 reporting success while the rea
 repository silently stopped receiving snapshots.
 
 Consumers `include_role` this engine and set the vars — `podman_backup` and
-`home_backup` are the two. `scholam`'s play also lists it directly, as its photo
-library backup. The podman and home repos are mirrored off-site out of band by
-four NAS-side Synology Hyper Backup tasks — two to the Hetzner storage box, two
+`home_backup` are the two. The on-NAS repos are mirrored off-site out of band by
+five NAS-side Synology Hyper Backup tasks — three to the Hetzner storage box, two
 to Cloudflare R2 — each covering a named list of repos, so a new repo under
 `astropath` inherits none of them. See [`docs/backups.md`](../../docs/backups.md)
 for the full backup architecture and
@@ -185,8 +184,7 @@ from systemd's `$SERVICE_RESULT`) and `<name>_backup_last_run_timestamp_seconds`
 node_exporter scrapes that file (its `node_exporter_textfile_directory` must
 match), and the `prometheus` role turns a failed or missed run into an
 Alertmanager notification (`PodmanBackupFailed`/`Overdue`,
-`HomeBackupFailed`/`Overdue`, `PhotosBackupFailed`/`Overdue`). A failed
-`restic check` trips the same metric, so a
+`HomeBackupFailed`/`Overdue`). A failed `restic check` trips the same metric, so a
 `*BackupFailed` that persists while fresh snapshots still land points at
 repository corruption rather than a failed run — inspect
 `journalctl -u <name>-backup` and recover per
