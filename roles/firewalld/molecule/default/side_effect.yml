@@ -1,10 +1,12 @@
 ---
-# Re-apply the role removing a previously opened service and port so verify
-# proves removals take effect on a converged host, not only on stock defaults.
-- name: Remove previously opened service and port
+# Re-apply the role removing a previously opened service and port, dropping one
+# default-zone rich rule, and rotating an IP in a custom-zone rich rule so
+# verify proves removals and authoritative rich-rule pruning take effect on a
+# converged host.
+- name: Remove previously opened service, port and stale rich rules
   hosts: all
   tasks:
-    - name: Re-apply firewalld disabling http and 9093/tcp
+    - name: Re-apply firewalld disabling http, 9093/tcp and pruning stale rich rules
       ansible.builtin.include_role:
         name: firewalld
       vars:
@@ -15,9 +17,33 @@
           - 32412-32414/udp
         firewalld_rich_rules:
           - rule family="ipv4" source address="192.168.3.0/24" port port="9100" protocol="tcp" accept
-          - rule family="ipv4" source address="192.168.3.10/32" port port="9093" protocol="tcp" accept
         firewalld_disabled_services:
           - ssh
           - http
         firewalld_disabled_ports:
           - 9093/tcp
+        firewalld_zones:
+          wireguard:
+            target: DROP
+            interfaces:
+              - wg0
+            rich_rules:
+              - rule family="ipv4" source address="192.168.1.10/32" service name="ssh" accept
+              - rule family="ipv4" source address="192.168.1.21/32" port port="9100" protocol="tcp" accept
+          plex:
+            target: DROP
+            sources:
+              - 10.89.10.0/24
+            services:
+              - dns
+        firewalld_policies:
+          plex-egress:
+            ingress_zones:
+              - plex
+            egress_zones:
+              - ANY
+            target: ACCEPT
+            rich_rules:
+              - rule family="ipv4" destination address="10.0.0.0/8" drop
+              - rule family="ipv4" destination address="172.16.0.0/12" drop
+              - rule family="ipv4" destination address="192.168.0.0/16" drop

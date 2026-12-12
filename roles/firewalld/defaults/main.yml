@@ -12,14 +12,32 @@ firewalld_services:
   - ssh
 firewalld_ports: []
 
-# Rich rules, for openings a plain service/port can't express — chiefly scoping a
-# port to a source so it is not exposed on every interface (a public host opening
-# a port only to its private subnet). Each item is a full rich-rule string.
+# Rich rules in the default zone, for openings a plain service/port can't
+# express — chiefly scoping a port to a source IP or subnet. Each item is a
+# full rich-rule string.
 firewalld_rich_rules: []
 
-# Services and ports removed from the default zone. Applied after openings and
-# rich rules so disabling stock ssh cannot drop a session before a source-scoped
-# ssh rich rule is already in place. Disabling ssh requires overriding
-# firewalld_services so it no longer carries the default ssh.
+# Remove rich rules present in the default zone and any custom zone below that
+# are not declared here, so a DHCP lease change or retired rule leaves no stale
+# opening behind. Set false during an ad-hoc recovery converge that rides a
+# temporary WAN rich rule.
+firewalld_purge_rich_rules: true
+
+# Services and ports removed from the default zone. Applied after openings,
+# rich rules and zone bindings so disabling stock ssh cannot drop a session
+# before a source-scoped ssh rich rule is already in place. Disabling ssh
+# requires overriding firewalld_services so it no longer carries the default ssh.
 firewalld_disabled_services: []
 firewalld_disabled_ports: []
+
+# Additional zones beyond the default zone, keyed by zone name. Each entry
+# accepts optional target (default, ACCEPT, DROP, %%REJECT%%), interfaces,
+# sources, services, ports and rich_rules. Openings apply before interface or
+# source bindings so moving a live interface into its own zone cannot drop an
+# active session.
+firewalld_zones: {}
+
+# Firewalld policies governing cross-zone and host traffic, keyed by policy
+# name. Each entry accepts ingress_zones, egress_zones, optional target
+# (CONTINUE, ACCEPT, DROP, REJECT), priority, services, ports and rich_rules.
+firewalld_policies: {}

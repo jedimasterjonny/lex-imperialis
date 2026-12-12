@@ -98,10 +98,9 @@
       become: true
       register: firewalld_rich_rules_out
 
-    # One rule line scoping the port to the source — not two loose substrings
-    # (a split rule would pass) nor the exact rule string (firewalld may requote
-    # or reorder tokens).
-    - name: The source-scoped rich rules are present
+    # One rule line scoping the port to the source, and the rule dropped in
+    # side_effect.yml is pruned rather than left behind.
+    - name: The default zone permanent rich rules match the reconciled set
       ansible.builtin.assert:
         that:
           - >-
@@ -110,9 +109,99 @@
             | list | length > 0
           - >-
             firewalld_rich_rules_out.stdout_lines
-            | select('search', '192.168.3.10/32') | select('search', '9093')
+            | select('search', '192.168.3.10/32')
+            | list | length == 0
+        fail_msg: "default zone permanent rich rules did not reconcile: {{ firewalld_rich_rules_out.stdout_lines }}"
+
+    # Custom zones: wireguard (interface-bound, DROP, no https, rotated /32 rule)
+    # and plex (source-bound, DROP, dns only).
+    - name: Read custom zone permanent targets
+      ansible.builtin.command: "firewall-cmd --permanent --zone={{ item }} --get-target"
+      changed_when: false
+      become: true
+      register: firewalld_zone_targets_out
+      loop:
+        - wireguard
+        - plex
+
+    - name: Custom zones carry the DROP target
+      ansible.builtin.assert:
+        that:
+          - item.stdout | trim == 'DROP'
+        fail_msg: "zone {{ item.item }} target is {{ item.stdout | trim }}, expected DROP"
+        quiet: true
+      loop: "{{ firewalld_zone_targets_out.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Interface wg0 is bound to the wireguard zone permanently
+      ansible.builtin.command: firewall-cmd --permanent --zone=wireguard --query-interface=wg0
+      changed_when: false
+      become: true
+
+    - name: Service https is absent from the wireguard zone
+      ansible.builtin.command: firewall-cmd --permanent --zone=wireguard --query-service=https
+      changed_when: false
+      failed_when: false
+      become: true
+      register: firewalld_wg_https
+
+    - name: Wireguard zone does not expose https
+      ansible.builtin.assert:
+        that:
+          - firewalld_wg_https.rc != 0
+          - firewalld_wg_https.stdout | trim == 'no'
+        fail_msg: "https is open in wireguard zone"
+        quiet: true
+
+    - name: Read wireguard zone permanent rich rules
+      ansible.builtin.command: firewall-cmd --permanent --zone=wireguard --list-rich-rules
+      changed_when: false
+      become: true
+      register: firewalld_wg_rich_rules_out
+
+    - name: Wireguard zone permanent rich rules keep current IPs and prune the rotated IP
+      ansible.builtin.assert:
+        that:
+          - >-
+            firewalld_wg_rich_rules_out.stdout_lines
+            | select('search', '192.168.1.10/32') | select('search', 'ssh')
             | list | length > 0
-        fail_msg: a source-scoped rich rule is absent from permanent config
+          - >-
+            firewalld_wg_rich_rules_out.stdout_lines
+            | select('search', '192.168.1.21/32') | select('search', '9100')
+            | list | length > 0
+          - >-
+            firewalld_wg_rich_rules_out.stdout_lines
+            | select('search', '192.168.1.20/32')
+            | list | length == 0
+        fail_msg: "wireguard zone permanent rich rules did not reconcile: {{ firewalld_wg_rich_rules_out.stdout_lines }}"
+
+    - name: Source 10.89.10.0/24 and dns service are configured in the plex zone permanently
+      ansible.builtin.command: "{{ item }}"
+      changed_when: false
+      become: true
+      loop:
+        - firewall-cmd --permanent --zone=plex --query-source=10.89.10.0/24
+        - firewall-cmd --permanent --zone=plex --query-service=dns
+
+    # Policy assertions (permanent and runtime).
+    - name: Read plex-egress permanent policy configuration
+      ansible.builtin.command: firewall-cmd --permanent --info-policy=plex-egress
+      changed_when: false
+      become: true
+      register: firewalld_policy_perm_out
+
+    - name: The plex-egress policy carries the expected permanent rules
+      ansible.builtin.assert:
+        that:
+          - "'target: ACCEPT' in firewalld_policy_perm_out.stdout"
+          - "'ingress-zones: plex' in firewalld_policy_perm_out.stdout"
+          - "'egress-zones: ANY' in firewalld_policy_perm_out.stdout"
+          - "'10.0.0.0/8' in firewalld_policy_perm_out.stdout"
+          - "'172.16.0.0/12' in firewalld_policy_perm_out.stdout"
+          - "'192.168.0.0/16' in firewalld_policy_perm_out.stdout"
+        fail_msg: "plex-egress permanent policy is incomplete: {{ firewalld_policy_perm_out.stdout }}"
 
     # The immediate half. The --permanent queries above prove each opening and
     # removal survives a reload; these mirror them without --permanent to prove
@@ -182,7 +271,7 @@
       become: true
       register: firewalld_runtime_rich_rules_out
 
-    - name: The source-scoped rich rules are present in the running firewall
+    - name: The default zone running rich rules match the reconciled set
       ansible.builtin.assert:
         that:
           - >-
@@ -191,6 +280,55 @@
             | list | length > 0
           - >-
             firewalld_runtime_rich_rules_out.stdout_lines
-            | select('search', '192.168.3.10/32') | select('search', '9093')
+            | select('search', '192.168.3.10/32')
+            | list | length == 0
+        fail_msg: "default zone running rich rules did not reconcile: {{ firewalld_runtime_rich_rules_out.stdout_lines }}"
+
+    - name: Custom zone bindings and services are active in the running firewall
+      ansible.builtin.command: "{{ item }}"
+      changed_when: false
+      become: true
+      loop:
+        - firewall-cmd --zone=wireguard --query-interface=wg0
+        - firewall-cmd --zone=plex --query-source=10.89.10.0/24
+        - firewall-cmd --zone=plex --query-service=dns
+
+    - name: Read wireguard zone running rich rules
+      ansible.builtin.command: firewall-cmd --zone=wireguard --list-rich-rules
+      changed_when: false
+      become: true
+      register: firewalld_wg_runtime_rich_rules_out
+
+    - name: Wireguard zone running rich rules keep current IPs and prune the rotated IP
+      ansible.builtin.assert:
+        that:
+          - >-
+            firewalld_wg_runtime_rich_rules_out.stdout_lines
+            | select('search', '192.168.1.10/32') | select('search', 'ssh')
             | list | length > 0
-        fail_msg: a source-scoped rich rule is absent from the running firewall
+          - >-
+            firewalld_wg_runtime_rich_rules_out.stdout_lines
+            | select('search', '192.168.1.21/32') | select('search', '9100')
+            | list | length > 0
+          - >-
+            firewalld_wg_runtime_rich_rules_out.stdout_lines
+            | select('search', '192.168.1.20/32')
+            | list | length == 0
+        fail_msg: "wireguard zone running rich rules did not reconcile: {{ firewalld_wg_runtime_rich_rules_out.stdout_lines }}"
+
+    - name: Read plex-egress running policy configuration
+      ansible.builtin.command: firewall-cmd --info-policy=plex-egress
+      changed_when: false
+      become: true
+      register: firewalld_policy_runtime_out
+
+    - name: The plex-egress policy is active in the running firewall
+      ansible.builtin.assert:
+        that:
+          - "'target: ACCEPT' in firewalld_policy_runtime_out.stdout"
+          - "'ingress-zones: plex' in firewalld_policy_runtime_out.stdout"
+          - "'egress-zones: ANY' in firewalld_policy_runtime_out.stdout"
+          - "'10.0.0.0/8' in firewalld_policy_runtime_out.stdout"
+          - "'172.16.0.0/12' in firewalld_policy_runtime_out.stdout"
+          - "'192.168.0.0/16' in firewalld_policy_runtime_out.stdout"
+        fail_msg: "plex-egress running policy is incomplete: {{ firewalld_policy_runtime_out.stdout }}"
