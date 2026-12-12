@@ -390,12 +390,15 @@ names, because the action starts the inline-comment MCP server only when
 `claude_args` names it.
 
 The action also refuses to run when the workflow file differs from the copy on
-the default branch: a PR cannot run a workflow it just edited. So a PR changing
-this file gets a green, eleven-second `review` job that reviewed nothing, and
-the change only takes effect once merged — which also means Renovate's own
-majors bumping `claude-code-action` or `actions/checkout` *in this file* are
-systematically the ones that never get reviewed. Sign-off is still requested, so
-the PR stays in the queue, and `review-outcome` stays silent — it gates on the
-action's `conclusion` output, which is empty when the action short-circuits
-without starting Claude, precisely so it cannot report "no findings" about a
-review that never ran.
+the default branch: a PR cannot run a workflow it just edited. It exits 0 from
+that refusal, so the job fails itself when the action's `conclusion` output is
+not `success`. A PR changing this file therefore gets a red, eleven-second
+`review` job that reviewed nothing, and the change only takes effect once merged
+— which also means Renovate's own bumps of `claude-code-action` or
+`actions/checkout` *in this file* are systematically the ones that never get
+reviewed. A branch cut before this file last changed on `main` is refused the
+same way, whatever it touches: GitHub does not rebuild a PR's merge ref when the
+base moves, so the run reads the stale copy (#1240). Rebase it and re-apply the
+label. Sign-off is still requested, so the PR stays in the queue, and
+`review-outcome` stays silent — it gates on the same output, so it cannot report
+"no findings" about a review that never ran.
