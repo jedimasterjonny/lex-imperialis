@@ -272,10 +272,13 @@ usually cost only that decline — but upstream's test is whether Claude has
 already commented, so if the first run errored or posted nothing, the second is
 a full review.
 
-Renovate applies that label to every **major** update (`renovate.json`), the one
-update type nothing here automerges. Renovate is named in `allowed_bots` because
+Renovate applies that label to every update that does not automerge
+(`renovate.json`): majors and replacements by update type, and each dependency
+held with `automerge: false` on the rule that holds it. Renovate exposes no
+`automerge` to a label template, so a new hold must carry `addLabels` itself.
+Renovate is named in `allowed_bots` because
 the action rejects bot actors outright — the mechanism that stops bots
-triggering Claude in a loop — so without it every major would be refused before
+triggering Claude in a loop — so without it every one would be refused before
 the review began. Named rather than `*`, which on a public repo would let any
 external app invoke the action.
 
