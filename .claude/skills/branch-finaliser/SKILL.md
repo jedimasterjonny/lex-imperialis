@@ -195,11 +195,17 @@ the walk, `git switch` back to the branch.
   that autofixes files makes pre-commit exit non-zero — treat that as the commit
   failing lint (re-curate so it is clean from the start) and discard the autofix
   edits before moving on.
-- **`make test ROLE=<role>` for each role a commit changes** — the bisect-safety bar is
-  lint *and* tests. Run it only for roles whose files differ from the previous
-  gated commit; a commit that changes no role needs no molecule run. molecule is
-  slow: if the sweep means more than a few runs, surface the count to the operator
-  and wait before starting.
+- **Molecule for each role a commit changes** — the bisect-safety bar is lint
+  *and* tests. Derive the roles from paths that differ from the previous gated
+  commit, skipping `*.md` (matching `refine` and CI's `discover`), and pipe them
+  through `bin/expand-role-consumers.sh` so an engine change (`restic_backup`,
+  `stow`) also tests its consumers. Gate each expanded role on its scenario
+  existing in the checked-out commit (skipping deleted roles): run
+  `make test ROLE=<role>` when `roles/<role>/molecule/default/molecule.yml`
+  exists, and `make test-vm ROLE=<role>` for `libvirt`-only roles (`incus`,
+  `libvirt`, `nfs`); a commit that yields no runnable scenario needs no molecule
+  run. molecule is slow: if the sweep means more than a few runs, surface the
+  count to the operator and wait before starting.
 
 A red commit is a real defect in the curation, not something to paper over: it
 means content landed in the wrong commit (a commit that needs a later one to go

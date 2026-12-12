@@ -1,8 +1,33 @@
 {
   "permissions": {
+    "deny": [
+      "Read(.vault_pass)",
+      "Edit(.vault_pass)",
+      "Write(.vault_pass)",
+      "Read(//etc/arbites/**)",
+      "Edit(//etc/arbites/**)",
+      "Write(//etc/arbites/**)",
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh/**)",
+      "Write(~/.ssh/**)",
+      "Bash(ansible-vault view*)",
+      "Bash(ansible-vault decrypt*)",
+      "Bash(bin/vault-var.sh*)",
+      "Bash(./bin/vault-var.sh*)",
+      "Bash(gh auth token*)"
+    ],
     "ask": [
       "Bash(make apply*)",
-      "Bash(ansible-playbook*)"
+      "Bash(make * apply*)",
+      "Bash(make tofu-apply*)",
+      "Bash(make * tofu-apply*)",
+      "Bash(ansible-playbook*)",
+      "Bash(bin/fleet-apply.sh*)",
+      "Bash(./bin/fleet-apply.sh*)",
+      "Bash(bin/container-refresh.sh*)",
+      "Bash(./bin/container-refresh.sh*)",
+      "Bash(tofu *apply*)",
+      "Bash(tofu *destroy*)"
     ]
   }
 }

@@ -72,8 +72,9 @@ renders for them, are never converged, and `arbites` applies main to the fleet
 within ~15 min. The edge list is derived from the tree's own `include_role` calls
 rather than kept here, and a shape it cannot read aborts the run instead of
 silently narrowing the matrix. Backs the discover job in
-`.github/workflows/molecule.yml`; the `patrol` and `refine` skills call it to
-pick the scenarios a change has to be tested against.
+`.github/workflows/molecule.yml`; the `patrol`, `refine`, `branch-finaliser`,
+and `unattended-author` skills call it to pick the scenarios to test or the
+host plays to apply.
 
 ## shellcheck-jinja.sh
 
@@ -148,8 +149,9 @@ diff, `--no-renames` so a move lists the side it left, minus a fixed list no
 play or `arbites` script reads — `.github/`, `terraform/`, `jonnyoc-site/`,
 `packer/`, `docs/`, the molecule harness and role scenarios, role READMEs and
 root markdown, `requirements-dev.txt`, `.pre-commit-config.yaml` and `renovate.json`.
-`arbites.sh` records a range that prints nothing without applying it, and
-`container-refresh.sh` gates only on what it prints. An entry that something
+`arbites.sh` records a range that prints nothing without applying it,
+`container-refresh.sh` gates only on what it prints, and `unattended-author`
+uses it to discover affected host plays. An entry that something
 an apply runs does read leaves its changes unapplied while the reconcile
 reports green, so keep the list to what nothing reaches.
 
