@@ -6,6 +6,10 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+# Hard ceiling on a single reconcile tick: a full sharded fleet apply completes
+# in ~5-10m, so anything still running at 30m is hung and must be killed so
+# ExecStopPost records failure and the next timer tick can fire.
+TimeoutStartSec=30m
 # The GitHub deployment token, kept out of this world-readable unit. Optional (`-`):
 # the role always renders it, but a missing file must not wedge the timer — with no
 # token both scripts simply skip the deployment record.

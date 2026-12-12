@@ -16,8 +16,10 @@ full_apply_metric_file="{{ arbites_full_apply_metric_file }}"
 fast_apply_metric_file="{{ arbites_fast_apply_metric_file }}"
 apply_state_file="{{ arbites_apply_state_file }}"
 apply_log="{{ arbites_apply_log_file }}"
+held_hosts_file="{{ arbites_held_hosts_file }}"
 github_repo="{{ arbites_github_repo }}"
 deployment_id_file="{{ arbites_deployment_id_file }}"
+{% raw %}
 
 # Publish atomically: write a temp file the exporter's *.prom glob ignores, then
 # rename it over the target so no scrape reads a half-written file. 0644 so the
@@ -94,8 +96,13 @@ write_full_apply_metrics() {
                 if (in_recap[prefix]) {
                     if (line ~ /^[A-Za-z0-9._-]+[[:space:]]+:[[:space:]]+ok=[0-9]+[[:space:]]+changed=[0-9]+[[:space:]]+unreachable=[0-9]+[[:space:]]+failed=[0-9]+/) {
                         split(line, f, /[[:space:]]+/)
-                        sub(/^changed=/, "", f[4])
-                        changed[f[1]] = f[4]
+                        # Accept only the sharded host recap line so a
+                        # compromised host cannot overwrite a peer count
+                        # or inject arbitrary host= labels.
+                        if (f[1] == prefix) {
+                            sub(/^changed=/, "", f[4])
+                            changed[prefix] = f[4]
+                        }
                     } else {
                         in_recap[prefix] = 0
                     }
@@ -145,6 +152,20 @@ case "${SERVICE_RESULT:-}" in success | exec-condition) success=1 ;; esac
 sha=unknown
 [ -s "$last_applied" ] && sha="$(cut -c1-12 "$last_applied")"
 
+held=0
+held_hosts=()
+if [ "${SERVICE_RESULT:-}" = "exec-condition" ]; then
+    held=1
+    held_hosts=("this_host")
+elif [ -s "$held_hosts_file" ]; then
+    while IFS= read -r host; do
+        if [[ $host =~ ^[A-Za-z0-9._-]+$ ]]; then
+            held_hosts+=("$host")
+        fi
+    done <"$held_hosts_file"
+    [ "${#held_hosts[@]}" -gt 0 ] && held=1
+fi
+
 now="$(date +%s)"
 run_payload="$(
     printf '%s\n' \
@@ -156,7 +177,15 @@ run_payload="$(
         "arbites_last_run_timestamp_seconds $now" \
         '# HELP arbites_applied_commit The git SHA last successfully applied to the fleet.' \
         '# TYPE arbites_applied_commit gauge' \
-        "arbites_applied_commit{sha=\"$sha\"} 1"
+        "arbites_applied_commit{sha=\"$sha\"} 1" \
+        '# HELP arbites_held Whether the last fleet reconcile deferred one or more hosts due to autoupdate (1) or not (0).' \
+        '# TYPE arbites_held gauge' \
+        "arbites_held $held" \
+        '# HELP arbites_host_held Per-host indicator for fleet hosts deferred due to autoupdate during the last reconcile.' \
+        '# TYPE arbites_host_held gauge'
+    for host in "${held_hosts[@]+"${held_hosts[@]}"}"; do
+        printf 'arbites_host_held{host="%s"} 1\n' "$host"
+    done
 )"
 write_prom_file "$metric_file" "$run_payload"
 
@@ -191,7 +220,7 @@ if [ "${SERVICE_RESULT:-}" != "exec-condition" ]; then
             echo "warning: ignoring malformed apply state in $apply_state_file" >&2
         fi
     fi
-    rm -f "$apply_state_file" "$apply_log"
+    rm -f "$apply_state_file" "$apply_log" "$held_hosts_file"
 fi
 
 # Close the GitHub deployment the reconcile opened, if it opened one — only a run
@@ -216,3 +245,4 @@ if [ -n "${ARBITES_GITHUB_TOKEN:-}" ] && [ -s "$deployment_id_file" ]; then
         || echo "warning: could not close the GitHub deployment record"
     rm -f "$deployment_id_file"
 fi
+{% endraw %}

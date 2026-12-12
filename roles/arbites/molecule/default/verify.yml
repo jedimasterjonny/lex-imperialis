@@ -34,7 +34,7 @@
     # Host-key checking is on by default; the script must both export it and point
     # ssh at the seeded known_hosts, or a MITM could feed the root apply forged host
     # keys and harvest each host's rendered secrets.
-    - name: The reconcile script enforces host-key checking against the seeded known_hosts
+    - name: The reconcile script enforces host-key checking and SSH forwarding/keepalive hardening
       vars:
         script: "{{ arbites_script_content.content | b64decode }}"
         expected_known_hosts_opt: "UserKnownHostsFile={{ arbites_known_hosts_file }}"
@@ -42,7 +42,11 @@
         that:
           - "'ANSIBLE_HOST_KEY_CHECKING=true' in script"
           - expected_known_hosts_opt in script
-        fail_msg: "the reconcile script does not enforce host-key checking against the known_hosts"
+          - "'-o ForwardAgent=no' in script"
+          - "'-o ClearAllForwardings=yes' in script"
+          - "'-o ServerAliveInterval=30' in script"
+          - "'-o ServerAliveCountMax=3' in script"
+        fail_msg: "the reconcile script does not enforce host-key checking and SSH forwarding/keepalive options"
         quiet: true
 
     # The container fast path must be tried without losing the full apply — a
@@ -202,13 +206,14 @@
       register: arbites_service
       become: true
 
-    - name: The service runs the reconcile script and the metric hook
+    - name: The service runs the reconcile script and the metric hook with a start timeout
       ansible.builtin.assert:
         that:
           - "'arbites.sh' in arbites_service.status.ExecStart"
           - "'arbites-metric.sh' in arbites_service.status.ExecStopPost"
           - arbites_env_file in arbites_service.status.EnvironmentFiles
-        fail_msg: "the service is not wired to the reconcile script, metric hook and environment file"
+          - arbites_service.status.TimeoutStartUSec == '30min'
+        fail_msg: "the service is not wired to the reconcile script, metric hook, environment file, and 30m timeout"
         quiet: true
 
     - name: Run the metric hook as a successful run would
@@ -230,6 +235,7 @@
           - "'arbites_success 1' in (arbites_metric_ok.content | b64decode)"
           - "'arbites_last_run_timestamp_seconds ' in (arbites_metric_ok.content | b64decode)"
           - "'arbites_applied_commit{' in (arbites_metric_ok.content | b64decode)"
+          - "'arbites_held 0' in (arbites_metric_ok.content | b64decode)"
         fail_msg: "the outcome metric did not report a successful run"
         quiet: true
 
@@ -456,8 +462,10 @@
           mkdir -p "$tmp/state" "$tmp/textfile" "$tmp/state/venv/bin"
           cat >"$tmp/state/venv/bin/ansible" <<EOF
           #!/bin/bash
-          if [ -e "$tmp/autoupdate-busy" ]; then
+          if [ -e "$tmp/autoupdate-all-busy" ]; then
               echo '{"plays":[{"tasks":[{"hosts":{"solar":{"stdout":"active"}}}]}]}'
+          elif [ -e "$tmp/autoupdate-partial-busy" ]; then
+              echo '{"plays":[{"tasks":[{"hosts":{"solar":{"stdout":"active"},"auspex":{"stdout":"inactive"},"this_host":{"stdout":"inactive"}}}]}]}'
           else
               echo '{"plays":[{"tasks":[{"hosts":{}}]}]}'
           fi
@@ -493,6 +501,7 @@
           EOF
           cat >"$tmp/work/bin/fleet-apply.sh" <<EOF
           #!/bin/bash
+          printf '%s\n' "\$@" >"$tmp/fleet-apply.argv"
           [ "\$(stat -c %a "$tmp/state/apply.log")" = "600" ] || exit 99
           if [ -e "$tmp/full-early-fail" ]; then
               echo "fleet-apply.sh: no hosts in the inventory" >&2
@@ -518,6 +527,9 @@
           echo "[solar] solar                      : ok=150  changed=2    unreachable=0    failed=0    skipped=12   rescued=0    ignored=0   "
           echo "[auspex] PLAY RECAP *********************************************************************"
           echo "[auspex] auspex                     : ok=88   changed=0    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   "
+          echo "[solar] PLAY RECAP *********************************************************************"
+          echo "[solar] auspex                     : ok=1    changed=999  unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   "
+          echo "[solar] evil-host                  : ok=1    changed=42   unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   "
           echo "[rogue-trader] PLAY RECAP *********************************************************************"
           echo "[rogue-trader] rogue-trader               : ok=95   changed=0    unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   "
           echo "[this_host] PLAY RECAP *********************************************************************"
@@ -581,6 +593,8 @@
           [ ! -e "$fast_prom" ]
           [ -z "$(find "$tmp/textfile" -name '.arbites*.prom.*')" ]
           grep -qx 'arbites_success 1' "$run_prom"
+          grep -qx 'arbites_held 0' "$run_prom"
+          ! grep -q '^arbites_host_held{' "$run_prom"
           assert_valid_prom "$full_prom"
           grep -qx 'arbites_last_full_apply_success 1' "$full_prom"
           grep -qE '^arbites_last_full_apply_duration_seconds [0-9]+$' "$full_prom"
@@ -589,6 +603,7 @@
           grep -qx 'arbites_last_full_apply_changed{host="rogue-trader"} 0' "$full_prom"
           grep -qx 'arbites_last_full_apply_changed{host="solar"} 2' "$full_prom"
           grep -qx 'arbites_last_full_apply_changed{host="this_host"} 1' "$full_prom"
+          ! grep -q 'evil-host' "$full_prom"
           cp "$full_prom" "$tmp/full.prom"
 
           # 2. Fast apply writes arbites-apply-fast.prom without touching full.
@@ -621,14 +636,36 @@
           cmp -s "$tmp/fast.prom" "$fast_prom"
           rm -f "$tmp/inert"
 
-          # 4. Autoupdate-held cycle must not touch either apply metric file.
+          # 4. All-hosts autoupdate hold: emits arbites_held/arbites_host_held,
+          # leaves last-applied-sha and both apply metric files untouched.
           advance held >/dev/null
-          touch "$tmp/autoupdate-busy"
+          touch "$tmp/autoupdate-all-busy"
           run_tick >/dev/null
           [ "$(cat "$tmp/state/last-applied-sha")" = "$c4" ]
+          grep -qx 'arbites_success 1' "$run_prom"
+          grep -qx 'arbites_held 1' "$run_prom"
+          grep -qx 'arbites_host_held{host="solar"} 1' "$run_prom"
           cmp -s "$tmp/full.prom" "$full_prom"
           cmp -s "$tmp/fast.prom" "$fast_prom"
-          rm -f "$tmp/autoupdate-busy"
+          rm -f "$tmp/autoupdate-all-busy"
+
+          # 4b. Partial autoupdate hold: defers only the busy host via
+          # --skip-host while applying remaining hosts, withholds last-applied-sha
+          # and apply-incomplete so the held host retries next tick, and emits
+          # arbites_held=1 + arbites_host_held{host="solar"}=1.
+          rm -f "$tmp/fleet-apply.argv"
+          touch "$tmp/autoupdate-partial-busy"
+          run_tick >/dev/null
+          [ "$(cat "$tmp/state/last-applied-sha")" = "$c4" ]
+          [ -e "$tmp/state/apply-incomplete" ]
+          [ ! -e "$tmp/state/held-hosts" ]
+          grep -qx 'arbites_success 1' "$run_prom"
+          grep -qx 'arbites_held 1' "$run_prom"
+          grep -qx 'arbites_host_held{host="solar"} 1' "$run_prom"
+          grep -qx -- '--skip-host' "$tmp/fleet-apply.argv"
+          grep -qx 'solar' "$tmp/fleet-apply.argv"
+          cmp -s "$tmp/fast.prom" "$fast_prom"
+          rm -f "$tmp/autoupdate-partial-busy" "$tmp/state/apply-incomplete"
 
           # 5. Failed full apply: preserves exact non-zero exit code, leaves
           # last-applied-sha and apply-incomplete intact, records success=0 with
@@ -667,10 +704,12 @@
           cp "$full_prom" "$tmp/killed.prom"
 
           # 7. exec-condition skips ExecStart: a stale handoff from a power loss
-          # must not overwrite either apply metric file.
+          # must not overwrite either apply metric file, and this_host is reported held.
           printf 'fast %s\n' "$((now - 123))" >"$tmp/state/apply-state"
           SERVICE_RESULT=exec-condition "$tmp/arbites-metric.sh"
           grep -qx 'arbites_success 1' "$run_prom"
+          grep -qx 'arbites_held 1' "$run_prom"
+          grep -qx 'arbites_host_held{host="this_host"} 1' "$run_prom"
           cmp -s "$tmp/killed.prom" "$full_prom"
           cmp -s "$tmp/fast.prom" "$fast_prom"
           [ -e "$tmp/state/apply-state" ]
