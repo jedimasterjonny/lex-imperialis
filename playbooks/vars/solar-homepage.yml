@@ -203,15 +203,13 @@ homepage_services:
                 format:
                   type: number
               # The least-recently-run backup of the two the fleet schedules,
-              # so the tile follows whichever is furthest behind. podman_backup
-              # is weekly, so a healthy value reads in days, not hours, and it
-              # is normally the one this shows; home_backup is nightly. Both are
+              # so the tile follows whichever is furthest behind. Each is weekly,
+              # so a healthy value reads in days, not hours. A name regex, not
+              # `or`, which drops home_backup on hosts also running podman_backup. Both are
               # last-run rather than last-success — the success flags have their
               # own alerts, and a run that failed is still a run that happened.
               - label: Backup
-                query: >-
-                  time() - min(podman_backup_last_run_timestamp_seconds
-                  or home_backup_last_run_timestamp_seconds)
+                query: time() - min({__name__=~"(home|podman)_backup_last_run_timestamp_seconds"})
                 format:
                   type: duration
               # How long since arbites last reconciled main onto the fleet.
