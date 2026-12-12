@@ -338,7 +338,7 @@ SDK default holds and a call matching no allow rule is denied rather than
 prompted: the rules in force are the skill's seven `gh` prefixes plus
 `--allowedTools`, and there is no general shell behind them. The SDK loads the
 `user`, `project` and `local` setting sources, so this repo's own
-`.claude/settings.json` is read on the runner too — it carries only `ask` rules,
+`.claude/settings.json` is read on the runner too — it carries only `ask` and `deny` rules,
 which cannot widen anything, but an `allow` added there for workstation
 convenience would widen CI with it. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` then keeps
 `CLAUDE_OAUTH_TOKEN` and the Actions secrets out of every subprocess environment
