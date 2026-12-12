@@ -30,3 +30,16 @@
       become: true
   roles:
     - role: home_backup
+  post_tasks:
+    # Scheduled runs refuse to auto-init a missing repository, so bootstrap the
+    # fixture repo explicitly. creates: keeps the second converge idempotent.
+    - name: Determine the host's repo name
+      ansible.builtin.command: hostname
+      register: home_backup_hostname
+      changed_when: false
+
+    - name: Initialise the test repository
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/home-backup.sh --init
+        creates: "/var/tmp/backup/{{ home_backup_hostname.stdout }}-home-backup/config"
+      become: true

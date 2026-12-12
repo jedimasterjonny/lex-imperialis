@@ -17,12 +17,16 @@ its Prometheus TSDB out — the engine's `restic_backup_podman_volume_excludes`,
 set in `playbooks/auspex.yml` with the why. See
 [`docs/backups.md`](../../docs/backups.md).
 
+Bootstrap a new host's repository once with `/usr/local/sbin/podman-backup.sh --init`;
+scheduled runs refuse to auto-initialise a missing repo.
+
 ## Restore
 
 Podman-volumes mode installs `/usr/local/sbin/podman-restore.sh`, the inverse of
 the backup, for disaster recovery. Run it on a host **after its play has
-converged** — mechanics are in the engine README. The full per-host
-recovery sequence is in
+converged**; pass repeatable `--exclude-volume <name>` flags to skip specific
+volumes during breach recovery — mechanics are in the engine README. The full
+per-host recovery sequence is in
 [`docs/disaster-recovery.md`](../../docs/disaster-recovery.md).
 
 ## Variables

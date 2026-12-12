@@ -6,8 +6,10 @@
 # (docs/disaster-recovery.md). Run after the host's play has converged, so the
 # volumes exist and are registered.
 #
-# Takes an optional snapshot ID; default is the latest tagged one. The snapshot
-# is restored to a scratch target FIRST and swapped into the live volumes only
+# Takes an optional snapshot ID (default is the latest tagged one) and
+# repeatable --exclude-volume <name> flags to skip specific volumes (e.g.,
+# compromised volumes during breach recovery). The snapshot is restored with
+# --sparse to a scratch target FIRST and swapped into the live volumes only
 # once that has fully succeeded, so a repository that is unreachable, incomplete
 # or corrupt costs nothing: the live data is untouched and the containers keep
 # running. The units are quiesced only for the swap, and started again only if
@@ -18,16 +20,12 @@ set -euo pipefail
 
 repo="{{ restic_backup_root }}/$(hostname)-{{ restic_backup_name }}-backup"
 tag="{{ restic_backup_tag }}"
-# An explicit ID overrides the tag filter — restic applies --tag only when
-# resolving `latest` — so naming a snapshot restores exactly that one.
-snapshot="${1:-latest}"
 
 export RESTIC_REPOSITORY="$repo"
 # No $HOME under sudo/ssh, so pin restic's cache where the backup script does.
 export RESTIC_CACHE_DIR=/var/cache/restic
 # Host-scoped key: this host can open its own repos and no other host's.
 export RESTIC_PASSWORD_FILE="{{ restic_backup_password_file }}"
-mkdir -p "$RESTIC_CACHE_DIR"
 
 # Defined out here because the body below is raw-fenced: bash's array-length
 # expansion opens with a brace-hash pair, which Jinja reads as a comment. Do not
@@ -46,12 +44,117 @@ retry() {
     return 1
 }
 {% raw %}
-# Each podman volume's mountpoint — the absolute paths the snapshot stored.
-volumes="$(podman volume ls --format '{{ .Mountpoint }}')"
+# An explicit ID overrides the tag filter — restic applies --tag only when
+# resolving `latest` — so naming a snapshot restores exactly that one.
+usage() {
+    echo "usage: $0 [--exclude-volume <name>]... [snapshot]" >&2
+}
+
+snapshot=""
+declare -A excluded_volumes=()
+while (($#)); do
+    case "$1" in
+        --exclude-volume)
+            if (($# < 2)) || [ -z "$2" ] || [[ "$2" == -* ]]; then
+                usage
+                exit 1
+            fi
+            excluded_volumes["$2"]=1
+            shift 2
+            ;;
+        --exclude-volume=*)
+            vol="${1#*=}"
+            if [ -z "$vol" ]; then
+                usage
+                exit 1
+            fi
+            excluded_volumes["$vol"]=1
+            shift
+            ;;
+        --)
+            shift
+            if (($# > 1)); then
+                usage
+                exit 1
+            fi
+            if (($# == 1)); then
+                if [ -n "$snapshot" ]; then
+                    usage
+                    exit 1
+                fi
+                snapshot="$1"
+            fi
+            break
+            ;;
+        -*)
+            echo "unknown option: $1" >&2
+            usage
+            exit 1
+            ;;
+        *)
+            if [ -n "$snapshot" ]; then
+                echo "unexpected argument: $1" >&2
+                usage
+                exit 1
+            fi
+            snapshot="$1"
+            shift
+            ;;
+    esac
+done
+snapshot="${snapshot:-latest}"
+
+mkdir -p "$RESTIC_CACHE_DIR"
+
+# Each podman volume's name and mountpoint — the absolute paths the snapshot stored.
+volumes="$(podman volume ls --format '{{ .Name }} {{ .Mountpoint }}')"
 mounts=()
-[ -n "$volumes" ] && mapfile -t mounts <<<"$volumes"
+mount_names=()
+declare -A host_volumes=()
+while read -r name mountpoint; do
+    if [ -n "$name" ] && [ -n "$mountpoint" ]; then
+        mount_names+=("$name")
+        mounts+=("$mountpoint")
+        host_volumes["$name"]="$mountpoint"
+    fi
+done <<<"$volumes"
 if ((${#mounts[@]} == 0)); then
     echo "no podman volumes to restore" >&2
+    exit 1
+fi
+
+# Every mountpoint is <volume root>/<name>/<leaf>, so both the root the
+# snapshot's copy is globbed at and the per-volume exclude paths fall out of
+# the paths already in hand — one source, nothing to disagree.
+volume_root="${mounts[0]%/*/*}"
+if [ -z "$volume_root" ]; then
+    echo "cannot derive the volume root from ${mounts[0]} — refusing to guess what the snapshot holds" >&2
+    exit 1
+fi
+
+# Refuse an --exclude-volume naming no volume on this host: a typo during breach
+# recovery would otherwise silently restore the compromised volume instead.
+restore_exclude_args=()
+for name in "${!excluded_volumes[@]}"; do
+    if [ -z "${host_volumes[$name]:-}" ]; then
+        echo "excluded volume $name does not exist on this host — refusing to guess what was meant" >&2
+        exit 1
+    fi
+    restore_exclude_args+=(--exclude "$volume_root/$name")
+done
+
+target_mounts=()
+for i in "${!mounts[@]}"; do
+    name="${mount_names[$i]}"
+    mount="${mounts[$i]}"
+    if [ -n "${excluded_volumes[$name]:-}" ]; then
+        echo "excluding volume $name (--exclude-volume) — leaving $mount untouched" >&2
+    else
+        target_mounts+=("$mount")
+    fi
+done
+if ((${#target_mounts[@]} == 0)); then
+    echo "all host volumes are excluded — nothing to restore" >&2
     exit 1
 fi
 
@@ -78,16 +181,18 @@ cleanup() {
 scratch="$(mktemp -d "$scratch_root.XXXXXX")"
 trap cleanup EXIT
 
-# Read the whole snapshot before anything live is touched. restic verifies each
-# blob against its hash as it writes, so an unreachable, truncated or bit-rotted
-# repository fails HERE — with the containers still running on intact data.
-retry restic restore --tag "$tag" "$snapshot" --target "$scratch"
+# Read the whole snapshot before anything live is touched. --sparse preserves
+# file holes instead of expanding them into full disk allocations, neutralising
+# sparse-file ENOSPC restore bombs. restic verifies each blob against its hash
+# as it writes, so an unreachable, truncated or bit-rotted repository fails
+# HERE — with the containers still running on intact data.
+retry restic restore --sparse --tag "$tag" "${restore_exclude_args[@]}" "$snapshot" --target "$scratch"
 
 # The snapshot stored absolute paths, so each volume reappears under the scratch
 # root at its own path. A volume created after the snapshot has no counterpart:
 # leave it alone rather than wiping it to nothing.
 restorable=()
-for mount in "${mounts[@]}"; do
+for mount in "${target_mounts[@]}"; do
     if [ -d "$scratch$mount" ]; then
         restorable+=("$mount")
     else
@@ -114,19 +219,7 @@ fi
 # The other direction, and the one that loses data: a volume the snapshot holds
 # that this host does not. Nothing here creates a volume, so it is restored
 # nowhere — and a loop driven off the host's volumes alone never looks, so the
-# run would exit 0 having dropped it. Every mountpoint is <volume root>/<name>/
-# <leaf>, so both the root the snapshot's copy is globbed at and each volume's
-# name fall out of the paths already in hand — one source, nothing to disagree.
-volume_root="${mounts[0]%/*/*}"
-if [ -z "$volume_root" ]; then
-    echo "cannot derive the volume root from ${mounts[0]} — refusing to guess what the snapshot holds" >&2
-    exit 1
-fi
-declare -A host_volumes=()
-for mount in "${mounts[@]}"; do
-    dir="${mount%/*}"
-    host_volumes["${dir##*/}"]=1
-done
+# run would exit 0 having dropped it.
 absent=()
 shopt -s nullglob
 for dir in "$scratch$volume_root"/*/; do
@@ -148,13 +241,18 @@ if ((${#absent[@]})); then
     echo >&2
 fi
 
+excluded_note=""
+if ((${#excluded_volumes[@]})); then
+    excluded_note=" (${#excluded_volumes[@]} excluded)"
+fi
+
 # The swap wipes live volume data, so confirm when run interactively. Both
 # directions are known by now and nothing live has been touched yet, so this is
 # the decision point, and both counts belong in it: the volumes a warning above
 # says are staying as they are have scrolled past behind the restore's own
 # output, so "n of this host's m" is what makes that shortfall visible.
 if [ -t 0 ]; then
-    read -r -p "Restore ${#restorable[@]} of this host's ${#mounts[@]} podman volume(s) from $repo@$snapshot?$skipped [y/N] " reply || reply=""
+    read -r -p "Restore ${#restorable[@]} of this host's ${#mounts[@]} podman volume(s)${excluded_note} from $repo@$snapshot?$skipped [y/N] " reply || reply=""
     [ "$reply" = y ] || [ "$reply" = Y ] || { echo "aborted"; exit 1; }
 elif ((${#absent[@]})); then
     # Molecule and other non-TTY callers proceed unattended, but not past a
