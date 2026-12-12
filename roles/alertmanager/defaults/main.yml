@@ -1,4 +1,9 @@
 ---
+# Address the web endpoint binds. Loopback by default: Alertmanager sits beside
+# Prometheus on the same host and carries no authentication, so nothing off-host
+# needs to reach it.
+alertmanager_listen_address: 127.0.0.1:9093
+
 # Discord incoming-webhook URL alerts route to, vault-sourced. Empty leaves a
 # null receiver — the route fires nothing — so molecule is self-contained; set it
 # on the real host. Rendered no_log into a 0600 file the container reads via

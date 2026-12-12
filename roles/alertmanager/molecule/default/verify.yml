@@ -159,3 +159,31 @@
           - "'no-new-privileges' in (alertmanager.HostConfig.SecurityOpt | default([], true))"
         fail_msg: "alertmanager's capability or no-new-privileges posture has regressed"
         quiet: true
+
+    # Alertmanager has no authentication and runs single-node, so it must bind
+    # strictly to loopback on :9093 and disable cluster gossip (:9094) outright.
+    - name: Read listening sockets on ports 9093 and 9094
+      ansible.builtin.command: ss -H -tuln
+      become: true
+      register: alertmanager_sockets
+      changed_when: false
+
+    - name: Alertmanager binds only loopback 9093 and disables cluster gossip 9094
+      vars:
+        alertmanager: "{{ alertmanager_inspect.stdout | from_json | first }}"
+        alertmanager_listen_addrs: >-
+          {{ alertmanager_sockets.stdout_lines
+             | map('split')
+             | map(attribute=4)
+             | select('search', ':(9093|9094)$')
+             | list }}
+      ansible.builtin.assert:
+        that:
+          - alertmanager_status.json.cluster.status == 'disabled'
+          - "'--web.listen-address=127.0.0.1:9093' in alertmanager.Config.Cmd"
+          - "'--cluster.listen-address=' in alertmanager.Config.Cmd"
+          - alertmanager_listen_addrs == ['127.0.0.1:9093']
+        fail_msg: >-
+          alertmanager bind or cluster posture regressed: cluster={{ alertmanager_status.json.cluster.status }},
+          sockets={{ alertmanager_listen_addrs }}, cmd={{ alertmanager.Config.Cmd }}
+        quiet: true
