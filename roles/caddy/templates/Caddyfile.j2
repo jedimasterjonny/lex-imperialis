@@ -1,5 +1,8 @@
-{% if caddy_cloudflare_api_token %}
 {
+	# Config changes always recreate the container (for the :ro,Z SELinux
+	# relabel), so the localhost:2019 admin API is never used.
+	admin off
+{% if caddy_cloudflare_api_token %}
 	# Cloudflare takes minutes, not seconds, to publish an API write to its
 	# authoritative nameservers for this zone: a challenge record created at
 	# 08:48:37 first resolved ~08:58, and until it does the NS return a signed NSEC
@@ -20,9 +23,9 @@
 		propagation_delay 2m
 		propagation_timeout 10m
 	}
+{% endif %}
 }
 
-{% endif %}
 # Health endpoint, so the bare proxy is observable.
 http://localhost {
 	respond 204
@@ -41,6 +44,24 @@ import sites-public/*.caddy
 {% else %}
 http://*.{{ caddy_domain }} {
 {% endif %}
+	# Default security headers for every wildcard backend. The ? prefix sets a
+	# header only when the upstream omits it (implying defer), so backends that
+	# ship their own CSP or framing policy (Grafana, DSM, Plex Web) are neither
+	# clobbered nor duplicated.
+	header {
+		?X-Content-Type-Options nosniff
+		?X-Frame-Options SAMEORIGIN
+		?Content-Security-Policy "frame-ancestors 'self'"
+		?Referrer-Policy strict-origin-when-cross-origin
+		?Permissions-Policy "camera=(), microphone=(), geolocation=()"
+{% if caddy_cloudflare_api_token %}
+		# HSTS only applies over HTTPS; Caddy terminates TLS so it sets the
+		# policy unconditionally (no includeSubDomains on the wildcard vhost).
+		Strict-Transport-Security "max-age=31536000"
+{% endif %}
+		defer
+	}
+
 	import sites/*.caddy
 
 	# Unmatched subdomains get an explicit 404, not Caddy's empty 200.

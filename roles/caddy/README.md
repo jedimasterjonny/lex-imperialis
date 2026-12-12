@@ -98,6 +98,14 @@ fallback, which cannot be restored without a ZeroSSL credential.
 The container runs `NoNewPrivileges` and drops every capability except
 `NET_BIND_SERVICE`, which it needs to bind `:80`/`:443`.
 
+The Caddyfile sets `admin off` globally — config updates always recreate the
+container (to re-apply the `:ro,Z` SELinux relabel), so port `2019` is never
+needed. The wildcard vhost stamps default security headers (`?` + `defer`:
+`X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy` with
+`frame-ancestors 'self'`, `Referrer-Policy`, `Permissions-Policy`), leaving any
+header an upstream emits intact, plus a one-year `Strict-Transport-Security`
+header when TLS is on.
+
 ## Production setup
 
 In the vault:
