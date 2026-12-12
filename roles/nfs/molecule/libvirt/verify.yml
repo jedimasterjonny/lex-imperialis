@@ -31,6 +31,9 @@
           - "'vers=4.1' in nfs_live_opts.stdout"
           - "'hard' in nfs_live_opts.stdout"
           - "'noatime' in nfs_live_opts.stdout"
+          - "'nosuid' in nfs_live_opts.stdout"
+          - "'nodev' in nfs_live_opts.stdout"
+          - "'noexec' in nfs_live_opts.stdout"
         fail_msg: "live mount is missing a load-bearing option: {{ nfs_live_opts.stdout }}"
         quiet: true
 
@@ -47,6 +50,9 @@
       ansible.builtin.assert:
         that:
           - "'_netdev' in nfs_fstab_opts.stdout"
+          - "'nosuid' in nfs_fstab_opts.stdout"
+          - "'nodev' in nfs_fstab_opts.stdout"
+          - "'noexec' in nfs_fstab_opts.stdout"
           - "'nfsvers=4.1' in nfs_fstab_opts.stdout"
           - "'hard' in nfs_fstab_opts.stdout"
         fail_msg: "fstab entry missing _netdev/options: {{ nfs_fstab_opts.stdout }}"
@@ -71,6 +77,37 @@
           - "(nfs_probe.content | b64decode) == nfs_probe_content"
         fail_msg: "data did not round-trip through the NFS mount"
         quiet: true
+
+    # Prove noexec is enforced by the kernel at runtime, not just listed in options.
+    - name: Verify noexec blocks direct execution on the NFS mount
+      block:
+        - name: Write an executable probe script onto the NFS mount
+          ansible.builtin.copy:
+            dest: "{{ nfs_test_mount }}/probe.sh"
+            content: "#!/bin/sh\necho executed\n"
+            mode: "0755"
+          become: true
+
+        - name: Attempt to execute the script directly from the NFS mount
+          ansible.builtin.command: "{{ nfs_test_mount }}/probe.sh"
+          register: nfs_noexec_run
+          changed_when: false
+          failed_when: false
+          become: true
+
+        - name: Direct execution from the NFS mount is blocked
+          ansible.builtin.assert:
+            that:
+              - nfs_noexec_run.rc != 0
+              - "'executed' not in nfs_noexec_run.stdout"
+            fail_msg: "noexec did not block direct execution on {{ nfs_test_mount }} (rc={{ nfs_noexec_run.rc }})"
+            quiet: true
+      always:
+        - name: Remove the executable probe script
+          ansible.builtin.file:
+            path: "{{ nfs_test_mount }}/probe.sh"
+            state: absent
+          become: true
 
     - name: Read the shadowing dispatcher script
       ansible.builtin.stat:
