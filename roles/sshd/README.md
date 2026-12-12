@@ -8,7 +8,10 @@ the vendor file.
 - Password and keyboard-interactive auth off; root stays
   `prohibit-password` because provisioning and the molecule full-VM tiers
   reach fresh hosts as root with keys.
-- X11 forwarding off.
+- X11, agent, tunnel, and Unix-socket stream-local forwarding off.
+- TCP forwarding controlled by `sshd_allow_tcp_forwarding` (default `"no"`;
+  accepts `"no"`, `"local"`, or `"yes"`, validated by `sshd -t`). Set `"local"`
+  on hosts where the operator uses `ssh -L` to reach loopback-bound services.
 - No algorithm pinning: every peer's OpenSSH defaults already exclude weak
   crypto. The one exception is opt-in: `sshd_pq_kex_only: true` narrows key
   exchange to the post-quantum hybrids. A client offering none is refused

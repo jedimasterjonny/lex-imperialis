@@ -2,3 +2,8 @@
 # Allow only hybrid post-quantum key exchange. A client offering none is refused
 # before it authenticates, so a play sets it per host, by who logs in there.
 sshd_pq_kex_only: false
+
+# TCP port forwarding policy (`no`, `local`, or `yes`). Closed by default so a
+# compromised account or key cannot pivot through the host; set `local` where
+# the operator needs `ssh -L` to reach loopback-bound services.
+sshd_allow_tcp_forwarding: "no"

@@ -8,6 +8,10 @@ KbdInteractiveAuthentication no
 # fresh hosts as root with keys; passwords are already refused above.
 PermitRootLogin prohibit-password
 X11Forwarding no
+AllowAgentForwarding no
+PermitTunnel no
+AllowStreamLocalForwarding no
+AllowTcpForwarding {{ sshd_allow_tcp_forwarding }}
 # Logs the key fingerprint used for each login.
 LogLevel VERBOSE
 {% if sshd_pq_kex_only | bool %}

@@ -4,9 +4,10 @@
 # things the Tumbleweed platform cannot reach: the `sshd` unit name resolving
 # through Debian's ssh.service alias, and Debian's own sshd_config reading the
 # drop-in directory before its settings. This role can lock a host out, so both
-# are worth a platform. Both take the key exchange pin, which rests on that same
-# ground: each distribution reading the drop-in ahead of its own list. The
-# second Tumbleweed asserts the role's default and the unpinned drop-in.
+# are worth a platform. Both take the key exchange pin and the default
+# tcp-forwarding deny, which rest on that same ground: each distribution reading
+# the drop-in ahead of its own list. The second Tumbleweed asserts the unpinned
+# drop-in and the `local` tcp-forwarding override.
 platforms:
   - name: "lex-sshd-incus-${MOLECULE_RUN_ID:-local}"
     image: images:opensuse/tumbleweed/cloud
@@ -22,8 +23,11 @@ platforms:
     image: images:opensuse/tumbleweed/cloud
     groups:
       - opensuse
+      - tcp_local
 provisioner:
   inventory:
     group_vars:
       pinned:
         sshd_pq_kex_only: true
+      tcp_local:
+        sshd_allow_tcp_forwarding: local
