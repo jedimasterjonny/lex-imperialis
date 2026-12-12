@@ -49,7 +49,7 @@ this is the recovery-relevant summary.
 
 `podman_backup` runs on `solar`, `rogue-trader` and `auspex`, writing a per-host
 restic repo to `/nfs/astropath/<hostname>-podman-backup` on the NAS. The repo
-holds every podman named volume but `auspex`'s TSDB — so all container state (databases, app config,
+holds every podman named volume but `auspex`'s TSDB and `solar`'s Plex transcode scratch — so all container state (databases, app config,
 Plex library and history, the WordPress site) travels in it. Media on the NFS
 shares is not in the repo; it lives on the NAS and is the NAS's own concern.
 
@@ -152,7 +152,8 @@ rules above do not cover these tasks. See [administratum](#administratum-nas).
    that is unreachable or unreadable therefore costs nothing: the volumes are
    untouched and the containers never stop. The freshly-initialised data from
    step 3's first start is replaced wholesale, so no app-level reconciliation is
-   needed — the volumes return as last backed up.
+   needed — the volumes return as last backed up. It warns that `plex-transcode`
+   is not in the snapshot and leaves it untouched — the exclusion, not a fault.
 
    Run it under `tmux`. The prompt comes after a read that can take a while, and
    a session dropped at it takes the scratch copy with it — the whole read again

@@ -90,6 +90,10 @@
     # well inside the NAS-side Wed 02:00 UTC mirror window: 00:00 here is 23:00
     # UTC in summer and 00:00 UTC in winter.
     podman_backup_oncalendar: "Wed *-*-* 00:00:00"
+    # Plex's transcode scratch: segments of a session in flight, gigabytes of
+    # them while one is paused, worth nothing once it ends.
+    restic_backup_podman_volume_excludes:
+      - plex-transcode
     # This host's restic key. One per host, so a host that is compromised can
     # open only its own repos — the astropath export carries this host's and
     # the other LAN host's; rogue-trader's sit on xenos, off this export.

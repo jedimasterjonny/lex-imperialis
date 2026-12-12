@@ -78,9 +78,6 @@ Volume={{ item.key }}-config:/config{{ '' if arr_lsio else ':U' }}
 {% for bind in item.value.binds | default([]) %}
 Volume={{ bind }}
 {% endfor %}
-{% for path in item.value.tmpfs | default([]) %}
-Tmpfs={{ path }}
-{% endfor %}
 {% if item.value.data | default('') == 'root' %}
 Volume={{ arr_data_root }}:/data{{ arr_data_suffix }}
 {% elif item.value.data | default('') is mapping %}
