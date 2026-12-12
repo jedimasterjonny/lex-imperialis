@@ -126,8 +126,8 @@
   },
   "packageRules": [
     {
-      "description": "A major is the one update type nothing here automerges, so it lands as a PR waiting on a human; the label routes it through the claude review workflow first. addLabels merges rather than replaces, so unlike the rules below this one does not care where it sits in the order.",
-      "matchUpdateTypes": ["major"],
+      "description": "Nothing here automerges a major or a replacement, so each lands as a PR waiting on a human; the label routes it through the claude review workflow first. Every automerge-off rule below carries the same label, and a new one must too: no label template can read automerge. addLabels merges rather than replaces, so unlike the rules below this one does not care where it sits in the order.",
+      "matchUpdateTypes": ["major", "replacement"],
       "addLabels": ["review"]
     },
     {
@@ -154,7 +154,8 @@
       "description": "Block force-pushed or re-pointed Git tags on GitHub Actions and frozen pre-commit hooks from automerging with zero cooldown, leaving Docker digest rebuilds unaffected.",
       "matchDatasources": ["github-tags"],
       "matchUpdateTypes": ["digest"],
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["review"]
     },
     {
       "description": "No unattended bump where a compromised image reads the host or fronts the internet. cadvisor runs as root with a read-only bind of the whole host filesystem; caddy terminates TLS for the public sites, holds the Cloudflare API token, and alone publishes 80/443. node_exporter is deliberately absent: it mounts the host D-Bus system bus, but runs as an unprivileged uid systemd refuses StartTransientUnit, and its molecule verify asserts that user. Must stay after the pinDigest rule — later rules win, and flatten reapplies packageRules after the update-type presets, so this has the last word.",
@@ -162,7 +163,8 @@
         "ghcr.io/google/cadvisor",
         "ghcr.io/caddybuilds/caddy-cloudflare"
       ],
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["review"]
     },
     {
       "description": "Public WordPress stack stays off automerge: wordpress serves internet traffic (covers both the web and cli tags), mariadb is stateful with MARIADB_AUTO_UPGRADE and restarts wordpress via Requires= (co-bumped in docs/disaster-recovery.md), and valkey is its object cache.",
@@ -171,7 +173,8 @@
         "docker.io/library/mariadb",
         "docker.io/valkey/valkey"
       ],
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["review"]
     },
     {
       "description": "Batch wordpress web and cli bumps into one weekly review PR.",
@@ -182,7 +185,8 @@
     {
       "description": "arbites installs this ansible and applies the fleet as root, so an unattended bump is unread root code on every host. Hashing the pin would not help: pip's hash mode is per-invocation, so it would force a hashed closure onto requirements-dev.txt too.",
       "matchPackageNames": ["ansible"],
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["review"]
     },
     {
       "description": "Require human review on actions handling GCP WIF credentials, contents:write App tokens, or CLAUDE_OAUTH_TOKEN.",
@@ -192,7 +196,8 @@
         "actions/create-github-app-token",
         "anthropics/claude-code-action"
       ],
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["review"]
     },
     {
       "description": "Releases near-daily; batch into one weekly review PR.",
@@ -227,7 +232,8 @@
       "description": "Holds NET_ADMIN, VPN config, and root /custom-cont-init.d/10-killswitch, and owns the shared arr netns (PartOf bounces the joiners). groupName null pulls it out of arr containers so it never automerges with the media apps.",
       "matchPackageNames": ["lscr.io/linuxserver/wireguard"],
       "groupName": null,
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["review"]
     },
     {
       "description": "google and google-beta release in lockstep, so two PRs are the same bump twice. matchDatasources keeps this off google-github-actions/auth.",

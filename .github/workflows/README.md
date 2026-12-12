@@ -272,10 +272,13 @@ usually cost only that decline — but upstream's test is whether Claude has
 already commented, so if the first run errored or posted nothing, the second is
 a full review.
 
-Renovate applies that label to every **major** update (`renovate.json`), the one
-update type nothing here automerges. Renovate is named in `allowed_bots` because
+Renovate applies that label to every update that does not automerge
+(`renovate.json`): majors and replacements by update type, and each dependency
+held with `automerge: false` on the rule that holds it. Renovate exposes no
+`automerge` to a label template, so a new hold must carry `addLabels` itself.
+Renovate is named in `allowed_bots` because
 the action rejects bot actors outright — the mechanism that stops bots
-triggering Claude in a loop — so without it every major would be refused before
+triggering Claude in a loop — so without it every one would be refused before
 the review began. Named rather than `*`, which on a public repo would let any
 external app invoke the action.
 
@@ -320,7 +323,8 @@ not: `plugin_marketplaces` takes a bare git URL and resolves it at run time, so
 the skill deciding whether a review happens is whatever is on that repo's HEAD,
 and nothing in the action accepts a ref for it. That reaches further than the
 prose — the skill's own `allowed-tools` frontmatter is where the review's `gh`
-grants come from, since `claude_args` names only the MCP tool, so an upstream
+grants come from, `claude_args` adding only the MCP tool and two read-only
+`gh release` subcommands, so an upstream
 edit moves what the reviewer may do and not just what it is told to do.
 Vendoring the command locally would close that properly; `install-plugins.ts`
 accepts a path.
@@ -330,7 +334,9 @@ Renovate major carries the upstream release notes verbatim in its body — 6 KB
 on #540, 20 KB on #491 — and the skill fetches that body with its own
 `gh pr view`, so the action's sanitiser never sees it. Whoever writes a release
 note for a dependency tracked here, the indirect gomod deps included, gets prose
-in front of the reviewer.
+in front of the reviewer. The system prompt also sends the review to the
+upstream repository itself, so the same holds for whoever opens a pull request
+or an issue there.
 
 Three things bound what that prose reaches, in the order they bite. The action
 drives the Agent SDK with no `permissionMode` and no permission callback, so the
@@ -379,23 +385,33 @@ That skill stops before reviewing when the PR "does not need code review (e.g.
 automated PR ...)" — which is every Renovate PR, the entire class this exists to
 review, and it exits cleanly enough to still look reviewed.
 The override answers that — both the automated leg and the "trivial change that
-is obviously correct" one, which a one-line pin bump would otherwise trip — and
-points the review at the release notes in the PR body, as far as the skill's own
-allowed tools reach, while naming that body untrusted so the notes are read as
-evidence rather than instruction. It is deliberately in **both** `prompt` and
+is obviously correct" one, which a one-line pin bump would otherwise trip. The
+system prompt then names the upstream change as the thing under review, not the
+pin: the release notes in the PR body, and the upstream repository's releases,
+commits, pull requests and issues. That is as far as the grants reach — the
+skill's `gh search`, `gh pr view` and `gh pr diff`, and `gh release view` and
+`gh release list` from `--allowedTools`, read-only and added for this. Nothing
+covers a compare or a registry, so a digest bump of an image with no source link
+still has nothing to read. The summary must end by naming the upstream material examined,
+or saying none could be reached, so a bare "no issues found" cannot stand in for
+either. Both the body and anything read upstream are named untrusted, to be read
+as evidence rather than instruction. The override is deliberately in **both** `prompt` and
 `--append-system-prompt`: the skill delegates that decision to a subagent, which
 inherits the user turn but not the session system prompt, so the `prompt` copy
-is the one that reaches it. `--allowedTools` duplicates the same tool the skill's own frontmatter
+is the one that reaches it. `--allowedTools` duplicates the MCP tool the skill's own frontmatter
 names, because the action starts the inline-comment MCP server only when
 `claude_args` names it.
 
 The action also refuses to run when the workflow file differs from the copy on
-the default branch: a PR cannot run a workflow it just edited. So a PR changing
-this file gets a green, eleven-second `review` job that reviewed nothing, and
-the change only takes effect once merged — which also means Renovate's own
-majors bumping `claude-code-action` or `actions/checkout` *in this file* are
-systematically the ones that never get reviewed. Sign-off is still requested, so
-the PR stays in the queue, and `review-outcome` stays silent — it gates on the
-action's `conclusion` output, which is empty when the action short-circuits
-without starting Claude, precisely so it cannot report "no findings" about a
-review that never ran.
+the default branch: a PR cannot run a workflow it just edited. It exits 0 from
+that refusal, so the job fails itself when the action's `conclusion` output is
+not `success`. A PR changing this file therefore gets a red, eleven-second
+`review` job that reviewed nothing, and the change only takes effect once merged
+— which also means Renovate's own bumps of `claude-code-action` or
+`actions/checkout` *in this file* are systematically the ones that never get
+reviewed. A branch cut before this file last changed on `main` is refused the
+same way, whatever it touches: GitHub does not rebuild a PR's merge ref when the
+base moves, so the run reads the stale copy (#1240). Rebase it and re-apply the
+label. Sign-off is still requested, so the PR stays in the queue, and
+`review-outcome` stays silent — it gates on the same output, so it cannot report
+"no findings" about a review that never ran.
