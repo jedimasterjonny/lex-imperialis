@@ -11,6 +11,7 @@
       ansible.builtin.include_role:
         name: wireguard_client
       vars:
+        wireguard_client_zone: "{{ 'wireguard' if 'psk' in group_names else '' }}"
         wireguard_client_conf: |
           [Interface]
           PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=

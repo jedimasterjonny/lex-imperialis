@@ -9,10 +9,10 @@ The role renders `/etc/NetworkManager/system-connections/<iface>.nmconnection`
 that use the tunnel.
 
 Variables in `defaults/main.yml`: `wireguard_client_packages`,
-`wireguard_client_interface`, `wireguard_client_conf`, `wireguard_client_uuid`,
-`wireguard_client_mtu`, `wireguard_client_dns_priority`,
-`wireguard_client_resolver`, `wireguard_client_stale_seconds`,
-`wireguard_client_interval`.
+`wireguard_client_interface`, `wireguard_client_zone`, `wireguard_client_conf`,
+`wireguard_client_uuid`, `wireguard_client_mtu`,
+`wireguard_client_dns_priority`, `wireguard_client_resolver`,
+`wireguard_client_stale_seconds`, `wireguard_client_interval`.
 
 ## Input format
 

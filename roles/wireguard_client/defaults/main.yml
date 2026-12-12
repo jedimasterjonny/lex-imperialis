@@ -6,6 +6,12 @@ wireguard_client_packages:
 
 wireguard_client_interface: wg0
 
+# Firewalld zone NetworkManager assigns the tunnel interface to on activation.
+# Empty leaves NetworkManager to fall back to firewalld's default zone; set it
+# whenever the firewalld role isolates the tunnel in its own zone so activation
+# (boot, re-key, wireguard-refresh) never snaps the interface back.
+wireguard_client_zone: ""
+
 # The tunnel definition, in wg-quick's own format, supplied from the vault. It is
 # parsed into the NetworkManager keyfile in vars/main.yml rather than restated as
 # discrete variables so the private key keeps exactly one copy in the vault.
