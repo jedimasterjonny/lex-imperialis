@@ -401,9 +401,8 @@ Tumbleweed; media stack in a WireGuard netns; caddy publishes.
   ssh -o BatchMode=yes -o ConnectTimeout=10 ansible@<addr> 'timeout 120 sudo -n nice -n 19 ionice -c3 podman exec plex sh -c '"'"'cat "/config/Library/Application Support/Plex Media Server/Logs/"Plex\ Media\ Server*.log'"'"' | grep -a Completed: | tail -n 20 | LC_ALL=C sed -E '"'"'s/((api[-_]?key|[a-z0-9]+_key|X-Plex-Token|passkey|authkey|torrent_pass|token|signature|nonce|body[-_]?hash|passw(or)?d|secret)(=|%(25)*3D)(\\*")?)[^&" ]*[^&" \\]/\1<k>/Ig'"'"''
   ```
 
-  Check `podman exec plex df -l -hT /transcode` alongside host `Shmem`
-  (`free`'s `shared` column) and swap: `/transcode` is a tmpfs, so an orphaned
-  transcode session stays in RAM and can push the host into swap.
+  Check `podman exec plex du -sh /transcode`: Plex keeps every segment of a
+  session until it ends, so an orphaned session holds gigabytes there.
 
 - **Also check:** WireGuard health kills, the beets jobs, recyclarr's sync,
   and whether anything is actually being acquired (scriptorum free space,

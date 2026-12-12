@@ -8,6 +8,32 @@
       ansible.builtin.include_role:
         name: podman
 
+    # solar's restored Plex prefs point the transcoder at /transcode, and that
+    # pref is what has the image's init hand the plex-transcode volume to abc.
+    # A fresh Plex has none, so seed it before Plex first starts.
+    - name: Create plex's config volume
+      ansible.builtin.command:
+        cmd: podman volume create plex-config
+        creates: /var/lib/containers/storage/volumes/plex-config
+      become: true
+
+    - name: Create plex's preferences directory
+      ansible.builtin.file:
+        path: /var/lib/containers/storage/volumes/plex-config/_data/Library/Application Support/Plex Media Server
+        state: directory
+        mode: "0755"
+      become: true
+
+    - name: Point plex's transcoder at /transcode
+      ansible.builtin.copy:
+        content: |
+          <?xml version="1.0" encoding="utf-8"?>
+          <Preferences TranscoderTempDirectory="/transcode"/>
+        dest: /var/lib/containers/storage/volumes/plex-config/_data/Library/Application Support/Plex Media Server/Preferences.xml
+        force: false
+        mode: "0644"
+      become: true
+
     - name: Apply the caddy role
       ansible.builtin.include_role:
         name: caddy
