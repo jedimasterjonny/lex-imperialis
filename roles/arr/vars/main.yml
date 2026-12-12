@@ -53,7 +53,7 @@ arr_apps:
     healthcheck:
       cmd: curl -fsS http://127.0.0.1:7878/ping
   sonarr:
-    image: lscr.io/linuxserver/sonarr:4.0.20@sha256:8f4571cb63ab8f187723a0aa23c9346f5d12b85352e864267e1885ccbafca535
+    image: lscr.io/linuxserver/sonarr:4.0.20@sha256:b1741c12b620ed9345bafd5b0266c28ac8c44b46a3ee8548ab0f15c501d54156
     uid: 1039
     caps: [CHOWN, KILL, SETGID, SETUID]
     port: 8989
@@ -93,7 +93,7 @@ arr_apps:
     healthcheck:
       cmd: curl -fsS http://127.0.0.1:8191/health
   beets:
-    image: lscr.io/linuxserver/beets:2.15.0@sha256:2744bef471b92c01f9868dc7c3b9838933cccf137388ef82935f63c29e9b4f47
+    image: lscr.io/linuxserver/beets:2.15.0@sha256:76f171fd0fc6cef7f3893ce61048e2ea5dcd6e01170c4ade3f79a7298db6fcef
     uid: 1040
     caps: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
     port: 8337
