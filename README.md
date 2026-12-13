@@ -37,7 +37,7 @@ This has a side effect I never considered before I began: a repo that describes 
 
 Tumbleweed on the Beelinks, MicroOS on the VPS, DSM on the NAS, Raspberry Pi OS on the Pi — whose fan needs an RP1 PWM driver openSUSE's aarch64 kernel lacks. Workloads are rootful podman quadlets.
 
-Backends publish no host port at all: they sit on caddy's network and drop a snippet into `/etc/caddy/sites/`. A DNS-01 wildcard issues their certs, so an internal service gets TLS without ever facing the internet. plex is the exception — host-networked, and reached directly. Container state is a named volume, never a host bind mount.
+Backends publish no host port at all: they sit on caddy's network and drop a snippet into `/etc/caddy/sites/`. A DNS-01 wildcard issues their certs, so an internal service gets TLS without ever facing the internet. plex is the exception — isolated on its own container network with its service port published for LAN clients, and still fronted by caddy for TLS. Container state is a named volume, never a host bind mount.
 
 `solar` runs the media stack — prowlarr, flaresolverr, sonarr, radarr, lidarr, beets, recyclarr, plex, tautulli, transmission — with media over NFSv4 from the NAS. All but beets, plex, recyclarr and tautulli are netns-confined to the wireguard container: the tunnel drops and their network drops with it.
 
