@@ -152,3 +152,13 @@ arr_recyclarr_config_dir: /etc/arr/recyclarr
 # podman_backup stops radarr and sonarr under it; this keeps it clear of every job
 # that does (docs/schedule.md).
 arr_recyclarr_cron_schedule: "53 6 * * *"
+
+# Isolated Podman bridge subnet for plex (plex.network, Options=isolate=strict).
+# Fixed so host firewalld rules can block egress from this subnet to the host
+# and RFC1918 networks.
+arr_plex_network_subnet: 10.89.10.0/24
+
+# Optional ADVERTISE_IP value (URL or comma-separated URLs, e.g.
+# "https://plex.<domain>:443,http://<host-ip>:32400/") passed to plex when set
+# so PMS advertises the host's LAN/proxy address rather than its bridge IP.
+arr_plex_advertise_ip: ""

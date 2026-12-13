@@ -22,9 +22,9 @@
         headers:
           Host: "{{ item.key }}.{{ arr_domain }}"
         follow_redirects: none
-        # 303: tautulli's redirect off /.
+        # 303: tautulli's redirect off /; 401: plex's unauthenticated /.
         status_code: [200, 301, 302, 303, 401]
-      loop: "{{ arr_apps | dict2items | selectattr('value.port', 'defined') | rejectattr('value.network', 'defined') | list }}"
+      loop: "{{ arr_apps | dict2items | selectattr('value.port', 'defined') | list }}"
       loop_control:
         label: "{{ item.key }}"
       register: arr_proxied
@@ -32,19 +32,37 @@
       retries: 30
       delay: 2
 
-    # Host-networked apps aren't on caddy.network, so the proxy snippet skips
-    # them; prove they're up by hitting the host port directly instead.
-    - name: Wait for each host-networked app to answer directly
+    # Plex sits on its own isolated bridge (plex.network) with 32400/tcp
+    # published; prove both the Caddy reverse proxy (plex.<arr_domain>) and the
+    # direct host port answer /identity.
+    - name: Wait for plex to answer /identity through caddy
       ansible.builtin.uri:
-        url: "http://127.0.0.1:{{ item.value.port }}/identity"
+        url: http://127.0.0.1/identity
+        headers:
+          Host: "plex.{{ arr_domain }}"
+        return_content: true
         status_code: [200]
-      loop: "{{ arr_apps | dict2items | selectattr('value.port', 'defined') | selectattr('value.network', 'defined') | list }}"
-      loop_control:
-        label: "{{ item.key }}"
-      register: arr_hostnet
-      until: arr_hostnet.status == 200
+      register: arr_plex_proxied
+      until: arr_plex_proxied.status == 200
       retries: 40
       delay: 3
+
+    - name: Wait for plex to answer /identity on its published host port
+      ansible.builtin.uri:
+        url: http://127.0.0.1:32400/identity
+        return_content: true
+        status_code: [200]
+      register: arr_plex_direct
+      until: arr_plex_direct.status == 200
+      retries: 40
+      delay: 3
+
+    - name: Plex answers /identity cleanly both through caddy and directly
+      ansible.builtin.assert:
+        that:
+          - "'<MediaContainer' in arr_plex_proxied.content"
+          - "'<MediaContainer' in arr_plex_direct.content"
+        quiet: true
 
     # The proxy wait already proves the ported apps are up; only the portless
     # ones need their units read directly. daemon_reload is a no-op that just
@@ -130,6 +148,13 @@
       loop: "{{ arr_app_ids.results }}"
       loop_control:
         label: "{{ item.item.key }}"
+
+    # Tautulli must stay off uid 3010, which belongs to homepage_uid.
+    - name: Tautulli uses a non-colliding uid
+      ansible.builtin.assert:
+        that:
+          - arr_apps.tautulli.uid == 3011
+        quiet: true
 
     # recyclarr has no service account to read — quadlet User= sets its
     # identity, and exec inherits it, so id reads what it actually runs as.
@@ -359,6 +384,115 @@
       become: true
       changed_when: false
 
+    # Plex hardening: isolated bridge network (10.89.10.0/24, isolate=strict),
+    # only 32400/tcp published, VERSION=docker, ADVERTISE_IP, narrow GPU render
+    # node, systemd/podman resource limits, and hardened :ro media bind mounts.
+    - name: Inspect the plex podman network
+      ansible.builtin.command: podman network inspect plex
+      become: true
+      register: arr_plex_net_inspect
+      changed_when: false
+
+    - name: Inspect the plex container
+      ansible.builtin.command: podman inspect plex
+      become: true
+      register: arr_plex_inspect
+      changed_when: false
+
+    - name: Read plex's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: plex
+      become: true
+      register: arr_plex_unit
+
+    - name: Read plex's VERSION and ADVERTISE_IP environment variables
+      ansible.builtin.command: podman exec plex sh -c 'printf "%s\n%s\n" "$VERSION" "$ADVERTISE_IP"'
+      become: true
+      register: arr_plex_env
+      changed_when: false
+
+    - name: Plex unit narrows GPU passthrough to renderD128 only
+      ansible.builtin.command: grep -qxF 'AddDevice=-/dev/dri/renderD128' /etc/containers/systemd/plex.container
+      become: true
+      changed_when: false
+
+    - name: Read plex's media bind mount options
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - plex
+          - awk
+          - '$2 == "/movies" || $2 == "/tv" || $2 == "/music" {print $2, $4}'
+          - /proc/self/mounts
+      become: true
+      register: arr_plex_media_mounts
+      changed_when: false
+
+    - name: Plex runs isolated on plex.network with limits, env, and hardened media mounts
+      vars:
+        arr_plex_net: "{{ arr_plex_net_inspect.stdout | from_json | first }}"
+        arr_plex_ctr: "{{ arr_plex_inspect.stdout | from_json | first }}"
+        arr_plex_core_ulimits: >-
+          {{ arr_plex_ctr.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - arr_plex_net.subnets[0].subnet == arr_plex_network_subnet
+          - arr_plex_net.options.isolate == 'strict'
+          - arr_plex_ctr.HostConfig.NetworkMode != 'host'
+          - arr_plex_ctr.NetworkSettings.Networks.keys() | list == ['plex']
+          - arr_plex_ctr.HostConfig.PortBindings.keys() | list == ['32400/tcp']
+          - arr_plex_ctr.HostConfig.PidsLimit | int == 512
+          - arr_plex_core_ulimits | length == 1
+          - arr_plex_core_ulimits[0].Soft | int == 0
+          - arr_plex_core_ulimits[0].Hard | int == 0
+          - arr_plex_unit.status.MemoryMax | int == 6442450944
+          - arr_plex_unit.status.CPUQuotaPerSecUSec == '3s'
+          - arr_plex_env.stdout_lines == ['docker', arr_plex_advertise_ip]
+          - arr_plex_media_mounts.stdout_lines | length == 3
+        fail_msg: >-
+          plex isolation/hardening check failed: net={{ arr_plex_net.options | default({}) }},
+          ports={{ arr_plex_ctr.HostConfig.PortBindings | default({}) }},
+          pids={{ arr_plex_ctr.HostConfig.PidsLimit | default('') }},
+          env={{ arr_plex_env.stdout_lines }}
+        quiet: true
+
+    - name: Every plex media bind mount carries ro, noexec, nosuid, and nodev
+      vars:
+        arr_plex_mount_opts: "{{ item.split()[1].split(',') }}"
+      ansible.builtin.assert:
+        that:
+          - "'ro' in arr_plex_mount_opts"
+          - "'noexec' in arr_plex_mount_opts"
+          - "'nosuid' in arr_plex_mount_opts"
+          - "'nodev' in arr_plex_mount_opts"
+        fail_msg: "plex media mount lacks hardening flags: {{ item }}"
+        quiet: true
+      loop: "{{ arr_plex_media_mounts.stdout_lines }}"
+      loop_control:
+        label: "{{ item.split()[0] }}"
+
+    - name: Read caddy's container IP on caddy.network
+      ansible.builtin.command: podman inspect caddy --format '{{ '{{' }}.NetworkSettings.Networks.caddy.IPAddress{{ '}}' }}'
+      become: true
+      register: arr_caddy_ip
+      changed_when: false
+
+    - name: Probe caddy.network directly from inside plex
+      ansible.builtin.command: podman exec plex curl --max-time 3 -sS http://{{ arr_caddy_ip.stdout | trim }}:80/
+      become: true
+      register: arr_plex_to_caddy
+      changed_when: false
+      failed_when: false
+
+    - name: Plex cannot reach containers on caddy.network across isolate=strict
+      ansible.builtin.assert:
+        that:
+          - arr_plex_to_caddy.rc == 28
+        fail_msg: "plex reached caddy.network unexpectedly (rc={{ arr_plex_to_caddy.rc }})"
+        quiet: true
+
     - name: Read the wireguard netns and each app that joins it
       ansible.builtin.command: podman exec {{ item }} readlink /proc/self/ns/net
       loop: >-
@@ -459,12 +593,16 @@
       register: arr_wg_killswitch
       changed_when: false
 
-    - name: The kill-switch enforces drop policies, non-root DNS drop, subnet allow, and exact fwmark
+    - name: The kill-switch enforces drop policies, flaresolverr input drop, non-root DNS drop, subnet allow, and exact fwmark
       vars:
         arr_wg_fwmark_nft: "{{ '0x%08x' | format(arr_wg_fwmark.stdout | trim | int(base=16)) }}"
         arr_wg_subnet_cidr: "{{ arr_wg_subnet.stdout.split()[0] }}"
       ansible.builtin.assert:
         that:
+          - "'type filter hook input priority filter; policy accept;' in arr_wg_killswitch.stdout"
+          - "'iifname \"lo\" accept' in arr_wg_killswitch.stdout"
+          - "'iifname \"eth0\" tcp dport 8191 drop' in arr_wg_killswitch.stdout"
+          - "'iifname \"wg0\" tcp dport 8191 drop' in arr_wg_killswitch.stdout"
           - "'type filter hook output priority filter; policy drop;' in arr_wg_killswitch.stdout"
           - "'type filter hook forward priority filter; policy drop;' in arr_wg_killswitch.stdout"
           - "'oifname \"lo\" accept' in arr_wg_killswitch.stdout"
@@ -475,6 +613,48 @@
           - "('oifname \"eth0\" ip daddr ' ~ arr_wg_subnet_cidr ~ ' accept') in arr_wg_killswitch.stdout"
           - "('oifname \"eth0\" meta l4proto udp meta mark ' ~ arr_wg_fwmark_nft ~ ' accept') in arr_wg_killswitch.stdout"
         fail_msg: "kill-switch ruleset missing expected policy/rules: {{ arr_wg_killswitch.stdout }}"
+        quiet: true
+
+    # FlareSolverr is an unauthenticated URL-fetcher: prove HOST=127.0.0.1 is
+    # set, 127.0.0.1:8191/health answers 200 inside the wireguard netns (so
+    # prowlarr reaches it), and wireguard's caddy.network bridge IP :8191 is
+    # unreachable from the host.
+    - name: Read flaresolverr's HOST environment variable
+      ansible.builtin.command: podman exec flaresolverr printenv HOST
+      become: true
+      register: arr_flaresolverr_host
+      changed_when: false
+
+    - name: Probe flaresolverr on loopback inside the wireguard netns
+      ansible.builtin.command: >-
+        podman exec wireguard
+        curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8191/health
+      become: true
+      register: arr_flaresolverr_lo
+      changed_when: false
+
+    - name: Read wireguard's caddy.network bridge IP
+      ansible.builtin.command: podman inspect wireguard --format '{{ '{{' }}.NetworkSettings.Networks.caddy.IPAddress{{ '}}' }}'
+      become: true
+      register: arr_wg_caddy_ip
+      changed_when: false
+
+    - name: Probe flaresolverr on wireguard's bridge IP from the host
+      ansible.builtin.uri:
+        url: "http://{{ arr_wg_caddy_ip.stdout | trim }}:8191/health"
+        timeout: 3
+      register: arr_flaresolverr_bridge
+      failed_when: false
+
+    - name: FlareSolverr answers on loopback inside wireguard netns and is sealed off the bridge
+      ansible.builtin.assert:
+        that:
+          - arr_flaresolverr_host.stdout | trim == '127.0.0.1'
+          - arr_flaresolverr_lo.stdout | trim == '200'
+          - arr_flaresolverr_bridge.status == -1
+        fail_msg: >-
+          flaresolverr sealing check failed: HOST={{ arr_flaresolverr_host.stdout }},
+          lo={{ arr_flaresolverr_lo.stdout }}, bridge={{ arr_flaresolverr_bridge.status }}/{{ arr_flaresolverr_bridge.msg | default('') }}
         quiet: true
 
     # Only the script: a unit file that does not exist could not be enabled and
@@ -764,6 +944,53 @@
       loop: "{{ arr_injected_keys.results }}"
       loop_control:
         label: "{{ item.item }}"
+
+    # Servarr UI auth is codified via <APP>__AUTH__METHOD=Forms and
+    # <APP>__AUTH__REQUIRED=Enabled: prove both env vars land in each container,
+    # unauthenticated / redirects to /login, and /ping still returns 200.
+    - name: Read each Servarr app's UI auth environment variables
+      ansible.builtin.command: >-
+        podman exec {{ item }}
+        sh -c 'printenv {{ item | upper }}__AUTH__METHOD && printenv {{ item | upper }}__AUTH__REQUIRED'
+      loop: "{{ arr_servarr_apps }}"
+      become: true
+      register: arr_servarr_auth_env
+      changed_when: false
+
+    - name: Probe each Servarr app's root URL without credentials
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item }}.{{ arr_domain }}"
+        follow_redirects: none
+        status_code: [302]
+      loop: "{{ arr_servarr_apps }}"
+      register: arr_servarr_root
+
+    - name: Probe each Servarr app's /ping endpoint without credentials
+      ansible.builtin.uri:
+        url: http://127.0.0.1/ping
+        headers:
+          Host: "{{ item }}.{{ arr_domain }}"
+        status_code: [200]
+      loop: "{{ arr_servarr_apps }}"
+      register: arr_servarr_ping
+
+    - name: Each Servarr app enforces Forms UI auth while keeping /ping unauthenticated
+      ansible.builtin.assert:
+        that:
+          - arr_servarr_auth_env.results[idx].stdout_lines == ['Forms', 'Enabled']
+          - arr_servarr_root.results[idx].status == 302
+          - "'/login' in (arr_servarr_root.results[idx].location | default(''))"
+          - arr_servarr_ping.results[idx].status == 200
+        fail_msg: >-
+          {{ item }} auth enforcement check failed: env={{ arr_servarr_auth_env.results[idx].stdout_lines }},
+          root={{ arr_servarr_root.results[idx].status }}/{{ arr_servarr_root.results[idx].location | default('') }},
+          ping={{ arr_servarr_ping.results[idx].status }}
+        quiet: true
+      loop: "{{ arr_servarr_apps }}"
+      loop_control:
+        index_var: idx
 
     # A key the vault stops setting must leave the host, not merely stop being
     # referenced: the file is rendered for every enabled app whatever the key
