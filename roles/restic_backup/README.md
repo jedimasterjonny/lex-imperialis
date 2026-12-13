@@ -52,14 +52,20 @@ cannot fire — `NfsShareUnmounted` pages within ten minutes, and
 timestamp advances on every run. The guard below is the second line, for a
 share that goes away after the mount job succeeded.
 
-`restic_backup_root` must be a live mountpoint, asserted immediately before the
-repository is created and again before the snapshot is written — not once at the
-top, because in podman-volumes mode the quiesce runs in between and stopping the
-last podman bridge is itself what fires the NetworkManager event that unmounts
-the `_netdev` share (see `roles/podman`). Unmounted, the mountpoint directory
-remains on the root filesystem, so an unguarded run would create a shadow repo
-there, initialise it, back up into it and exit 0 reporting success while the real
-repository silently stopped receiving snapshots.
+`restic_backup_root` must be a live mountpoint, asserted before explicit
+initialisation, before opening the repository, and again before the snapshot is
+written — not once at the top, because in podman-volumes mode the quiesce runs
+in between and stopping the last podman bridge is itself what fires the
+NetworkManager event that unmounts the `_netdev` share (see `roles/podman`).
+Unmounted, the mountpoint directory remains on the root filesystem, so an
+unguarded run could land a shadow repo there instead of on the share.
+
+Scheduled runs never auto-initialise a missing repository: `restic snapshots`
+must succeed before the backup proceeds, so a wiped or missing repository fails
+loudly and trips `*BackupFailed` rather than silently creating a brand-new empty
+repo and reporting `*_backup_success 1`. Bootstrap a new host's repository
+explicitly once with `/usr/local/sbin/<name>-backup.sh --init` (which checks
+`mountpoint`, refuses if `config` already exists, and runs `restic init`).
 
 Consumers `include_role` this engine and set the vars — `podman_backup` and
 `home_backup` are the two. The on-NAS repos are mirrored off-site out of band by
@@ -126,8 +132,11 @@ containers, and the failed unit trips the usual `*BackupFailed` alert.
   This mode also installs `<name>-restore.sh`, the inverse of the backup for
   disaster recovery: run it on a host **after its play has converged**. It takes
   an optional snapshot ID (default `latest`), so a recovery can skip past a bad
-  snapshot instead of being stuck with whichever is newest. A path backup restores
-  by hand with `restic restore`.
+  snapshot instead of being stuck with whichever is newest, and repeatable
+  `--exclude-volume <name>` flags to skip specific host volumes without
+  extracting them to scratch or touching the live volumes; an unknown volume
+  name is refused before anything is read so a typo cannot silently restore an
+  excluded volume. A path backup restores by hand with `restic restore`.
 
   The quiesce stops only a container with something in the snapshot to keep
   consistent: one mounting no named volume (cadvisor, node_exporter, the
@@ -150,18 +159,19 @@ containers, and the failed unit trips the usual `*BackupFailed` alert.
   message names the missing volume, the page the host. The restore already leaves a host
   volume the snapshot lacks untouched, so an excluded volume is never restored.
 
-  The restore reads the **whole snapshot into a scratch target first** and swaps
-  it into the live volumes only once that has succeeded, so a repository that is
-  unreachable, truncated or bit-rotted costs nothing: the volumes are untouched
-  and the containers never stop. That ordering is the point. A `restic restore
-  --dry-run` precheck resolves snapshot *metadata* only — it passes a repository
-  whose data packs are missing or corrupt — so anything that wipes before the real
-  read can destroy live data on a repo that looked sound. The units are quiesced
-  only for the swap, which is a local rename (restic has already restored
-  ownership, mode and SELinux label), and are restarted only if the swap
-  completed: one that fails part-way deliberately leaves them down and keeps the
-  scratch copy rather than serving half-restored data. Peak disk use is roughly
-  double the restored set for the duration.
+  The restore reads the **whole snapshot into a scratch target first** with
+  `--sparse` (preserving file holes so sparse files cannot trigger ENOSPC
+  expansion on restore) and swaps it into the live volumes only once that has
+  succeeded, so a repository that is unreachable, truncated or bit-rotted costs
+  nothing: the volumes are untouched and the containers never stop. That ordering
+  is the point. A `restic restore --dry-run` precheck resolves snapshot *metadata*
+  only — it passes a repository whose data packs are missing or corrupt — so
+  anything that wipes before the real read can destroy live data on a repo that
+  looked sound. The units are quiesced only for the swap, which is a local rename
+  (restic has already restored ownership, mode and SELinux label), and are
+  restarted only if the swap completed: one that fails part-way deliberately
+  leaves them down and keeps the scratch copy rather than serving half-restored
+  data. Peak disk use is roughly double the restored set for the duration.
 
   The volume sets are compared both ways, once the scratch copy is in hand and
   before anything live is touched. A volume the host has and the snapshot does

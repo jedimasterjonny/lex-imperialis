@@ -4,13 +4,20 @@ Description=Alertmanager
 [Container]
 ContainerName=alertmanager
 Image={{ alertmanager_image }}
-# Host network so the Prometheus beside it reaches the API at :9093 by hostname,
-# like the node and cadvisor exporters. The image's default command already points
-# at the mounted config and storage paths. Opening the port is the play's job.
+# Host network so the Prometheus beside it reaches the API over loopback. The
+# web endpoint binds alertmanager_listen_address, not every interface, and
+# cluster gossip (:9094) is disabled explicitly.
 Network=host
 NoNewPrivileges=true
 DropCapability=all
 {# alertmanager runs non-root as nobody (65534), so it needs no capability back. #}
+# The image's default command names its own config and storage paths, so it is
+# replaced wholesale rather than appended to. Empty --cluster.listen-address
+# disables gossip on 0.0.0.0:9094 for this single-node deployment.
+Exec=--config.file=/etc/alertmanager/alertmanager.yml \
+  --storage.path=/alertmanager \
+  --web.listen-address={{ alertmanager_listen_address }} \
+  --cluster.listen-address=
 # :Z relabels the mount container_file_t on each start, so it never depends on the
 # host's ambient label surviving an SELinux relabel (as /etc/caddy's did not).
 Volume=/etc/alertmanager:/etc/alertmanager:ro,Z
@@ -19,7 +26,7 @@ Volume=/etc/alertmanager:/etc/alertmanager:ro,Z
 # otherwise create it root-owned.
 Volume=alertmanager-data:/alertmanager:U
 # Restart backstop, not the monitor — see the health convention in roles/CLAUDE.md.
-HealthCmd=wget -q -O /dev/null http://localhost:9093/-/healthy
+HealthCmd=wget -q -O /dev/null http://{{ alertmanager_listen_address }}/-/healthy
 HealthInterval=5m
 HealthTimeout=30s
 HealthStartPeriod=30s

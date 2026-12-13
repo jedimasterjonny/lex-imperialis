@@ -25,11 +25,14 @@ jitter; `Persistent`, so a reboot-missed run catches up). The script:
    the range changes nothing an apply reads (`bin/apply-paths.sh`: CI, agent
    skills, terraform, the site, docs, test scenarios), unless the previous apply
    did not complete;
-4. asks every fleet host whether `autoupdate.service` is running and, if one is,
-   exits as a clean no-op with nothing recorded, so the next cycle retries — a
-   host mid-dup holds the zypper lock the package tasks need, or is a reboot
-   away, and an apply that lands in that window fails there. An unreachable
-   host is not a hold: it falls through to the apply, which fails loudly for it;
+4. asks every fleet host whether `autoupdate.service` is running and defers
+   only the busy hosts via `bin/fleet-apply.sh --skip-host` (exiting before
+   applying only when every host is busy), so a busy or compromised host can
+   never freeze commits for the rest of the fleet. Deferred hosts are recorded
+   for `ExecStopPost` (`arbites_held` / `arbites_host_held{host=...}`) and
+   `last_applied` does not advance until every host converges cleanly. An
+   unreachable host is not a hold: it falls through to the apply, which fails
+   loudly for it;
 5. otherwise applies, from the clone root (reusing the repo's `ansible.cfg`)
    with `arbites_venv_dir`'s ansible on `PATH`: a range that is nothing but
    renovate container bumps goes via the container fast path (below); anything
@@ -51,10 +54,13 @@ its reboot, for up to 15 minutes each while the apply runs.
 
 An `ExecStopPost` hook writes the outcome to `arbites_metric_file`
 (`arbites_textfile_dir/arbites.prom`): `arbites_success` (1/0 from
-`$SERVICE_RESULT`), `arbites_last_run_timestamp_seconds`, and
-`arbites_applied_commit{sha=...}` (the live revision). The `prometheus` role's
-`ArbitesFailed` / `ArbitesStale` rules surface a failed run or a timer that
-has stopped firing.
+`$SERVICE_RESULT`), `arbites_last_run_timestamp_seconds`,
+`arbites_applied_commit{sha=...}` (the live revision), `arbites_held` (1/0),
+and `arbites_host_held{host=...}` (1 for each host deferred due to
+`autoupdate.service`). The `prometheus` role's `ArbitesFailed`, `ArbitesStale`,
+and `ArbitesHeld` rules surface a failed run, a stopped timer, or a hold
+standing past 2 hours. `arbites.service` enforces `TimeoutStartSec=30m` so a
+hung run is killed and recorded as a failure.
 
 When an apply runs, the same hook updates one of two separate apply-telemetry
 files under `arbites_textfile_dir` (best-effort, after `arbites.prom`, so
@@ -203,7 +209,11 @@ A scholam compromise was already game-over for the fleet. `arbites_host_key_chec
 is on by default: the reconcile pins each host against the seeded `known_hosts`, so
 a machine-in-the-middle on the LAN/WireGuard path impersonating a fleet host aborts
 the connect rather than receiving that host's rendered secrets. Set it false to run
-without a `known_hosts`.
+without a `known_hosts`. The reconciler always passes
+`-o ForwardAgent=no -o ClearAllForwardings=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3`
+to SSH (matching `ansible.cfg`), and `arbites-metric.sh` only accepts a sharded
+`PLAY RECAP` line whose host matches its `[host]` prefix so one host's output
+cannot forge another host's changed count.
 
 ## Kill-switches
 

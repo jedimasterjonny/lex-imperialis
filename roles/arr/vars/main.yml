@@ -42,6 +42,14 @@ arr_transmission_timeout_finish: /etc/arr/transmission-timeout-finish
 # kill-switch ahead of svc-wireguard bringing wg0 up.
 arr_wireguard_killswitch_script: /etc/arr/wireguard-killswitch.sh
 
+# Servarr apps that receive repo-managed UI auth settings (<APP>__AUTH__METHOD
+# and <APP>__AUTH__REQUIRED) alongside optional API keys.
+arr_servarr_apps:
+  - radarr
+  - sonarr
+  - lidarr
+  - prowlarr
+
 arr_apps:
   radarr:
     image: lscr.io/linuxserver/radarr:7.0.3@sha256:aadd795db4c32fd8a94afce373491d37e8030a1c876b845b5eb37f18e79b9bda
@@ -88,6 +96,11 @@ arr_apps:
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
     netns: wireguard
+    # Bind loopback only so prowlarr reaches it inside the shared wireguard netns
+    # while nothing on caddy.network can hit the unauthenticated URL-fetcher; the
+    # wireguard kill-switch input chain drops :8191 on eth0 as defence in depth.
+    env:
+      HOST: 127.0.0.1
     # No port and no caddy vhost, so nothing off the host can reach it: this is the
     # one app whose exec healthcheck is also its only check.
     healthcheck:
@@ -111,11 +124,22 @@ arr_apps:
     uid: 3006
     caps: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
     port: 32400
-    # Host networking replicates the proven ynarri setup: GDM/DLNA discovery and
-    # the full port range, not just 32400. Not on caddy.network, so the proxy
-    # snippet skips it — reached directly on the host.
-    network: host
-    device: /dev/dri
+    # Isolated bridge network (plex.network, isolate=strict) with only 32400/tcp
+    # published; caddy proxies plex.<arr_domain> to the published host port so
+    # plex never shares caddy.network with the rest of the stack.
+    network: plex.network
+    publish_ports: ["32400:32400/tcp"]
+    upstream: host.containers.internal:32400
+    # Pin VERSION=docker explicitly so LSIO never runs its in-container updater.
+    env:
+      VERSION: docker
+    # Narrow GPU passthrough to the VAAPI render node only.
+    device: /dev/dri/renderD128
+    # Resource and process containment for the closed-source media server.
+    pids_limit: 512
+    ulimits: [core=0]
+    memory_max: 6G
+    cpu_quota: 300%
     # Plex's restored DB references media at flat /movies, /tv, /music, so mount
     # the NAS media dirs at exactly those paths and the library resolves with no
     # database surgery.
@@ -135,9 +159,11 @@ arr_apps:
   # Plex activity and history. Talks only to plex, over the LAN at the host's
   # :32400 as homepage does — a connection made in its UI on first start, where
   # its API key is minted too. No media mount, no tunnel.
+  # UID 3011 avoids colliding with homepage_uid (3010); LSIO chowns /config on
+  # restart.
   tautulli:
     image: lscr.io/linuxserver/tautulli:2.19.2@sha256:6f2fff64e6c5f826893d705c0e68099dd0afa3ece9d60f20e1d39ac26beecff6
-    uid: 3010
+    uid: 3011
     caps: [CHOWN, KILL, SETGID, SETUID]
     port: 8181
     # Bare /status is the one unauthenticated endpoint; with a path or query it

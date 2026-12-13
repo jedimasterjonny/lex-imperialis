@@ -19,11 +19,42 @@
 # host was broken. Here every host is attempted; the run still exits non-zero, so
 # arbites withholds last_applied exactly as before.
 #
-# Arguments are passed through to each ansible-playbook (--check, --diff,
-# --vault-password-file, ...). Needs ansible on PATH — the venv's.
+# Leading `--skip-host <host>` options (repeatable) defer named hosts without
+# blocking the rest of the fleet; remaining arguments are passed through to each
+# ansible-playbook (--check, --diff, --vault-password-file, ...). Needs ansible
+# on PATH — the venv's.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+skip_hosts=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --skip-host)
+            if [ $# -lt 2 ] || [ -z "$2" ]; then
+                echo "fleet-apply.sh: --skip-host requires a host name" >&2
+                exit 64
+            fi
+            skip_hosts+=("$2")
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+is_skipped() {
+    local target=$1 h
+    for h in "${skip_hosts[@]+"${skip_hosts[@]}"}"; do
+        [ "$h" = "$target" ] && return 0
+    done
+    return 1
+}
 
 playbook=playbooks/site.yml
 # Applied last: the inventory's own name for scholam, the control host.
@@ -64,15 +95,27 @@ apply_host() {
 rc=0
 failed=()
 pids=()
+apply_remote=()
 for host in "${remote[@]}"; do
+    if is_skipped "$host"; then
+        echo "fleet-apply.sh: skipping $host" >&2
+    else
+        apply_remote+=("$host")
+    fi
+done
+for host in "${apply_remote[@]+"${apply_remote[@]}"}"; do
     apply_host "$host" "$@" &
     pids+=("$!")
 done
 for i in "${!pids[@]}"; do
-    wait "${pids[$i]}" || { rc=1; failed+=("${remote[$i]}"); }
+    wait "${pids[$i]}" || { rc=1; failed+=("${apply_remote[$i]}"); }
 done
 
-apply_host "$control_host" "$@" || { rc=1; failed+=("$control_host"); }
+if is_skipped "$control_host"; then
+    echo "fleet-apply.sh: skipping $control_host" >&2
+else
+    apply_host "$control_host" "$@" || { rc=1; failed+=("$control_host"); }
+fi
 
 if [ "$rc" -ne 0 ]; then
     echo "fleet-apply.sh: failed on ${failed[*]}" >&2

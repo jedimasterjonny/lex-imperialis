@@ -59,17 +59,41 @@ retry_capture() {
 
 # The share is _netdev, and stopping the last podman bridge fires an NM event
 # that unmounts it mid-run (roles/podman/tasks/main.yml). Unmounted, the
-# mountpoint directory is still there on the root fs: mkdir -p would create a
-# shadow repo inside it, restic init it, back up into it, and exit 0 with
-# success 1 — the real repo silently stops receiving snapshots and no alert ever
-# fires. Assert immediately before each write rather than once at the top, since
-# the quiesce that triggers the unmount runs in between.
+# mountpoint directory is still there on the root fs: --init or a write would
+# land a shadow repo on the root filesystem instead of the share. Assert
+# immediately before each write rather than once at the top, since the quiesce
+# that triggers the unmount runs in between.
 require_mounted() {
     if ! mountpoint -q {{ restic_backup_root | quote }}; then
         echo "{{ restic_backup_root }} is not mounted — refusing to write a shadow repo" >&2
         exit 1
     fi
 }
+
+init_only=false
+while (($#)); do
+    case "$1" in
+        --init)
+            init_only=true
+            ;;
+        *)
+            echo "usage: $0 [--init]" >&2
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+if [ "$init_only" = true ]; then
+    require_mounted
+    if [ -e "$repo/config" ]; then
+        echo "repository $repo is already initialised" >&2
+        exit 1
+    fi
+    mkdir -p "$repo" "$RESTIC_CACHE_DIR"
+    retry restic init
+    exit 0
+fi
 
 {% if restic_backup_check_read_data_weeks | int > 0 %}
 # Re-hash one deterministic 1/N slice of data packs during the integrity check to
@@ -203,8 +227,14 @@ exclude_args=()
 {% endif %}
 
 require_mounted
-mkdir -p "$repo" "$RESTIC_CACHE_DIR"
-retry restic snapshots >/dev/null 2>&1 || retry restic init
+mkdir -p "$RESTIC_CACHE_DIR"
+# Never auto-init on a scheduled run: a wiped or missing repository must fail
+# loudly so *BackupFailed fires, rather than silently creating an empty repo
+# and reporting success. Bootstrap new repositories explicitly with --init.
+if ! retry restic snapshots >/dev/null; then
+    echo "repository $repo is missing or unreadable — refusing to auto-init (run '$0 --init' explicitly for a new repo)" >&2
+    exit 1
+fi
 # Drop locks orphaned by a killed restic — an interrupted ad-hoc `restic ls`
 # against the repo leaves one, and restic does not skip a dead process's lock
 # when taking its own. The exclusive `forget --prune` below is refused, failing

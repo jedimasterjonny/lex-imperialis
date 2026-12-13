@@ -1594,6 +1594,22 @@ groups:
         annotations:
           summary: "fleet reconcile stale on {{ $labels.instance }}"
           description: "{{ $labels.instance }} has not completed a fleet reconcile in over 2 hours."
+      # arbites defers a host whose autoupdate.service is active so it does not
+      # collide with zypper/apt locks, while still applying the remaining hosts
+      # and withholding last_applied. A normal weekly autoupdate finishes in
+      # minutes; a host held for over 2 hours is either wedged in autoupdate or
+      # spoofing it to stay off main.
+      - alert: ArbitesHeld
+        expr: arbites_host_held == 1
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "fleet reconcile held for {{ $labels.host }} on {{ $labels.instance }}"
+          description: >-
+            arbites on {{ $labels.instance }} has deferred {{ $labels.host }} due to
+            autoupdate for over 2 hours — last_applied has not advanced and
+            {{ $labels.host }} is not receiving commits.
 
   - name: drift
     rules:
@@ -1759,6 +1775,20 @@ groups:
           description: >-
             Prometheus on {{ $labels.instance }} rejected its last config reload and is
             running the previous config — an arbites-applied change has not taken effect.
+      # Silences suppress alerting by design, so an active silence left in place —
+      # forgotten after maintenance, or created without authorisation — quietly
+      # blinds the operator. 3h outlasts enginseer's 2h maintenance silences
+      # while surfacing anything left standing past a normal window.
+      - alert: AlertmanagerSilencesActive
+        expr: alertmanager_silences{state="active"} > 0
+        for: 3h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} active Alertmanager silence(s) on {{ $labels.instance }}"
+          description: >-
+            Alertmanager on {{ $labels.instance }} has had {{ $value }} active silence(s)
+            for over 3 hours — alerts matching those silences are being suppressed.
       # Roles write .prom files into the collector directory, and one malformed
       # sample line drops that whole file from the scrape while the writer's own
       # *_success metric stays 1 — a class no per-family rule can see, because

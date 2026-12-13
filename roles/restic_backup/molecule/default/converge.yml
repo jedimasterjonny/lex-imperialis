@@ -56,3 +56,16 @@
       become: true
   roles:
     - role: restic_backup
+  post_tasks:
+    # Scheduled runs refuse to auto-init a missing repository, so bootstrap the
+    # fixture repo explicitly. creates: keeps the second converge idempotent.
+    - name: Determine the host's repo name
+      ansible.builtin.command: hostname
+      register: restic_backup_hostname
+      changed_when: false
+
+    - name: Initialise the test repository
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/probe-backup.sh --init
+        creates: "/var/tmp/backup/{{ restic_backup_hostname.stdout }}-probe-backup/config"
+      become: true

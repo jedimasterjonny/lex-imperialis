@@ -27,6 +27,9 @@
     # rather than schedule around a one-off.
     autoupdate_oncalendar: "Wed *-*-* 07:00:00"
     wireguard_client_conf: "{{ rogue_trader_wireguard_conf }}"
+    # Keep wg0 in its own firewalld zone across activations and reboots so
+    # NetworkManager never snaps it back into public (where https lives).
+    wireguard_client_zone: wireguard
     # podman_backup writes to the xenos share; mount it from the NAS. No arr
     # stack here, so scriptorum stays unmounted. The backup runs as root, which
     # the NAS squashes to the admin uid its xenos ACL grants.
@@ -69,7 +72,8 @@
     wordpress_db_password: "{{ rogue_trader_wordpress_db_password }}"
     wordpress_db_root_password: "{{ rogue_trader_wordpress_db_root_password }}"
     # 443 for the public site; Cloudflare terminates HTTP->HTTPS at the edge.
-    # SSH is scoped to the LAN subnet via rich rule below.
+    # wg0 is isolated in the dedicated wireguard zone below so https stays
+    # strictly on the public NIC and tunnel services stay off public.
     firewalld_services:
       - https
     # Drop unused http unconditionally, and remove stock ssh only when converging
@@ -77,12 +81,13 @@
     # public address (-e ansible_host=<public IPv4>), this leaves stock ssh open
     # until step 6's tunnel apply closes it; on a WG re-key (where stock ssh is
     # already closed and an ad-hoc WAN rich rule carries the converge), it skips
-    # the ssh removal while converging at the public IP.
+    # both ssh removal and rich-rule pruning while converging at the public IP.
     firewalld_disabled_services: "{{ ['http'] + (['ssh'] if ansible_host | default('') == '192.168.3.4' else []) }}"
+    firewalld_purge_rich_rules: "{{ ansible_host | default('') == '192.168.3.4' }}"
     # node_exporter and cadvisor bind the WireGuard address only, so the public
     # interface never exposes them. The scrape rides the WG tunnel but arrives
-    # with the LAN source (the router forwards it without NAT), so the ports are
-    # permitted from the LAN subnet.
+    # with auspex's LAN source (the router forwards it without NAT), so the
+    # ports are permitted from auspex/32 in the wireguard zone below.
     node_exporter_listen_address: 192.168.3.4:9100
     cadvisor_listen_ip: 192.168.3.4
     # Home backup after solar (Thu 01:00) and scholam (Thu 02:00), before the
@@ -106,24 +111,78 @@
     # for a storage box, not a secret, and it reads better beside the rich rule
     # and the probe target that name the same 23.
     storagebox_gateway_target: "{{ rogue_trader_storagebox_endpoint }}:23"
-    firewalld_rich_rules:
-      # SSH reaches the box only over the tunnel (LAN source), so scope it to the
-      # LAN subnet rather than opening 22 on the public interface.
-      - rule family="ipv4" source address="192.168.1.0/24" service name="ssh" accept
-      - rule family="ipv4" source address="192.168.1.0/24" port port="9100" protocol="tcp" accept
-      - rule family="ipv4" source address="192.168.1.0/24" port port="8080" protocol="tcp" accept
-      # The storage box forward, for the NAS pushing to it and auspex probing it.
-      # Load-bearing exactly as the two rules above are: traffic arriving on the
-      # tunnel lands in the public zone and is dropped without it. Binding the
-      # socket to the tunnel address keeps the forward off the public interface;
-      # it does not admit anything.
-      - rule family="ipv4" source address="192.168.1.0/24" port port="23" protocol="tcp" accept
+    # Isolate wg0 into its own DROP zone so https stays strictly on the public
+    # NIC and every tunnel port is scoped to the exact peer /32 that uses it.
+    # scholam and auspex are resolved on the control host in pre_tasks below
+    # because rogue-trader cannot resolve LAN names.
+    firewalld_zones:
+      wireguard:
+        target: DROP
+        interfaces:
+          - wg0
+        rich_rules:
+          # SSH reaches this box only from the control host over the tunnel.
+          - >-
+            rule family="ipv4"
+            source address="{{ rogue_trader_scholam_getent.ansible_facts['getent_ahostsv4'] | list | first }}/32"
+            service name="ssh" accept
+          # node_exporter and cadvisor, scraped only by auspex over the tunnel.
+          - >-
+            rule family="ipv4"
+            source address="{{ rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list | first }}/32"
+            port port="9100" protocol="tcp" accept
+          - >-
+            rule family="ipv4"
+            source address="{{ rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list | first }}/32"
+            port port="8080" protocol="tcp" accept
+          # The storage box forward, for the NAS pushing to it and auspex probing it.
+          - rule family="ipv4" source address="192.168.1.225/32" port port="23" protocol="tcp" accept
+          - >-
+            rule family="ipv4"
+            source address="{{ rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list | first }}/32"
+            port port="23" protocol="tcp" accept
+  pre_tasks:
+    # rogue-trader cannot resolve LAN names; resolve scholam and auspex on the
+    # control host at apply time so no new private addresses enter this repo.
+    - name: Resolve scholam's LAN IPv4 address
+      ansible.builtin.getent:
+        database: ahostsv4
+        key: scholam
+      delegate_to: localhost
+      register: rogue_trader_scholam_getent
+
+    - name: Assert scholam resolved to a single non-loopback IPv4 address
+      ansible.builtin.assert:
+        that:
+          - rogue_trader_scholam_getent.ansible_facts['getent_ahostsv4'] | length == 1
+          - (rogue_trader_scholam_getent.ansible_facts['getent_ahostsv4'] | list | first) is not match('^127\.')
+        fail_msg: >-
+          expected scholam to resolve to one non-loopback IPv4 address, got
+          {{ rogue_trader_scholam_getent.ansible_facts['getent_ahostsv4'] | list }}
+        quiet: true
+
+    - name: Resolve auspex's LAN IPv4 address
+      ansible.builtin.getent:
+        database: ahostsv4
+        key: auspex
+      delegate_to: localhost
+      register: rogue_trader_auspex_getent
+
+    - name: Assert auspex resolved to a single non-loopback IPv4 address
+      ansible.builtin.assert:
+        that:
+          - rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | length == 1
+          - (rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list | first) is not match('^127\.')
+        fail_msg: >-
+          expected auspex to resolve to one non-loopback IPv4 address, got
+          {{ rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list }}
+        quiet: true
   roles:
     - common
     - sshd
-    # WireGuard client: https public, SSH scoped to the LAN (rich rule above).
-    # The tunnel initiates outbound to the router, so its return traffic rides
-    # conntrack — no inbound 51820/udp needed.
+    # WireGuard client: https public, wg0 isolated to the wireguard zone with
+    # /32 rich rules above. The tunnel initiates outbound to the router, so its
+    # return traffic rides conntrack — no inbound 51820/udp needed.
     - firewalld
     # The WireGuard tunnel, run by NetworkManager, plus the refresh that keeps it
     # up across a home WAN-IP change. NFS and the metrics binds below ride it.

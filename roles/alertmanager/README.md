@@ -1,11 +1,11 @@
 # alertmanager
 
 [Alertmanager](https://github.com/prometheus/alertmanager) as a Podman quadlet on
-the host network, serving `:9093`. Prometheus sits beside it on the same host and
-both routes alerts here and scrapes it, from the one
+the host network, bound to `alertmanager_listen_address` (`127.0.0.1:9093` by
+default) with cluster gossip (`:9094`) disabled. Prometheus sits beside it on
+the same host and both routes alerts here and scrapes it, from the one
 `prometheus_alertmanager_targets` list — one Alertmanager at one address, so it
-carries one `instance` label. Opening the port is the playbook's job, not the
-role's.
+carries one `instance` label.
 
 ## Config
 
@@ -38,10 +38,12 @@ vault empties it on the next apply — the revoked URL leaves the host instead o
 sitting superseded but readable — and the config, which references a file only
 while its variable is set, is left pointing at nothing.
 
-The image's default command already targets `/etc/alertmanager/alertmanager.yml`
-and `/alertmanager`, so the unit overrides no `Exec`. State (silences, the
-notification log) lives in the `alertmanager-data` named volume, handed to the
-image's `nobody` user (65534) with `:U`.
+The unit sets `Exec=` wholesale with `--config.file=/etc/alertmanager/alertmanager.yml`,
+`--storage.path=/alertmanager`, `--web.listen-address={{ alertmanager_listen_address }}`,
+and `--cluster.listen-address=` (disabling the single-node gossip listener on
+`0.0.0.0:9094`). State (silences, the notification log) lives in the
+`alertmanager-data` named volume, handed to the image's `nobody` user (65534)
+with `:U`.
 
 The container's podman healthcheck against `/-/healthy` is the restart backstop, not
 the monitor (see `roles/CLAUDE.md`). Alertmanager needs no blackbox probe: Prometheus
@@ -67,6 +69,8 @@ non-root as `nobody` (65534) on an unprivileged port, so it adds none back.
 
 ## Variables
 
+- `alertmanager_listen_address` — web API bind address (default `127.0.0.1:9093`).
+  Must match the co-located Prometheus's `prometheus_alertmanager_targets`.
 - `alertmanager_discord_webhook_url` — Discord incoming-webhook URL, vault-sourced,
   rendered `no_log` into `/etc/alertmanager/discord_webhook_url`. Empty leaves a
   null receiver.

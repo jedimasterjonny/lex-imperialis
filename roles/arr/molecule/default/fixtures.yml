@@ -20,3 +20,6 @@ arr_api_keys:
 # Exercise the transmission RPC auth-on path.
 arr_transmission_username: molecule
 arr_transmission_password: moleculepass
+
+# Exercise the optional ADVERTISE_IP path with a TEST-NET-1 literal.
+arr_plex_advertise_ip: "http://192.0.2.10:32400/"

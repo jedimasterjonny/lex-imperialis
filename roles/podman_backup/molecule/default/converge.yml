@@ -136,6 +136,19 @@
       become: true
   roles:
     - role: podman_backup
+  post_tasks:
+    # Scheduled runs refuse to auto-init a missing repository, so bootstrap the
+    # fixture repo explicitly. creates: keeps the second converge idempotent.
+    - name: Determine the host's repo name
+      ansible.builtin.command: hostname
+      register: podman_backup_hostname
+      changed_when: false
+
+    - name: Initialise the test repository
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/podman-backup.sh --init
+        creates: "/var/tmp/backup/{{ podman_backup_hostname.stdout }}-podman-backup/config"
+      become: true
   handlers:
     # daemon-reload folded in: the quadlet-generated units exist only after it.
     - name: Restart the fixture units

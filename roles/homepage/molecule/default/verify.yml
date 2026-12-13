@@ -29,7 +29,10 @@
       ansible.builtin.assert:
         that:
           - homepage_page.x_content_type_options | default('') == 'nosniff'
+          - homepage_page.x_frame_options | default('') == 'SAMEORIGIN'
+          - homepage_page.content_security_policy | default('') == "frame-ancestors 'self'"
           - homepage_page.referrer_policy | default('') == 'strict-origin-when-cross-origin'
+          - homepage_page.permissions_policy | default('') == 'camera=(), microphone=(), geolocation=()'
         fail_msg: "a security header is missing from the proxied response"
         quiet: true
 

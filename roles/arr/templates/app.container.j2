@@ -1,6 +1,6 @@
 {% set arr_lsio = item.value.image.startswith('lscr.io/') %}
 {% set arr_app_gid = arr_gid if item.key in arr_media_access else item.value.uid | default('') %}
-{% set arr_data_suffix = ':ro' if arr_media_access[item.key] | default('rw') == 'ro' else '' %}
+{% set arr_data_suffix = ':ro,noexec,nosuid,nodev' if arr_media_access[item.key] | default('rw') == 'ro' else '' %}
 {% set arr_app_api_key = arr_api_keys.get(item.key, '') %}
 [Unit]
 Description={{ item.key | capitalize }}
@@ -17,13 +17,16 @@ PartOf={{ item.value.netns }}.service
 [Container]
 ContainerName={{ item.key }}
 Image={{ item.value.image }}
-{% if item.value.network | default('') == 'host' %}
-Network=host
+{% if item.value.network is defined %}
+Network={{ item.value.network }}
 {% elif item.value.netns is defined %}
 Network=container:{{ item.value.netns }}
 {% else %}
 Network=caddy.network
 {% endif %}
+{% for port in item.value.publish_ports | default([]) %}
+PublishPort={{ port }}
+{% endfor %}
 {# A netns owner advertises each enabled joiner that has a proxied port as a #}
 {# network alias, so caddy resolves <app> to this container and reaches its #}
 {# port inside the shared netns. A portless joiner (flaresolverr) needs none — #}
@@ -41,6 +44,12 @@ AddCapability={{ cap }}
 {% for sysctl in item.value.sysctls | default([]) %}
 Sysctl={{ sysctl }}
 {% endfor %}
+{% if item.value.pids_limit is defined %}
+PidsLimit={{ item.value.pids_limit }}
+{% endif %}
+{% for ulimit in item.value.ulimits | default([]) %}
+Ulimit={{ ulimit }}
+{% endfor %}
 Environment=TZ={{ arr_timezone }}
 {% if arr_lsio %}
 Environment=PUID={{ item.value.uid }}
@@ -48,6 +57,16 @@ Environment=PGID={{ arr_app_gid }}
 Environment=UMASK=002
 {% elif item.value.uid is defined %}
 User={{ item.value.uid }}:{{ arr_app_gid }}
+{% endif %}
+{% for env_key, env_val in (item.value.env | default({})).items() %}
+Environment={{ env_key }}={{ env_val }}
+{% endfor %}
+{% if item.key == 'plex' and arr_plex_advertise_ip %}
+Environment=ADVERTISE_IP={{ arr_plex_advertise_ip }}
+{% endif %}
+{% if item.key in arr_servarr_apps %}
+Environment={{ item.key | upper }}__AUTH__METHOD=Forms
+Environment={{ item.key | upper }}__AUTH__REQUIRED=Enabled
 {% endif %}
 {% if arr_app_api_key %}
 {# API key from the repo, read from a 0600 EnvironmentFile so it stays out of #}
@@ -111,6 +130,12 @@ HealthOnFailure=kill
 {% endif %}
 
 [Service]
+{% if item.value.memory_max is defined %}
+MemoryMax={{ item.value.memory_max }}
+{% endif %}
+{% if item.value.cpu_quota is defined %}
+CPUQuota={{ item.value.cpu_quota }}
+{% endif %}
 {% if not arr_lsio %}
 {# Outside s6's /init, the container exits 143 on the stop's SIGTERM, which #}
 {# systemd would otherwise record as a failed stop. #}

@@ -611,6 +611,259 @@
         fail_msg: "restoring a named snapshot did not mirror the volume or did not restart the units"
         quiet: true
 
+    # Restore must pass --sparse so sparse files do not expand their holes into
+    # full disk allocations on restore (neutralising sparse-file ENOSPC bombs).
+    - name: Read the installed restore script
+      ansible.builtin.slurp:
+        src: "{{ podman_backup_restore_script }}"
+      register: podman_backup_restore_script_content
+      become: true
+
+    - name: The restore script invokes restic restore with --sparse
+      ansible.builtin.assert:
+        that:
+          - "'restic restore --sparse' in (podman_backup_restore_script_content.content | b64decode)"
+        fail_msg: "the restore script does not pass --sparse to restic restore"
+        quiet: true
+
+    - name: Verify sparse files preserve their holes across backup and restore
+      block:
+        - name: Seed a 64 MiB sparse file with 4 KiB of real data at the tail
+          ansible.builtin.command:
+            cmd: >-
+              dd if=/dev/urandom
+              of=/var/lib/containers/storage/volumes/lex-probe/_data/sparse.bin
+              bs=4096 seek=16384 count=1
+          changed_when: true
+          become: true
+
+        - name: Back up the volume holding the sparse file
+          ansible.builtin.systemd_service:
+            name: podman-backup.service
+            state: started
+          become: true
+
+        - name: Remove the sparse file before restoring it
+          ansible.builtin.file:
+            path: /var/lib/containers/storage/volumes/lex-probe/_data/sparse.bin
+            state: absent
+          become: true
+
+        - name: Restore the volume containing the sparse file
+          ansible.builtin.command: "{{ podman_backup_restore_script }}"
+          changed_when: true
+          become: true
+
+        - name: Read the restored sparse file's apparent size and allocated blocks
+          ansible.builtin.command: >-
+            stat -c '%s %b'
+            /var/lib/containers/storage/volumes/lex-probe/_data/sparse.bin
+          register: podman_backup_sparse_stat
+          changed_when: false
+          become: true
+
+        - name: Restoring a sparse file preserves its holes without expanding disk usage
+          vars:
+            podman_backup_sparse_fields: "{{ podman_backup_sparse_stat.stdout.split() }}"
+            podman_backup_sparse_size: "{{ podman_backup_sparse_fields[0] | int }}"
+            podman_backup_sparse_allocated: "{{ (podman_backup_sparse_fields[1] | int) * 512 }}"
+          ansible.builtin.assert:
+            that:
+              - podman_backup_sparse_size == 67112960
+              - podman_backup_sparse_allocated < 1048576
+            fail_msg: >-
+              restored sparse file expanded on disk
+              (size={{ podman_backup_sparse_size }}, allocated={{ podman_backup_sparse_allocated }})
+            quiet: true
+      always:
+        - name: Clean up the sparse fixture file
+          ansible.builtin.file:
+            path: /var/lib/containers/storage/volumes/lex-probe/_data/sparse.bin
+            state: absent
+          become: true
+
+    # Repeatable --exclude-volume <name> lets breach recovery skip compromised
+    # volumes without extracting them to scratch or touching the live volumes,
+    # while still restoring the remaining volumes and refusing unknown names.
+    - name: Verify repeatable --exclude-volume on restore
+      block:
+        - name: Create two extra volumes to exercise repeatable exclusions
+          ansible.builtin.command:
+            cmd: "podman volume create {{ item }}"
+          loop:
+            - lex-probe-two
+            - lex-probe-three
+          register: podman_backup_excl_vols
+          changed_when: "item in podman_backup_excl_vols.stdout"
+          failed_when:
+            - podman_backup_excl_vols.rc != 0
+            - "'already exists' not in podman_backup_excl_vols.stderr"
+          become: true
+
+        - name: Seed the two extra volumes
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "/var/lib/containers/storage/volumes/{{ item.name }}/_data/{{ item.file }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - name: lex-probe-two
+              file: two.txt
+              content: "two-orig\n"
+            - name: lex-probe-three
+              file: three.txt
+              content: "three-orig\n"
+          become: true
+
+        - name: Snapshot all three included volumes
+          ansible.builtin.systemd_service:
+            name: podman-backup.service
+            state: started
+          become: true
+
+        - name: Tamper with all three volumes after the snapshot
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "/var/lib/containers/storage/volumes/{{ item.name }}/_data/{{ item.file }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - name: lex-probe
+              file: probe.txt
+              content: "tampered-probe\n"
+            - name: lex-probe-two
+              file: two.txt
+              content: "tampered-two\n"
+            - name: lex-probe-three
+              file: three.txt
+              content: "tampered-three\n"
+          become: true
+
+        - name: Run restore with an unknown --exclude-volume name
+          ansible.builtin.command: "{{ podman_backup_restore_script }} --exclude-volume lex-nonexistent"
+          register: podman_backup_bad_excl
+          changed_when: false
+          failed_when: false
+          become: true
+
+        - name: Read probe.txt after the refused --exclude-volume run
+          ansible.builtin.slurp:
+            src: /var/lib/containers/storage/volumes/lex-probe/_data/probe.txt
+          register: podman_backup_probe_after_bad_excl
+          become: true
+
+        - name: An unknown --exclude-volume name refuses the restore before touching live volumes
+          ansible.builtin.assert:
+            that:
+              - podman_backup_bad_excl.rc != 0
+              - "'lex-nonexistent' in podman_backup_bad_excl.stderr"
+              - (podman_backup_probe_after_bad_excl.content | b64decode) == "tampered-probe\n"
+            fail_msg: >-
+              unknown --exclude-volume was not refused cleanly
+              (rc={{ podman_backup_bad_excl.rc }}, stderr={{ podman_backup_bad_excl.stderr | default('') }})
+            quiet: true
+
+        - name: Restore while excluding two volumes via repeatable --exclude-volume
+          ansible.builtin.command: >-
+            {{ podman_backup_restore_script }}
+            --exclude-volume lex-probe-two
+            --exclude-volume lex-probe-three
+          changed_when: true
+          become: true
+
+        - name: Read all three volumes after the two-exclude restore
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop:
+            - /var/lib/containers/storage/volumes/lex-probe/_data/probe.txt
+            - /var/lib/containers/storage/volumes/lex-probe-two/_data/two.txt
+            - /var/lib/containers/storage/volumes/lex-probe-three/_data/three.txt
+          register: podman_backup_after_two_excl
+          become: true
+
+        - name: Repeatable --exclude-volume skips both excluded volumes and restores the rest
+          ansible.builtin.assert:
+            that:
+              - (podman_backup_after_two_excl.results[0].content | b64decode) == podman_backup_probe_content
+              - (podman_backup_after_two_excl.results[1].content | b64decode) == "tampered-two\n"
+              - (podman_backup_after_two_excl.results[2].content | b64decode) == "tampered-three\n"
+            fail_msg: "repeatable --exclude-volume did not skip the excluded volumes or failed to restore lex-probe"
+            quiet: true
+
+        # Excluding lex-probe (a string prefix of lex-probe-two) alongside an
+        # explicit snapshot ID must restore lex-probe-two while leaving
+        # lex-probe untouched.
+        - name: Re-tamper lex-probe to verify prefix safety and explicit snapshot ID
+          ansible.builtin.copy:
+            content: "keep-probe-tampered\n"
+            dest: /var/lib/containers/storage/volumes/lex-probe/_data/probe.txt
+            owner: root
+            group: root
+            mode: "0644"
+          become: true
+
+        - name: Read the latest snapshot ID for explicit-ID exclude test
+          ansible.builtin.command: >-
+            restic --password-file /etc/restic/password
+            --repo {{ podman_backup_repo }} snapshots --json
+          register: podman_backup_excl_snap
+          changed_when: false
+          become: true
+
+        - name: Restore explicit snapshot excluding lex-probe and lex-probe-three
+          ansible.builtin.command: >-
+            {{ podman_backup_restore_script }}
+            --exclude-volume=lex-probe
+            --exclude-volume lex-probe-three
+            {{ (podman_backup_excl_snap.stdout | from_json | last).short_id }}
+          changed_when: true
+          become: true
+
+        - name: Read all three volumes after the prefix-safety restore
+          ansible.builtin.slurp:
+            src: "{{ item }}"
+          loop:
+            - /var/lib/containers/storage/volumes/lex-probe/_data/probe.txt
+            - /var/lib/containers/storage/volumes/lex-probe-two/_data/two.txt
+            - /var/lib/containers/storage/volumes/lex-probe-three/_data/three.txt
+          register: podman_backup_after_prefix_excl
+          become: true
+
+        - name: Excluding lex-probe leaves it untouched without prefix-excluding lex-probe-two
+          ansible.builtin.assert:
+            that:
+              - (podman_backup_after_prefix_excl.results[0].content | b64decode) == "keep-probe-tampered\n"
+              - (podman_backup_after_prefix_excl.results[1].content | b64decode) == "two-orig\n"
+              - (podman_backup_after_prefix_excl.results[2].content | b64decode) == "tampered-three\n"
+            fail_msg: "prefix-safety or explicit-ID --exclude-volume restore did not match expectations"
+            quiet: true
+      always:
+        - name: Restore original probe.txt content
+          ansible.builtin.copy:
+            content: "{{ podman_backup_probe_content }}"
+            dest: /var/lib/containers/storage/volumes/lex-probe/_data/probe.txt
+            owner: root
+            group: root
+            mode: "0644"
+          become: true
+
+        - name: Remove the extra exclude-test volumes
+          ansible.builtin.command:
+            cmd: "podman volume rm -f {{ item }}"
+          loop:
+            - lex-probe-two
+            - lex-probe-three
+          changed_when: true
+          become: true
+
+        - name: Re-snapshot the clean single-volume host state
+          ansible.builtin.systemd_service:
+            name: podman-backup.service
+            state: started
+          become: true
+
     # The restore takes its stop set from the quadlet directory's glob, and its
     # zero-match case is the worse one: the swap wipes and replaces live volumes,
     # so a glob that silently matched nothing would do that with the containers

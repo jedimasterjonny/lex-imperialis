@@ -30,6 +30,7 @@ provisioner:
       all:
         prometheus_alertmanager_targets:
           - localhost:9093
+        prometheus_alertmanager_instance: alertmanager-test:9093
         prometheus_node_targets:
           - localhost:9100
         prometheus_cadvisor_targets:

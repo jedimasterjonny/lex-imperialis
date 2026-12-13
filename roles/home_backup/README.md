@@ -14,6 +14,8 @@ No quiescing: home directories are backed up live and read across the run, so a
 file being written may be captured torn. Runs on `solar`, `scholam` and
 `rogue-trader`. Assumes the `nfs` role has mounted the target — on `scholam` that
 means adding the astropath share, which the NAS must also export to it.
+Bootstrap a new host's repository once with `/usr/local/sbin/home-backup.sh --init`;
+scheduled runs refuse to auto-initialise a missing repo.
 
 ## Restore
 

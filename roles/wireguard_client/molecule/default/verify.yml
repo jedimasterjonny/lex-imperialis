@@ -43,6 +43,22 @@
         fail_msg: "the profile does not declare an autoconnecting wireguard connection named wg0"
         quiet: true
 
+    - name: A configured firewalld zone renders under [connection]
+      ansible.builtin.assert:
+        that:
+          - "'zone=wireguard' in wireguard_client_profile_lines"
+        fail_msg: "the profile does not carry zone=wireguard"
+        quiet: true
+      when: "'psk' in group_names"
+
+    - name: An unset firewalld zone renders no zone line
+      ansible.builtin.assert:
+        that:
+          - "'zone=' not in (wireguard_client_profile.content | b64decode)"
+        fail_msg: "the profile carries a zone line when wireguard_client_zone is empty"
+        quiet: true
+      when: "'psk' not in group_names"
+
     # Whole-line matches, not substrings: `mtu=1420` must not be satisfied by a
     # `mtu=14200`, and the MTU is what keeps the 1 MiB-rsize NFS mount off the
     # fragmentation path.

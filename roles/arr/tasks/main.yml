@@ -482,6 +482,18 @@
       register: arr_recyclarr_env_file
       notify: Restart the arr app containers
 
+- name: Install the plex container network
+  ansible.builtin.template:
+    src: plex.network.j2
+    dest: /etc/containers/systemd/plex.network
+    owner: root
+    group: root
+    mode: "0644"
+  when: "'plex' in arr_enabled"
+  become: true
+  register: arr_plex_network_file
+  notify: Restart the arr app containers
+
 - name: Install the app container units
   ansible.builtin.template:
     src: app.container.j2
@@ -538,6 +550,14 @@
   loop: "{{ arr_disabled_units.results | selectattr('stat.exists') | list }}"
   loop_control:
     label: "{{ item.item.key }}"
+  become: true
+  notify: Reload systemd for arr
+
+- name: Remove the plex container network when plex is dropped
+  ansible.builtin.file:
+    path: /etc/containers/systemd/plex.network
+    state: absent
+  when: "'plex' not in arr_enabled"
   become: true
   notify: Reload systemd for arr
 

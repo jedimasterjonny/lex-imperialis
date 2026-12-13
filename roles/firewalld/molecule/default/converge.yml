@@ -6,9 +6,9 @@
       ansible.builtin.include_role:
         name: firewalld
       vars:
-        # Exercise the per-host extension and removal paths: services, ports, a
-        # port range, subnet and /32 rich rules, plus removing stock ssh and an
-        # already-absent port. side_effect drops http and 9093/tcp afterwards.
+        # Exercise default-zone openings, removals, rich rules, custom zones
+        # (interface + source bindings), and a forwarding policy. side_effect
+        # drops http, 9093/tcp and rotates/removes rich rules to prove pruning.
         firewalld_services:
           - http
           - https
@@ -23,3 +23,28 @@
           - ssh
         firewalld_disabled_ports:
           - 9999/tcp
+        firewalld_zones:
+          wireguard:
+            target: DROP
+            interfaces:
+              - wg0
+            rich_rules:
+              - rule family="ipv4" source address="192.168.1.10/32" service name="ssh" accept
+              - rule family="ipv4" source address="192.168.1.20/32" port port="9100" protocol="tcp" accept
+          plex:
+            target: DROP
+            sources:
+              - 10.89.10.0/24
+            services:
+              - dns
+        firewalld_policies:
+          plex-egress:
+            ingress_zones:
+              - plex
+            egress_zones:
+              - ANY
+            target: ACCEPT
+            rich_rules:
+              - rule family="ipv4" destination address="10.0.0.0/8" drop
+              - rule family="ipv4" destination address="172.16.0.0/12" drop
+              - rule family="ipv4" destination address="192.168.0.0/16" drop

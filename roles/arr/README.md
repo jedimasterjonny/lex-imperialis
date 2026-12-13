@@ -1,8 +1,9 @@
 # arr
 
 Media automation stack as rootful podman quadlets. Each webui is proxied at
-`<app>.<arr_domain>` via the caddy snippet contract — except host-networked
-apps (plex), reached directly. Config lives in per-app named volumes; media
+`<app>.<arr_domain>` via the caddy snippet contract (`plex` sits on its own
+isolated `plex.network` with `32400/tcp` published and is proxied via
+`host.containers.internal:32400`). Config lives in per-app named volumes; media
 lives under `arr_data_root` as `media/<type>` libraries beside a
 sibling `downloads`. `arr_enabled` picks which apps a host runs (default: all),
 so the stack can come up one container at a time; dropping an app stops its
@@ -23,7 +24,7 @@ carries none at all — the two columns below are not independent.
 | flaresolverr | **nothing** — no port, no vhost, unreachable off the host | yes |
 | wireguard | `WireguardTunnelDown`, off the restart cycle its healthcheck drives | yes |
 | beets | probe via caddy | **none** — never kill a running import |
-| plex | probe of `:32400/identity` (host-networked, not proxied) | **none** — never kill a running transcode |
+| plex | probe of `:32400/identity` (published on host; also proxied via caddy) | **none** — never kill a running transcode |
 | tautulli | probe of `/status` via caddy | yes |
 | recyclarr | nothing — its `/livez` is unprobed; `QuadletNotRunning` catches a server that will not start | none |
 
@@ -47,20 +48,29 @@ past the grace and under systemd's 90 s.
 - **flaresolverr** — Cloudflare-challenge solver for prowlarr; a
   headless-browser proxy with no media mount and, being an unauthenticated
   URL-fetcher, no proxy snippet. Netns-confined to the tunnel like the apps it
-  serves (below), so prowlarr reaches it on localhost and its own fetches ride
-  the VPN.
+  serves (below) and bound to `HOST=127.0.0.1`, with the wireguard kill-switch
+  `input` chain dropping non-loopback TCP `8191` as defence in depth, so
+  prowlarr reaches it on localhost while nothing on `caddy.network` or `wg0`
+  can, and its own fetches ride the VPN.
 - **beets** — mounts the whole tree (`data: root`) to catalog the music
   library and screen `downloads` into staging for lidarr to import.
-- **plex** — host-networked (so GDM/DLNA discovery works; not proxied),
-  mounts the libraries read-only at their native flat paths (`/movies`,
-  `/tv`, `/music`) to match its restored database, passes `/dev/dri` through
-  for hardware transcoding, and transcodes into the `plex-transcode` volume,
-  which solar's play excludes from `podman_backup`.
+- **plex** — runs on an isolated Podman bridge (`plex.network`,
+  `arr_plex_network_subnet`, `Options=isolate=strict`) publishing only
+  `32400:32400/tcp` and proxied at `plex.<arr_domain>` via
+  `host.containers.internal:32400`; optional `arr_plex_advertise_ip` sets
+  `ADVERTISE_IP` so PMS advertises the host's LAN/proxy URL rather than its
+  bridge IP. Pins `VERSION=docker`, mounts the libraries `:ro,noexec,nosuid,nodev`
+  at their native flat paths (`/movies`, `/tv`, `/music`) to match its restored
+  database, passes `/dev/dri/renderD128` through for hardware transcoding, caps
+  resources (`MemoryMax=6G`, `CPUQuota=300%`, `PidsLimit=512`, `Ulimit=core=0`),
+  and transcodes into the `plex-transcode` volume, which solar's play excludes
+  from `podman_backup`.
 - **tautulli** — Plex activity and history; talks only to plex, over the LAN
-  at the host's port. No media mount, and not on the tunnel. Two runtime
-  settings it owns, neither codified: the Plex connection, and **Enable API**
-  under Settings → Web Interface, which its setup wizard leaves off. With the
-  API off `/api/v2` answers 404 and homepage's widget reads as an API error,
+  at the host's `:32400`. Runs as UID `3011` (avoiding `homepage_uid: 3010`;
+  LSIO chowns `/config` on restart). No media mount, and not on the tunnel. Two
+  runtime settings it owns, neither codified: the Plex connection, and **Enable
+  API** under Settings → Web Interface, which its setup wizard leaves off. With
+  the API off `/api/v2` answers 404 and homepage's widget reads as an API error,
   while `/status` — unauthenticated, and what the probe watches — stays green.
 - **recyclarr** — TRaSH-guides sync over the importers' APIs; no media
   mount, no webui. Its config is repo-rendered (see **Recyclarr config**); the
@@ -95,7 +105,7 @@ the caps or dropping `NoNewPrivileges` fails CI.
 Data dirs are setgid `2775`, each owned by the app that fills it; with
 `UMASK=002` files land group-writable, so the rw apps co-write and
 hardlink across each other's output. plex's membership is read-only —
-`:ro` mounts enforce it.
+`:ro,noexec,nosuid,nodev` mounts enforce it.
 
 ## Music library catalog
 
@@ -186,8 +196,10 @@ Don't move it back under `arr_beets_download_dir`: its screened marker would ski
 
 ## API keys
 
-The Servarr apps (radarr, sonarr, lidarr, prowlarr) take their API key from the
-repo, not a self-generated `config.xml` value. `arr_api_keys` (vault-sourced)
+The Servarr apps (radarr, sonarr, lidarr, prowlarr) enforce Forms UI auth via
+`<APP>__AUTH__METHOD=Forms` and `<APP>__AUTH__REQUIRED=Enabled` in their
+units (keeping `/ping` unauthenticated for probes), and take their API key from
+the repo, not a self-generated `config.xml` value. `arr_api_keys` (vault-sourced)
 renders each app's key to a 0600 `/etc/arr/<app>.env`, which the unit reads as
 `<APP>__AUTH__APIKEY` — the key never touches the world-readable unit, and the
 env value overrides the config-file key at runtime. An empty key leaves the app
@@ -290,7 +302,8 @@ local traffic does not.
   `systemctl list-timers` shows it is still ticking.
 - **Kill-switch** — two layers. First, `wireguard-killswitch.sh` mounts at
   `/custom-cont-init.d/10-killswitch` and loads `table inet killswitch` (`policy
-  drop` on `output` and `forward`) ahead of `svc-wireguard`. It permits `lo`,
+  drop` on `output` and `forward`, plus an `input` chain permitting `lo` and
+  dropping TCP `8191` on `eth0`/`wg0` to seal flaresolverr) ahead of `svc-wireguard`. It permits `lo`,
   `wg0`, the discovered `caddy.network` IPv4 subnet on `eth0` (with TCP/UDP port
   53 dropped for `skuid != 0` so joiners cannot leak DNS via `aardvark-dns`
   while root `wg-quick` can still resolve endpoints), and `fwmark`-tagged UDP

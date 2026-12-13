@@ -41,6 +41,35 @@
     state: started
   become: true
 
+# Custom zone creation and target changes are permanent-only in firewalld; flush
+# a reload right after so immediate rule and interface operations on newly
+# created zones succeed below.
+- name: Ensure configured custom zones exist
+  ansible.posix.firewalld:
+    zone: "{{ item.key }}"
+    permanent: true
+    state: present
+  loop: "{{ firewalld_zones | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Reload firewalld
+  become: true
+
+- name: Set configured custom zone targets
+  ansible.posix.firewalld:
+    zone: "{{ item.key }}"
+    target: "{{ item.value.target }}"
+    permanent: true
+    state: present
+  loop: "{{ firewalld_zones | dict2items | selectattr('value.target', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Reload firewalld
+  become: true
+
+- name: Apply new or updated custom zones before populating them
+  ansible.builtin.meta: flush_handlers
+
 # permanent + immediate: the rule applies now and survives a reload or reboot.
 # zone is left unset, so each opening lands in the system default zone (public).
 - name: Open the configured services
@@ -70,8 +99,126 @@
   loop: "{{ firewalld_rich_rules }}"
   become: true
 
-# Removals run after openings and rich rules so disabling stock ssh cannot drop
-# a session before a source-scoped ssh rich rule is already in place.
+# Populate custom zone openings before binding interfaces or sources so moving
+# a live interface (e.g. wg0) into its own zone never drops an active session.
+- name: Open services in custom zones
+  ansible.posix.firewalld:
+    zone: "{{ item.0.key }}"
+    service: "{{ item.1 }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_zones | dict2items | subelements('value.services', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.key }}: {{ item.1 }}"
+  become: true
+
+- name: Open ports in custom zones
+  ansible.posix.firewalld:
+    zone: "{{ item.0.key }}"
+    port: "{{ item.1 }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_zones | dict2items | subelements('value.ports', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.key }}: {{ item.1 }}"
+  become: true
+
+- name: Add rich rules in custom zones
+  ansible.posix.firewalld:
+    zone: "{{ item.0.key }}"
+    rich_rule: "{{ item.1 }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_zones | dict2items | subelements('value.rich_rules', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.key }}: {{ item.1 }}"
+  become: true
+
+- name: Bind interfaces to custom zones
+  ansible.posix.firewalld:
+    zone: "{{ item.0.key }}"
+    interface: "{{ item.1 }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_zones | dict2items | subelements('value.interfaces', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.key }}: {{ item.1 }}"
+  become: true
+
+- name: Bind sources to custom zones
+  ansible.posix.firewalld:
+    zone: "{{ item.0.key }}"
+    source: "{{ item.1 }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_zones | dict2items | subelements('value.sources', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.key }}: {{ item.1 }}"
+  become: true
+
+# Canonicalize desired rich rules through firewalld's own Rich_Rule parser so
+# quoting, whitespace or token-order differences never cause false churn. Runs
+# after additions and zone bindings so rotated IPs stay reachable throughout.
+- name: Find stale rich rules to prune
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts['python']['executable'] | default('/usr/bin/python3') }}"
+      - -c
+      - |
+        import json, subprocess, sys
+        from firewall.core.rich import Rich_Rule
+
+        zones = json.load(sys.stdin)
+        stale = []
+        for entry in zones:
+            name = entry["zone"]
+            desired = {str(Rich_Rule(rule_str=r)) for r in entry["rules"]}
+            existing = set()
+            for flag in (["--permanent"], []):
+                cmd = ["firewall-cmd"] + flag + (["--zone=" + name] if name else []) + ["--list-rich-rules"]
+                res = subprocess.run(cmd, capture_output=True, text=True)
+                if res.returncode != 0:
+                    sys.stderr.write(res.stderr)
+                    sys.exit(res.returncode)
+                existing.update(line for line in res.stdout.splitlines() if line.strip())
+            for rule in sorted(existing - desired):
+                stale.append({"zone": name, "rule": rule})
+        print(json.dumps(stale))
+    stdin: >-
+      {% set zones = [{'zone': '', 'rules': firewalld_rich_rules}] %}
+      {% for name, cfg in firewalld_zones.items() %}
+      {% set _ = zones.append({'zone': name, 'rules': cfg.rich_rules | default([])}) %}
+      {% endfor %}
+      {{ zones | to_json }}
+  register: firewalld_stale_rich_rules
+  changed_when: false
+  failed_when: not ansible_check_mode and firewalld_stale_rich_rules.rc != 0
+  check_mode: false
+  when: firewalld_purge_rich_rules
+  become: true
+
+- name: Remove stale rich rules
+  ansible.posix.firewalld:
+    zone: "{{ item.zone | default(omit, true) }}"
+    rich_rule: "{{ item.rule }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ (firewalld_stale_rich_rules.stdout | default('[]', true) if firewalld_stale_rich_rules.rc | default(1) == 0 else '[]') | from_json }}"
+  loop_control:
+    label: "{{ item.zone | default('default', true) }}: {{ item.rule }}"
+  when:
+    - firewalld_purge_rich_rules
+    - firewalld_stale_rich_rules.rc | default(1) == 0
+  become: true
+
+# Removals run after openings, rich rules and zone bindings so disabling stock
+# ssh cannot drop a session before a source-scoped ssh rich rule is in place.
 - name: Disable the configured services
   ansible.posix.firewalld:
     service: "{{ item }}"
@@ -89,3 +236,94 @@
     state: disabled
   loop: "{{ firewalld_disabled_ports }}"
   become: true
+
+# ansible.posix.firewalld does not manage policy objects; compute the minimal
+# permanent firewall-cmd diff in a read-only probe and reload once if anything
+# changed.
+- name: Compute firewalld policy changes
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts['python']['executable'] | default('/usr/bin/python3') }}"
+      - -c
+      - |
+        import json, subprocess, sys
+        from firewall.core.rich import Rich_Rule
+
+        def run(args):
+            res = subprocess.run(["firewall-cmd", "--permanent"] + args, capture_output=True, text=True)
+            if res.returncode != 0:
+                sys.stderr.write(res.stderr)
+                sys.exit(res.returncode)
+            return res
+
+        policies = json.load(sys.stdin)
+        existing_policies = set(run(["--get-policies"]).stdout.split())
+        cmds = []
+
+        for name, spec in sorted(policies.items()):
+            exists = name in existing_policies
+            if not exists:
+                cmds.append(["firewall-cmd", "--permanent", f"--new-policy={name}"])
+                cur_target = "CONTINUE"
+                cur_priority = "-1"
+                cur_ingress, cur_egress = set(), set()
+                cur_services, cur_ports, cur_rich = set(), set(), set()
+            else:
+                p = [f"--policy={name}"]
+                cur_target = run(p + ["--get-target"]).stdout.strip()
+                cur_priority = run(p + ["--get-priority"]).stdout.strip()
+                cur_ingress = set(run(p + ["--list-ingress-zones"]).stdout.split())
+                cur_egress = set(run(p + ["--list-egress-zones"]).stdout.split())
+                cur_services = set(run(p + ["--list-services"]).stdout.split())
+                cur_ports = set(run(p + ["--list-ports"]).stdout.split())
+                cur_rich = {l for l in run(p + ["--list-rich-rules"]).stdout.splitlines() if l.strip()}
+
+            desired_target = spec.get("target", "CONTINUE")
+            if cur_target != desired_target:
+                cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--set-target={desired_target}"])
+
+            if "priority" in spec and cur_priority != str(spec["priority"]):
+                cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--set-priority={spec['priority']}"])
+
+            for key, flag, cur in (
+                ("ingress_zones", "ingress-zone", cur_ingress),
+                ("egress_zones", "egress-zone", cur_egress),
+                ("services", "service", cur_services),
+                ("ports", "port", cur_ports),
+            ):
+                desired = set(spec.get(key, []))
+                for val in sorted(desired - cur):
+                    cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--add-{flag}={val}"])
+                for val in sorted(cur - desired):
+                    cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--remove-{flag}={val}"])
+
+            desired_rich = {str(Rich_Rule(rule_str=r)) for r in spec.get("rich_rules", [])}
+            for rule in sorted(desired_rich - cur_rich):
+                cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--add-rich-rule={rule}"])
+            for rule in sorted(cur_rich - desired_rich):
+                cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--remove-rich-rule={rule}"])
+
+        print(json.dumps(cmds))
+    stdin: "{{ firewalld_policies | to_json }}"
+  register: firewalld_policy_cmds
+  changed_when: false
+  failed_when: not ansible_check_mode and firewalld_policy_cmds.rc != 0
+  check_mode: false
+  when: firewalld_policies | length > 0
+  become: true
+
+- name: Apply firewalld policy changes
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop: "{{ (firewalld_policy_cmds.stdout | default('[]', true) if firewalld_policy_cmds.rc | default(1) == 0 else '[]') | from_json }}"
+  loop_control:
+    label: "{{ item | join(' ') }}"
+  changed_when: true
+  when:
+    - firewalld_policies | length > 0
+    - firewalld_policy_cmds.rc | default(1) == 0
+  notify: Reload firewalld
+  become: true
+
+- name: Apply pending firewalld reloads
+  ansible.builtin.meta: flush_handlers

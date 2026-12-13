@@ -24,6 +24,31 @@
         headers:
           Host: "probe.{{ caddy_domain }}"
         status_code: 404
+      register: caddy_wildcard_response
+
+    # Default security headers apply to every wildcard-vhost response. Molecule
+    # runs plain HTTP (no token), so HSTS must stay absent here and is asserted
+    # on the adapted DNS-01 variant below.
+    - name: The wildcard vhost sets the default security headers
+      ansible.builtin.assert:
+        that:
+          - caddy_wildcard_response.x_content_type_options | default('') == 'nosniff'
+          - caddy_wildcard_response.x_frame_options | default('') == 'SAMEORIGIN'
+          - caddy_wildcard_response.content_security_policy | default('') == "frame-ancestors 'self'"
+          - caddy_wildcard_response.referrer_policy | default('') == 'strict-origin-when-cross-origin'
+          - caddy_wildcard_response.permissions_policy | default('') == 'camera=(), microphone=(), geolocation=()'
+          - caddy_wildcard_response.strict_transport_security is not defined
+        fail_msg: "wildcard vhost security headers are missing or unexpected"
+        quiet: true
+
+    # admin off closes port 2019 inside the container; curl exit 7 is
+    # connection refused.
+    - name: The admin API on port 2019 is disabled
+      ansible.builtin.command: podman exec caddy curl -fsS http://127.0.0.1:2019/config/
+      become: true
+      register: caddy_admin_probe
+      changed_when: false
+      failed_when: caddy_admin_probe.rc != 7
 
     # A foreign Host matches no site block; the http:// catch-all answers 404
     # rather than Caddy's default empty 200.
@@ -144,9 +169,12 @@
         that:
           - "'propagation_delay' in caddy_dns01_adapt.stdout"
           - "'propagation_timeout' in caddy_dns01_adapt.stdout"
+          - "(caddy_dns01_adapt.stdout | from_json).admin.disabled | default(false)"
+          - "'Strict-Transport-Security' in caddy_dns01_adapt.stdout"
+          - "'max-age=31536000' in caddy_dns01_adapt.stdout"
         fail_msg: >-
-          the propagation options were dropped between the Caddyfile and the
-          adapted config, so DNS-01 would run on certmagic's 2m default
+          the adapted DNS-01 config is missing propagation options, admin off,
+          or Strict-Transport-Security
         quiet: true
 
     # A non-zero exit fails the task, proving curl resolves in the image and the

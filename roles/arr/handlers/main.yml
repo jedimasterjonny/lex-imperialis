@@ -16,6 +16,7 @@
       - {app: recyclarr, changed: "{{ (arr_recyclarr_settings_file | default({})).changed | default(false) }}"}
       - {app: recyclarr, changed: "{{ (arr_recyclarr_secrets_file | default({})).changed | default(false) }}"}
       - {app: recyclarr, changed: "{{ (arr_recyclarr_env_file | default({})).changed | default(false) }}"}
+      - {app: plex, changed: "{{ (arr_plex_network_file | default({})).changed | default(false) }}"}
     arr_changed_apps: >-
       {{ (
         ((arr_app_units | default({})).results | default([])

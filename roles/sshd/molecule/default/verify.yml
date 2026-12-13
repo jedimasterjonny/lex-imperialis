@@ -25,6 +25,12 @@
             'permitrootlogin prohibit-password' in sshd_settings or
             'permitrootlogin without-password' in sshd_settings
           - "'x11forwarding no' in sshd_settings"
+          - "'allowagentforwarding no' in sshd_settings"
+          - "'permittunnel no' in sshd_settings"
+          - "'allowstreamlocalforwarding no' in sshd_settings"
+          - >-
+            ('allowtcpforwarding local' if 'tcp_local' in group_names else 'allowtcpforwarding no')
+            in sshd_settings
           - "'loglevel verbose' in sshd_settings"
         fail_msg: "the hardening drop-in is not in effect"
         quiet: true

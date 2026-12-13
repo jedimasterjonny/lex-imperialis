@@ -20,6 +20,7 @@ deployment_env="{{ arbites_deployment_environment }}"
 deployment_id_file="{{ arbites_deployment_id_file }}"
 apply_state_file="{{ arbites_apply_state_file }}"
 apply_log="{{ arbites_apply_log_file }}"
+held_hosts_file="{{ arbites_held_hosts_file }}"
 
 # GitHub Deployments API, the same record the terraform workflow gets from its
 # `environment:` key. Telemetry only: every call is best-effort, so a GitHub outage
@@ -67,7 +68,7 @@ export ANSIBLE_HOST_KEY_CHECKING={{ arbites_host_key_checking | string | lower }
 
 # Drop any handoff left by an earlier hard kill or power loss so a paused,
 # idle, held or record-only cycle never misattributes it in ExecStopPost.
-rm -f "$apply_state_file" "$apply_log"
+rm -f "$apply_state_file" "$apply_log" "$held_hosts_file"
 
 # Soft pause: a deliberate hold exits success so it never trips the failure
 # alert. The timer keeps firing as a no-op until the flag is removed.
@@ -113,53 +114,63 @@ echo "applying ${target:0:12} to the fleet"
 cd "$repo" || exit 1
 # UserKnownHostsFile makes the seeded known_hosts authoritative; CheckHostIP=no pins
 # on the connection name/address alone, so keyscanning each host as ansible reaches
-# it (including scholam's own loopback) suffices; empty array when off. The
-# =-joined form, because ansible (unlike ansible-playbook) has a -o of its own
-# and would read a separate "-o ..." value as that flag.
+# it (including scholam's own loopback) suffices. Forwarding is always refused and
+# keepalives bound hung peers whether host-key checking is on or off. The =-joined
+# form is used because ansible (unlike ansible-playbook) has a -o of its own and
+# would read a separate "-o ..." value as that flag.
 {% if arbites_host_key_checking | bool %}
-ssh_extra_args=("--ssh-extra-args=-o UserKnownHostsFile={{ arbites_known_hosts_file }} -o GlobalKnownHostsFile=/dev/null -o CheckHostIP=no")
+ssh_extra_args=("--ssh-extra-args=-o UserKnownHostsFile={{ arbites_known_hosts_file }} -o GlobalKnownHostsFile=/dev/null -o CheckHostIP=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3")
 {% else %}
-ssh_extra_args=()
+ssh_extra_args=("--ssh-extra-args=-o ForwardAgent=no -o ClearAllForwardings=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3")
 {% endif %}
+{% raw %}
 apply_args=(--private-key "$ssh_key" --vault-password-file "$vault_pass" "${ssh_extra_args[@]}")
-# Hold the apply while any fleet host is mid-autoupdate. The unit's ExecCondition
-# already skips a cycle for this host's own dup; a remote host's holds the zypper
-# lock its package tasks need, or is a half-upgraded Python away from a reboot,
-# and every apply that landed in one of those windows failed there and paged
-# ArbitesFailed for a run the next tick completed cleanly. So ask every host
-# first. A hold is a clean no-op: last_applied stays put and the next cycle
-# retries. An unreachable host is not a hold — it falls through to the apply,
-# which fails loudly, as a down host should. ansible ad-hoc, so the inventory,
-# key and known_hosts are the apply's own, read through the json callback (which
-# ad-hoc loads only when told to). A host holds only on a state that says the
-# unit is running: anything else — inactive, failed, an error, no answer — lets
-# the apply go ahead, so a broken probe can never stall the reconcile silently.
-busy="$(ANSIBLE_LOAD_CALLBACK_PLUGINS=true ANSIBLE_STDOUT_CALLBACK=ansible.builtin.json \
+# Defer only the hosts that are mid-autoupdate rather than freezing the whole
+# fleet. The unit's ExecCondition already skips a cycle for this host's own dup;
+# a remote host's holds the zypper/apt lock its package tasks need, or is a
+# reboot away, and landing an apply there fails and pages ArbitesFailed for a
+# run the next tick completes cleanly. Checking per-host lets a busy or
+# compromised host defer only itself while the remaining hosts still receive
+# commits, records held hosts for ExecStopPost's arbites_host_held metric (so a
+# hold past 2h alerts), and keeps last_applied from advancing until every host
+# converges. An unreachable host is not a hold — it falls through to the apply,
+# which fails loudly, as a down host should. A host is held only on a state
+# that says the unit is running: anything else — inactive, failed, an error, no
+# answer — lets the apply go ahead, so a broken probe never stalls the reconcile.
+probe_json="$(ANSIBLE_LOAD_CALLBACK_PLUGINS=true ANSIBLE_STDOUT_CALLBACK=ansible.builtin.json \
     "$venv/bin/ansible" all "${apply_args[@]}" \
     --module-name ansible.builtin.command \
-    --args 'systemctl show --property=ActiveState --value autoupdate.service' 2>/dev/null \
-    | jq -r '.plays[0].tasks[0].hosts | to_entries[]
-        | select((.value.stdout // "") | test("^(active|activating|reloading|deactivating)$"))
-        | .key' || true)"
-if [ -n "$busy" ]; then
-    echo "autoupdate active on $(echo "$busy" | tr '\n' ' ')— holding ${target:0:12} until the next cycle"
-    exit 0
+    --args 'systemctl show --property=ActiveState --value autoupdate.service' 2>/dev/null || true)"
+mapfile -t busy_hosts < <(jq -r '.plays[0].tasks[0].hosts // {} | to_entries[]
+    | select((.value.stdout // "") | test("^(active|activating|reloading|deactivating)$"))
+    | .key' <<<"$probe_json" 2>/dev/null | sort -u || true)
+total_hosts="$(jq -r '.plays[0].tasks[0].hosts // {} | length' <<<"$probe_json" 2>/dev/null || echo 0)"
+[[ $total_hosts =~ ^[0-9]+$ ]] || total_hosts=0
+if [ "${#busy_hosts[@]}" -gt 0 ]; then
+    printf '%s\n' "${busy_hosts[@]}" >"$held_hosts_file"
+    if [ "${#busy_hosts[@]}" -ge "$total_hosts" ]; then
+        echo "autoupdate active on all hosts (${busy_hosts[*]}) — holding ${target:0:12} until the next cycle"
+        exit 0
+    fi
+    echo "autoupdate active on ${busy_hosts[*]} — deferring them and applying ${target:0:12} to remaining hosts"
 fi
 
 # Sync the venv to the just-fetched requirements before applying, so a bumped
 # ansible pin is in place up front and the self-apply's own pip task finds it
 # already satisfied — it never reinstalls ansible under the running process.
-# After the hold, so a held cycle never touches the venv; the probe above runs
-# on the venv as last synced, and fails open if that cannot read the tree.
+# After the all-hosts hold, so a fully held cycle never touches the venv; the
+# probe above runs on the venv as last synced, and fails open if that cannot
+# read the tree.
 "$venv/bin/pip" install --quiet --requirement requirements.txt
 
 # Open the deployment record this run's outcome will close (the ExecStopPost hook
 # posts the final state, reading the id back from this file). Clear any id first: a
 # run killed before its hook ran would otherwise hand its stale deployment this
-# run's result. No token — molecule, or the operator opting out — skips the record.
+# run's result. No token — molecule, or the operator opting out — or a partial
+# run with autoupdate-deferred hosts skips the record until the whole fleet runs.
 rm -f "$deployment_id_file"
 deployment_id=""
-if [ -n "${ARBITES_GITHUB_TOKEN:-}" ]; then
+if [ -n "${ARBITES_GITHUB_TOKEN:-}" ] && [ "${#busy_hosts[@]}" -eq 0 ]; then
     # auto_merge and required_contexts must both be turned off explicitly: their
     # defaults make GitHub try to merge the base branch in, then refuse a ref whose
     # checks are not green. Neither means anything for a record of an apply that has
@@ -189,14 +200,14 @@ if [ -e "$incomplete_flag" ]; then
     previous_incomplete=1
 fi
 touch "$incomplete_flag"
-# A range that is nothing but renovate container bumps takes the fast path:
-# swap the pins in place on each host and bounce just those containers, rather
-# than re-converge the whole fleet. bin/container-refresh.sh gates it strictly
-# and any anomaly — a range that is more than bumps, a bump no host carries, a
-# failed swap, no known last-applied SHA — falls through to the full apply,
-# the known-correct path.
+# A range that is nothing but renovate container bumps takes the fast path when
+# the whole fleet is eligible: swap the pins in place on each host and bounce
+# just those containers, rather than re-converge the whole fleet.
+# bin/container-refresh.sh gates it strictly and any anomaly — a range that is
+# more than bumps, a bump an expected host missed, a failed swap, no known
+# last-applied SHA — falls through to the full apply, the known-correct path.
 apply_start="$(date +%s)"
-if [ "$previous_incomplete" -eq 0 ] \
+if [ "${#busy_hosts[@]}" -eq 0 ] && [ "$previous_incomplete" -eq 0 ] \
     && PATH="$venv/bin:$PATH" bin/container-refresh.sh "$last_applied_sha" "$target" \
         "${apply_args[@]}"; then
     printf 'fast %s\n' "$apply_start" >"$apply_state_file" \
@@ -213,17 +224,30 @@ else
     else
         echo "warning: could not prepare apply log; changed counts will be omitted" >&2
     fi
+    skip_args=()
+    for h in "${busy_hosts[@]+"${busy_hosts[@]}"}"; do
+        skip_args+=(--skip-host "$h")
+    done
     # --diff lands the change set in the journal; the key reaches each host's account.
     # fleet-apply.sh shards site.yml by host so the remote hosts converge at once and
     # scholam (self) still goes last, so this run never restarts its own timer. It
     # runs ansible off PATH, which is what puts the venv's in front of any system one.
     run_captured "$log_target" env PATH="$venv/bin:$PATH" \
-        bin/fleet-apply.sh "${apply_args[@]}" --diff
+        bin/fleet-apply.sh "${skip_args[@]+"${skip_args[@]}"}" "${apply_args[@]}" --diff
 fi
 
-# Record the applied SHA only after a clean apply — fast path or full; a
-# failure leaves the previous value so the next run retries the same target,
-# and leaves the incomplete flag so it retries with the full apply.
+# When any host was deferred for autoupdate, leave last_applied and
+# incomplete_flag intact so the next tick retries and converges it once
+# autoupdate finishes.
+if [ "${#busy_hosts[@]}" -gt 0 ]; then
+    echo "applied ${target:0:12} to non-held hosts; holding ${target:0:12} until autoupdate finishes on ${busy_hosts[*]}"
+    exit 0
+fi
+
+# Record the applied SHA only after a clean apply across the whole fleet — fast
+# path or full; a failure leaves the previous value so the next run retries the
+# same target, and leaves the incomplete flag so it retries with the full apply.
 echo "$target" >"$last_applied"
 rm -f "$incomplete_flag"
 echo "applied ${target:0:12}"
+{% endraw %}

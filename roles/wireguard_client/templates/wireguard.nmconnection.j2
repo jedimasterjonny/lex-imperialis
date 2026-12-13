@@ -5,6 +5,9 @@ uuid={{ wireguard_client_uuid }}
 type=wireguard
 interface-name={{ wireguard_client_interface }}
 autoconnect=true
+{% if wireguard_client_zone | length > 0 %}
+zone={{ wireguard_client_zone }}
+{% endif %}
 
 [wireguard]
 private-key={{ wireguard_client_private_key }}
