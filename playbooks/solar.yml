@@ -111,16 +111,10 @@
     # exposed on solar's podman container networks.
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
     cadvisor_listen_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
-    # The NAS fronted by caddy, purely for the cert: DSM serves its own untrusted
-    # one, and the fleet's wildcard is already issued. LAN-only either way — the
-    # zone resolves privately — so this exposes nothing new. administratum runs
-    # nothing this repo deploys and has no role to drop a snippet of its own.
+    # Services on other hosts fronted by caddy for the fleet's wildcard cert.
+    # Uptime Kuma runs on auspex over plain HTTP on the LAN and has a login, so
+    # this puts it behind HTTPS.
     caddy_proxied_hosts:
-      nas:
-        upstream: https://administratum:5001
-        insecure: true
-      # Uptime Kuma on auspex, plain HTTP on the LAN. Fronted for the cert as the
-      # NAS is: it has a login, and this puts that behind the fleet's wildcard.
       uptime:
         upstream: http://auspex:3001
     # Grafana reads the Prometheus on auspex over the LAN — the one that scrapes

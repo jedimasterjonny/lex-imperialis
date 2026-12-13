@@ -517,7 +517,7 @@ homepage_bookmarks:
             href: https://github.com/jedimasterjonny/lex-imperialis
       - Synology:
           - abbr: NAS
-            href: https://nas.{{ caddy_domain }}
+            href: https://administratum:5001
       - UniFi:
           - abbr: UI
             href: https://unifi.ui.com
