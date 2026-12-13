@@ -78,28 +78,35 @@
         rule family="ipv4"
         source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
         port port="8080" protocol="tcp" accept
-    # Isolate plex.network (10.89.10.0/24): DROP all traffic to host INPUT
-    # except DNS (aardvark-dns on the bridge gateway), and drop all forwarded
-    # egress to RFC1918 while permitting public internet egress (plex.tv) and
-    # keeping established/related replies to inbound LAN/Caddy sessions intact.
-    firewalld_zones:
-      plex:
-        target: DROP
-        sources:
-          - 10.89.10.0/24
-        services:
-          - dns
+    # Isolate plex.network (10.89.10.0/24) via negative-priority policies rather
+    # than a source-bound zone: podman's netavark adds container bridge subnets
+    # to firewalld's trusted zone at runtime, which collides with a custom zone
+    # and bypasses zone-scoped rules. Priority -10 policies on ingress ANY run
+    # ahead of trusted's ACCEPT while leaving caddy.network untouched.
+    firewalld_disabled_zones:
+      - plex
     firewalld_policies:
+      plex-host:
+        ingress_zones:
+          - ANY
+        egress_zones:
+          - HOST
+        target: CONTINUE
+        priority: -10
+        rich_rules:
+          - rule priority="-10" family="ipv4" source address="10.89.10.0/24" service name="dns" accept
+          - rule priority="0" family="ipv4" source address="10.89.10.0/24" drop
       plex-egress:
         ingress_zones:
-          - plex
+          - ANY
         egress_zones:
           - ANY
-        target: ACCEPT
+        target: CONTINUE
+        priority: -10
         rich_rules:
-          - rule family="ipv4" destination address="10.0.0.0/8" drop
-          - rule family="ipv4" destination address="172.16.0.0/12" drop
-          - rule family="ipv4" destination address="192.168.0.0/16" drop
+          - rule family="ipv4" source address="10.89.10.0/24" destination address="10.0.0.0/8" drop
+          - rule family="ipv4" source address="10.89.10.0/24" destination address="172.16.0.0/12" drop
+          - rule family="ipv4" source address="10.89.10.0/24" destination address="192.168.0.0/16" drop
     # Bind node_exporter and cadvisor to the LAN interface only, so they aren't
     # exposed on solar's podman container networks.
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
