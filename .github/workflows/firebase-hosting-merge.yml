@@ -28,7 +28,7 @@ jobs:
     name: build and deploy
     runs-on: ubuntu-latest
     env:
-      FIREBASE_TOOLS: firebase-tools@15.38.1
+      FIREBASE_TOOLS: firebase-tools@15.39.0
     defaults:
       run:
         working-directory: ./jonnyoc-site
