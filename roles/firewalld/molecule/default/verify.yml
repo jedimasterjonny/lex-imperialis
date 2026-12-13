@@ -113,24 +113,38 @@
             | list | length == 0
         fail_msg: "default zone permanent rich rules did not reconcile: {{ firewalld_rich_rules_out.stdout_lines }}"
 
-    # Custom zones: wireguard (interface-bound, DROP, no https, rotated /32 rule)
-    # and plex (source-bound, DROP, dns only).
-    - name: Read custom zone permanent targets
-      ansible.builtin.command: "firewall-cmd --permanent --zone={{ item }} --get-target"
+    # Custom zones: wireguard (interface-bound, DROP, no https, rotated /32 rule);
+    # plex is created in converge.yml and removed via firewalld_disabled_zones in
+    # side_effect.yml after plex-egress migrates to ingress_zones: [ANY].
+    - name: Read wireguard zone permanent target
+      ansible.builtin.command: firewall-cmd --permanent --zone=wireguard --get-target
       changed_when: false
       become: true
-      register: firewalld_zone_targets_out
-      loop:
-        - wireguard
-        - plex
+      register: firewalld_wg_target_out
 
-    - name: Custom zones carry the DROP target
+    - name: Wireguard zone carries the DROP target
       ansible.builtin.assert:
         that:
-          - item.stdout | trim == 'DROP'
-        fail_msg: "zone {{ item.item }} target is {{ item.stdout | trim }}, expected DROP"
+          - firewalld_wg_target_out.stdout | trim == 'DROP'
+        fail_msg: "wireguard target is {{ firewalld_wg_target_out.stdout | trim }}, expected DROP"
         quiet: true
-      loop: "{{ firewalld_zone_targets_out.results }}"
+
+    - name: Read permanent and running zone lists
+      ansible.builtin.command: "{{ item }}"
+      changed_when: false
+      become: true
+      register: firewalld_zone_lists
+      loop:
+        - firewall-cmd --permanent --get-zones
+        - firewall-cmd --get-zones
+
+    - name: Disabled custom zone plex is absent from permanent and running config
+      ansible.builtin.assert:
+        that:
+          - "'plex' not in (item.stdout.split())"
+        fail_msg: "zone plex still present in {{ item.item }}: {{ item.stdout }}"
+        quiet: true
+      loop: "{{ firewalld_zone_lists.results }}"
       loop_control:
         label: "{{ item.item }}"
 
@@ -177,31 +191,33 @@
             | list | length == 0
         fail_msg: "wireguard zone permanent rich rules did not reconcile: {{ firewalld_wg_rich_rules_out.stdout_lines }}"
 
-    - name: Source 10.89.10.0/24 and dns service are configured in the plex zone permanently
-      ansible.builtin.command: "{{ item }}"
-      changed_when: false
-      become: true
-      loop:
-        - firewall-cmd --permanent --zone=plex --query-source=10.89.10.0/24
-        - firewall-cmd --permanent --zone=plex --query-service=dns
-
-    # Policy assertions (permanent and runtime).
-    - name: Read plex-egress permanent policy configuration
-      ansible.builtin.command: firewall-cmd --permanent --info-policy=plex-egress
+    # Policy assertions (permanent).
+    - name: Read permanent policy configurations
+      ansible.builtin.command: "firewall-cmd --permanent --info-policy={{ item }}"
       changed_when: false
       become: true
       register: firewalld_policy_perm_out
+      loop:
+        - plex-host
+        - plex-egress
 
-    - name: The plex-egress policy carries the expected permanent rules
+    - name: The plex-host and plex-egress policies carry expected permanent rules
       ansible.builtin.assert:
         that:
-          - "'target: ACCEPT' in firewalld_policy_perm_out.stdout"
-          - "'ingress-zones: plex' in firewalld_policy_perm_out.stdout"
-          - "'egress-zones: ANY' in firewalld_policy_perm_out.stdout"
-          - "'10.0.0.0/8' in firewalld_policy_perm_out.stdout"
-          - "'172.16.0.0/12' in firewalld_policy_perm_out.stdout"
-          - "'192.168.0.0/16' in firewalld_policy_perm_out.stdout"
-        fail_msg: "plex-egress permanent policy is incomplete: {{ firewalld_policy_perm_out.stdout }}"
+          - "'target: CONTINUE' in firewalld_policy_perm_out.results[0].stdout"
+          - "'priority: -10' in firewalld_policy_perm_out.results[0].stdout"
+          - "'ingress-zones: ANY' in firewalld_policy_perm_out.results[0].stdout"
+          - "'egress-zones: HOST' in firewalld_policy_perm_out.results[0].stdout"
+          - "'10.89.10.0/24' in firewalld_policy_perm_out.results[0].stdout"
+          - "'dns' in firewalld_policy_perm_out.results[0].stdout"
+          - "'target: CONTINUE' in firewalld_policy_perm_out.results[1].stdout"
+          - "'priority: -10' in firewalld_policy_perm_out.results[1].stdout"
+          - "'ingress-zones: ANY' in firewalld_policy_perm_out.results[1].stdout"
+          - "'egress-zones: ANY' in firewalld_policy_perm_out.results[1].stdout"
+          - "'10.0.0.0/8' in firewalld_policy_perm_out.results[1].stdout"
+          - "'172.16.0.0/12' in firewalld_policy_perm_out.results[1].stdout"
+          - "'192.168.0.0/16' in firewalld_policy_perm_out.results[1].stdout"
+        fail_msg: "permanent policies are incomplete: {{ firewalld_policy_perm_out.results | map(attribute='stdout') | list }}"
 
     # The immediate half. The --permanent queries above prove each opening and
     # removal survives a reload; these mirror them without --permanent to prove
@@ -284,14 +300,10 @@
             | list | length == 0
         fail_msg: "default zone running rich rules did not reconcile: {{ firewalld_runtime_rich_rules_out.stdout_lines }}"
 
-    - name: Custom zone bindings and services are active in the running firewall
-      ansible.builtin.command: "{{ item }}"
+    - name: Interface wg0 is bound to the wireguard zone in the running firewall
+      ansible.builtin.command: firewall-cmd --zone=wireguard --query-interface=wg0
       changed_when: false
       become: true
-      loop:
-        - firewall-cmd --zone=wireguard --query-interface=wg0
-        - firewall-cmd --zone=plex --query-source=10.89.10.0/24
-        - firewall-cmd --zone=plex --query-service=dns
 
     - name: Read wireguard zone running rich rules
       ansible.builtin.command: firewall-cmd --zone=wireguard --list-rich-rules
@@ -316,19 +328,82 @@
             | list | length == 0
         fail_msg: "wireguard zone running rich rules did not reconcile: {{ firewalld_wg_runtime_rich_rules_out.stdout_lines }}"
 
-    - name: Read plex-egress running policy configuration
-      ansible.builtin.command: firewall-cmd --info-policy=plex-egress
+    - name: Read running policy configurations
+      ansible.builtin.command: "firewall-cmd --info-policy={{ item }}"
       changed_when: false
       become: true
       register: firewalld_policy_runtime_out
+      loop:
+        - plex-host
+        - plex-egress
 
-    - name: The plex-egress policy is active in the running firewall
+    - name: The plex-host and plex-egress policies are active in the running firewall
       ansible.builtin.assert:
         that:
-          - "'target: ACCEPT' in firewalld_policy_runtime_out.stdout"
-          - "'ingress-zones: plex' in firewalld_policy_runtime_out.stdout"
-          - "'egress-zones: ANY' in firewalld_policy_runtime_out.stdout"
-          - "'10.0.0.0/8' in firewalld_policy_runtime_out.stdout"
-          - "'172.16.0.0/12' in firewalld_policy_runtime_out.stdout"
-          - "'192.168.0.0/16' in firewalld_policy_runtime_out.stdout"
-        fail_msg: "plex-egress running policy is incomplete: {{ firewalld_policy_runtime_out.stdout }}"
+          - "'target: CONTINUE' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'priority: -10' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'ingress-zones: ANY' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'egress-zones: HOST' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'10.89.10.0/24' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'dns' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'target: CONTINUE' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'priority: -10' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'ingress-zones: ANY' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'egress-zones: ANY' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'10.0.0.0/8' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'172.16.0.0/12' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'192.168.0.0/16' in firewalld_policy_runtime_out.results[1].stdout"
+        fail_msg: "running policies are incomplete: {{ firewalld_policy_runtime_out.results | map(attribute='stdout') | list }}"
+
+    # Verify negative-priority ANY->HOST and ANY->ANY policies jump ahead of
+    # trusted's terminal ACCEPT verdict in nftables (so Netavark placing
+    # 10.89.10.0/24 in trusted at runtime cannot bypass them). Tumbleweed's
+    # firewalld uses per-zone-pair dispatch chains; Debian 13 uses global
+    # *_POLICIES_pre chains evaluated ahead of *_ZONES.
+    - name: Read firewalld trusted dispatch nftables chains (openSUSE)
+      ansible.builtin.command: "{{ item }}"
+      changed_when: false
+      become: true
+      register: firewalld_nft_trusted
+      when: "'debian' not in group_names"
+      loop:
+        - nft list chain inet firewalld filter_IN_trusted_to_HOST
+        - nft list chain inet firewalld filter_FWD_trusted_to_public
+
+    - name: Negative-priority policies jump ahead of trusted's accept verdict (openSUSE)
+      ansible.builtin.assert:
+        that:
+          - "'filter_IN_policy_plex-host' in firewalld_nft_trusted.results[0].stdout"
+          - >-
+            firewalld_nft_trusted.results[0].stdout.index('filter_IN_policy_plex-host')
+            < firewalld_nft_trusted.results[0].stdout.index('accept')
+          - "'filter_FWD_policy_plex-egress' in firewalld_nft_trusted.results[1].stdout"
+          - >-
+            firewalld_nft_trusted.results[1].stdout.index('filter_FWD_policy_plex-egress')
+            < firewalld_nft_trusted.results[1].stdout.index('accept')
+        fail_msg: "policies do not precede trusted accept: {{ firewalld_nft_trusted.results | map(attribute='stdout') | list }}"
+      when: "'debian' not in group_names"
+
+    - name: Read firewalld policy dispatch nftables chains (Debian)
+      ansible.builtin.command: "{{ item }}"
+      changed_when: false
+      become: true
+      register: firewalld_nft_debian
+      when: "'debian' in group_names"
+      loop:
+        - nft list chain inet firewalld filter_INPUT_POLICIES
+        - nft list chain inet firewalld filter_FORWARD_POLICIES
+
+    - name: Negative-priority policies jump ahead of trusted in POLICIES (Debian)
+      ansible.builtin.assert:
+        that:
+          - "'filter_IN_policy_plex-host' in firewalld_nft_debian.results[0].stdout"
+          - >-
+            firewalld_nft_debian.results[0].stdout.index('ip saddr 10.89.10.0/24 jump filter_IN_policy_plex-host')
+            < firewalld_nft_debian.results[0].stdout.index('ip saddr 10.89.10.0/24 accept')
+          - "'filter_FWD_policy_plex-egress' in firewalld_nft_debian.results[1].stdout"
+          - >-
+            firewalld_nft_debian.results[1].stdout.index('filter_FWD_policy_plex-egress')
+            < firewalld_nft_debian.results[1].stdout.index('filter_FWD_trusted')
+        fail_msg: "policies do not precede trusted on Debian: {{ firewalld_nft_debian.results | map(attribute='stdout') | list }}"
+      when: "'debian' in group_names"

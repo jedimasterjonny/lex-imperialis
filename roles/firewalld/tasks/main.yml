@@ -4,9 +4,10 @@
     that:
       - firewalld_services | intersect(firewalld_disabled_services) | length == 0
       - firewalld_ports | intersect(firewalld_disabled_ports) | length == 0
+      - firewalld_zones.keys() | intersect(firewalld_disabled_zones) | length == 0
     fail_msg: >-
-      firewalld_services/firewalld_ports must not overlap with
-      firewalld_disabled_services/firewalld_disabled_ports
+      firewalld_services/firewalld_ports/firewalld_zones must not overlap with
+      firewalld_disabled_services/firewalld_disabled_ports/firewalld_disabled_zones
     quiet: true
 
 # python3-firewall resolves through a Provides of a versioned rpm, so neither
@@ -292,10 +293,10 @@
                 ("ports", "port", cur_ports),
             ):
                 desired = set(spec.get(key, []))
-                for val in sorted(desired - cur):
-                    cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--add-{flag}={val}"])
                 for val in sorted(cur - desired):
                     cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--remove-{flag}={val}"])
+                for val in sorted(desired - cur):
+                    cmds.append(["firewall-cmd", "--permanent", f"--policy={name}", f"--add-{flag}={val}"])
 
             desired_rich = {str(Rich_Rule(rule_str=r)) for r in spec.get("rich_rules", [])}
             for rule in sorted(desired_rich - cur_rich):
@@ -322,6 +323,17 @@
   when:
     - firewalld_policies | length > 0
     - firewalld_policy_cmds.rc | default(1) == 0
+  notify: Reload firewalld
+  become: true
+
+# Runs after policy updates so a retired zone dropped from a policy's
+# ingress/egress list can be deleted in the same converge.
+- name: Remove disabled custom zones
+  ansible.posix.firewalld:
+    zone: "{{ item }}"
+    permanent: true
+    state: absent
+  loop: "{{ firewalld_disabled_zones }}"
   notify: Reload firewalld
   become: true
 
