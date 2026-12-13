@@ -37,6 +37,9 @@ firewalld_disabled_ports: []
 # active session.
 firewalld_zones: {}
 
+# Custom zones removed permanently after policy updates drop references to them.
+firewalld_disabled_zones: []
+
 # Firewalld policies governing cross-zone and host traffic, keyed by policy
 # name. Each entry accepts ingress_zones, egress_zones, optional target
 # (CONTINUE, ACCEPT, DROP, REJECT), priority, services, ports and rich_rules.

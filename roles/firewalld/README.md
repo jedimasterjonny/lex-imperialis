@@ -33,6 +33,8 @@ skips the probe and runs apt directly.
   and target changes flush a reload before immediate rules apply; openings apply
   before interface/source bindings so moving a live interface into its own zone
   cannot drop an active session.
+- `firewalld_disabled_zones`: custom zones deleted permanently after policy
+  updates drop references to them.
 - `firewalld_policies`: dict keyed by policy name, each accepting
   `ingress_zones`, `egress_zones`, optional `target` (`CONTINUE` default),
   `priority`, `services`, `ports` and `rich_rules`. Policies reconcile

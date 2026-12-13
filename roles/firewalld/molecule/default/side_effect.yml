@@ -30,20 +30,84 @@
             rich_rules:
               - rule family="ipv4" source address="192.168.1.10/32" service name="ssh" accept
               - rule family="ipv4" source address="192.168.1.21/32" port port="9100" protocol="tcp" accept
-          plex:
-            target: DROP
-            sources:
-              - 10.89.10.0/24
-            services:
-              - dns
+        firewalld_disabled_zones:
+          - plex
         firewalld_policies:
+          plex-host:
+            ingress_zones:
+              - ANY
+            egress_zones:
+              - HOST
+            target: CONTINUE
+            priority: -10
+            rich_rules:
+              - rule priority="-10" family="ipv4" source address="10.89.10.0/24" service name="dns" accept
+              - rule priority="0" family="ipv4" source address="10.89.10.0/24" drop
           plex-egress:
             ingress_zones:
-              - plex
+              - ANY
             egress_zones:
               - ANY
-            target: ACCEPT
+            target: CONTINUE
+            priority: -10
             rich_rules:
-              - rule family="ipv4" destination address="10.0.0.0/8" drop
-              - rule family="ipv4" destination address="172.16.0.0/12" drop
-              - rule family="ipv4" destination address="192.168.0.0/16" drop
+              - rule family="ipv4" source address="10.89.10.0/24" destination address="10.0.0.0/8" drop
+              - rule family="ipv4" source address="10.89.10.0/24" destination address="172.16.0.0/12" drop
+              - rule family="ipv4" source address="10.89.10.0/24" destination address="192.168.0.0/16" drop
+
+    # Simulate podman's netavark binding the container bridge subnet to trusted
+    # at runtime, then re-apply the role to prove zero ZONE_CONFLICT and active
+    # trusted_pre policy jumps in nftables.
+    - name: Simulate netavark adding 10.89.10.0/24 to trusted at runtime
+      ansible.builtin.command: firewall-cmd --zone=trusted --add-source=10.89.10.0/24
+      changed_when: true
+      become: true
+
+    - name: Re-apply firewalld with 10.89.10.0/24 in runtime trusted zone
+      ansible.builtin.include_role:
+        name: firewalld
+      vars:
+        firewalld_services:
+          - https
+        firewalld_ports:
+          - 443/udp
+          - 32412-32414/udp
+        firewalld_rich_rules:
+          - rule family="ipv4" source address="192.168.3.0/24" port port="9100" protocol="tcp" accept
+        firewalld_disabled_services:
+          - ssh
+          - http
+        firewalld_disabled_ports:
+          - 9093/tcp
+        firewalld_zones:
+          wireguard:
+            target: DROP
+            interfaces:
+              - wg0
+            rich_rules:
+              - rule family="ipv4" source address="192.168.1.10/32" service name="ssh" accept
+              - rule family="ipv4" source address="192.168.1.21/32" port port="9100" protocol="tcp" accept
+        firewalld_disabled_zones:
+          - plex
+        firewalld_policies:
+          plex-host:
+            ingress_zones:
+              - ANY
+            egress_zones:
+              - HOST
+            target: CONTINUE
+            priority: -10
+            rich_rules:
+              - rule priority="-10" family="ipv4" source address="10.89.10.0/24" service name="dns" accept
+              - rule priority="0" family="ipv4" source address="10.89.10.0/24" drop
+          plex-egress:
+            ingress_zones:
+              - ANY
+            egress_zones:
+              - ANY
+            target: CONTINUE
+            priority: -10
+            rich_rules:
+              - rule family="ipv4" source address="10.89.10.0/24" destination address="10.0.0.0/8" drop
+              - rule family="ipv4" source address="10.89.10.0/24" destination address="172.16.0.0/12" drop
+              - rule family="ipv4" source address="10.89.10.0/24" destination address="192.168.0.0/16" drop
