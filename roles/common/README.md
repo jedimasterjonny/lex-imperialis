@@ -4,12 +4,13 @@ Owner account and base tooling for every host: the account mirrors the
 local Tumbleweed install (uid 1000 by default, group `users`, wheel),
 no password managed, plus the distribution's bash dotfiles via the stow role.
 
-The fleet is openSUSE bar `auspex`, which is Raspberry Pi OS, so three defaults
-are derived from `ansible_facts['os_family']` rather than branched in `tasks/`:
+The fleet is openSUSE bar `auspex`, which is Raspberry Pi OS, so five defaults
+are derived from `ansible_facts` rather than branched in `tasks/`:
 `common_disabled_repos`, empty on Debian so the four zypper repository tasks loop
-over nothing and skip; `common_chrony_conf_dir`; and `common_bash_stow_package`.
-They are defaults, so a play still overrides any of them — which `vars/Debian.yml`
-would not.
+over nothing and skip; `common_selinux_required`; `common_selinux_disabled_booleans`,
+empty on Debian so the boolean tasks skip; `common_chrony_conf_dir`; and
+`common_bash_stow_package`. They are defaults, so a play still overrides any of
+them — which `vars/Debian.yml` would not.
 
 Packages install through `ansible.builtin.package`. On openSUSE it dispatches to
 the zypper module, whose `disable_recommends` already defaults true, so that is
@@ -91,6 +92,15 @@ That module imports `python3-selinux`, which `common_packages` carries — so
 `Install base packages` must stay ahead of it. **On MicroOS that ordering is not
 enough**: the install lands in a new snapshot, so the image has to ship the
 binding already. `packer/stage2-provision.yml` reads `common_packages` for that.
+
+`common_selinux_required` asserts `ansible_facts['selinux']['status'] ==
+'enabled'` on non-container openSUSE hosts, failing the play rather than
+silently skipping when SELinux is disabled; Debian hosts and containerised
+molecule instances skip. `common_selinux_disabled_booleans` holds
+`domain_kernel_load_modules` and `container_manage_cgroup` off via
+`/usr/sbin/setsebool -P`, reading `/sys/fs/selinux/booleans/<name>` first so
+steady-state converges stay idempotent and MicroOS needs no `python3-semanage`
+package.
 
 Sets auditd's `max_log_file` to 100 MiB, against the shipped 8, on every host
 carrying the `audit` package: every openSUSE host, MicroOS included, and not

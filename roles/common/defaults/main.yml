@@ -20,6 +20,17 @@ common_user_home: "/home/{{ common_user_name }}"
 # Applied only where SELinux is manageable, so the molecule containers (no
 # SELinux) skip it.
 common_selinux_mode: enforcing
+# Fail if SELinux is disabled on a real openSUSE host. Derived from facts so
+# Debian hosts and containerised molecule instances skip.
+common_selinux_required: >-
+  {{ ansible_facts['os_family'] != 'Debian'
+     and 'container' not in (ansible_facts['virtualization_tech_guest'] | default([])) }}
+# Container-boundary SELinux booleans held off on openSUSE hosts. Distro-derived
+# rather than gated in tasks/: empty on Debian, which runs no SELinux.
+common_selinux_disabled_booleans: >-
+  {{ []
+     if ansible_facts['os_family'] == 'Debian'
+     else ['domain_kernel_load_modules', 'container_manage_cgroup'] }}
 # Empty until an inventory declares them — see README.
 common_authorized_keys: []
 common_ansible_authorized_keys: []

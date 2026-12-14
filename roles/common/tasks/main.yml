@@ -230,6 +230,16 @@
     - common_packages_probe.rc | default(1) != 0
   become: true
 
+- name: Assert SELinux is enabled on openSUSE hosts
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['selinux']['status'] == 'enabled'
+    fail_msg: >-
+      SELinux status is {{ ansible_facts['selinux']['status'] | default('unknown') }},
+      expected enabled — check kernel parameters and /etc/selinux/config
+    quiet: true
+  when: common_selinux_required | bool
+
 # Declare the SELinux mode fleet-wide instead of leaning on the OS default, so it
 # is config-as-code: every host already enforces, so this holds the mode rather
 # than setting it. Gated on a manageable SELinux so the SELinux-less molecule
@@ -244,6 +254,36 @@
     policy: targeted
   become: true
   when: ansible_facts['selinux']['status'] == 'enabled'
+
+# Read each boolean from selinuxfs before calling setsebool -P: setsebool always
+# exits 0 and would otherwise report changed on every converge, and
+# ansible.posix.seboolean imports python3-semanage which MicroOS does not ship.
+- name: Read the container-boundary SELinux booleans
+  ansible.builtin.slurp:
+    src: "/sys/fs/selinux/booleans/{{ item }}"
+  loop: "{{ common_selinux_disabled_booleans }}"
+  register: common_selinux_boolean_state
+  become: true
+  when: ansible_facts['selinux']['status'] == 'enabled'
+
+# Each file reads "<current> <pending>". The skip guard comes first because a
+# task-level when on a loop still registers a skipped item per boolean with no
+# content attribute.
+- name: Enforce container-boundary SELinux booleans off
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/setsebool
+      - -P
+      - "{{ item.item }}"
+      - "off"
+  loop: "{{ common_selinux_boolean_state.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - not (item.skipped | default(false))
+    - (item.content | b64decode).split() != ['0', '0']
+  changed_when: true
+  become: true
 
 # auditd keeps five files; 100 MiB each holds 45 days at the busiest host's rate
 # even just after a rotation (README). Guarded on the package, which auspex does
