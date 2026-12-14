@@ -30,6 +30,11 @@ common_ansible_authorized_keys_exclusive: false
 # before the module it holds.
 common_blacklisted_modules: []
 
+# Yama ptrace restriction written to /etc/sysctl.d/90-hardening.conf. 2 restricts
+# ptrace to CAP_SYS_PTRACE fleet-wide; workstations that attach debuggers override
+# this to 1.
+common_ptrace_scope: 2
+
 # zypper repositories held disabled, by alias. Both NON-OSS spellings are listed
 # because the alias tracks how a host was installed, not its distro — see README.
 # Distro-derived rather than gated in tasks/: empty on Debian, which has no

@@ -288,3 +288,11 @@ The unload is the untested, unpreviewed half: it is skipped under
 `--check`, no molecule tier can exercise it (a container unloads
 nothing), and it does not reach a module baked into the initramfs, which
 the role does not regenerate.
+
+Renders `/etc/sysctl.d/90-hardening.conf` across both distributions, creating
+`/etc/sysctl.d` first for minimal Debian images, and leaves
+`user.max_user_namespaces` untouched so Incus, libvirt and rootless containers
+continue to work. `common_ptrace_scope` sets `kernel.yama.ptrace_scope` and
+defaults to `2`; plays may override it. A handler applies the drop-in via
+`/usr/lib/systemd/systemd-sysctl` on change, gated off inside containers where
+`/proc/sys/kernel` is read-only.

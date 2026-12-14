@@ -56,6 +56,27 @@
     - not ansible_check_mode
   become: true
 
+# Minimal Debian images may omit /etc/sysctl.d, and template does not create a
+# parent directory.
+- name: Ensure the sysctl drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/sysctl.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Configure kernel hardening sysctls
+  ansible.builtin.template:
+    src: hardening.conf.j2
+    dest: /etc/sysctl.d/90-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Apply kernel hardening sysctls for common
+
 # Keep this ahead of the package install below, and so ahead of every later
 # role's, to resolve packages against the declared repository set.
 #

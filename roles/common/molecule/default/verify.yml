@@ -153,6 +153,59 @@
         fail_msg: "the modprobe drop-in does not bar lex_absent_module from loading"
         quiet: true
 
+    - name: Stat the kernel hardening sysctl drop-in
+      ansible.builtin.stat:
+        path: /etc/sysctl.d/90-hardening.conf
+      register: common_sysctl_hardening
+
+    - name: Kernel hardening sysctl drop-in is installed and root-owned
+      ansible.builtin.assert:
+        that:
+          - common_sysctl_hardening.stat.exists
+          - common_sysctl_hardening.stat.mode == '0644'
+          - common_sysctl_hardening.stat.pw_name == 'root'
+          - common_sysctl_hardening.stat.gr_name == 'root'
+        fail_msg: "/etc/sysctl.d/90-hardening.conf is missing or not owned root:root mode 0644"
+
+    - name: Read the kernel hardening sysctl drop-in
+      ansible.builtin.slurp:
+        src: /etc/sysctl.d/90-hardening.conf
+      register: common_sysctl_hardening_content
+
+    - name: Kernel hardening sysctl drop-in carries every required setting and leaves user namespaces untouched
+      ansible.builtin.assert:
+        that:
+          - "'kernel.kptr_restrict = 2' in common_sysctl_lines"
+          - "'kernel.dmesg_restrict = 1' in common_sysctl_lines"
+          - "'kernel.unprivileged_bpf_disabled = 2' in common_sysctl_lines"
+          - "'net.core.bpf_jit_harden = 2' in common_sysctl_lines"
+          - "'kernel.yama.ptrace_scope = 2' in common_sysctl_lines"
+          - "'kernel.kexec_load_disabled = 1' in common_sysctl_lines"
+          - "'kernel.perf_event_paranoid = 2' in common_sysctl_lines"
+          - "'fs.protected_hardlinks = 1' in common_sysctl_lines"
+          - "'fs.protected_symlinks = 1' in common_sysctl_lines"
+          - "'fs.protected_fifos = 2' in common_sysctl_lines"
+          - "'fs.protected_regular = 2' in common_sysctl_lines"
+          - "'fs.suid_dumpable = 0' in common_sysctl_lines"
+          - "'vm.mmap_min_addr = 65536' in common_sysctl_lines"
+          - "'user.max_user_namespaces' not in (common_sysctl_hardening_content.content | b64decode)"
+        fail_msg: "90-hardening.conf does not match the fleet kernel hardening sysctl set"
+        quiet: true
+      vars:
+        common_sysctl_lines: "{{ (common_sysctl_hardening_content.content | b64decode).splitlines() }}"
+
+    - name: Stat systemd-sysctl on both distributions
+      ansible.builtin.stat:
+        path: /usr/lib/systemd/systemd-sysctl
+      register: common_systemd_sysctl_bin
+
+    - name: The systemd-sysctl helper exists and is executable
+      ansible.builtin.assert:
+        that:
+          - common_systemd_sysctl_bin.stat.exists
+          - common_systemd_sysctl_bin.stat.executable
+        fail_msg: "/usr/lib/systemd/systemd-sysctl is missing or not executable"
+
     # Debian has no zypper and common_disabled_repos is empty there, so the whole
     # repository half of the role is a no-op — one block rather than a conditional
     # on each of the eight tasks below.
