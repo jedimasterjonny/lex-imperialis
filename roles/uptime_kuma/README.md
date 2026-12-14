@@ -1,20 +1,22 @@
 # uptime_kuma
 
-[Uptime Kuma](https://github.com/louislam/uptime-kuma) as a Podman quadlet on the
-host network: a second watch on the fleet's services, with the status page and
-per-monitor history the Prometheus/Alertmanager pair does not keep. The
+[Uptime Kuma](https://github.com/louislam/uptime-kuma) as a Podman quadlet on an
+isolated bridge network: a second watch on the fleet's services, with the status
+page and per-monitor history the Prometheus/Alertmanager pair does not keep. The
 monitors, notifications and status pages are entered in its UI and live in its
 database; this role stands the server up and declares nothing about what it
 watches.
 
-## Host network, LAN bind
+## Isolated network and published port
 
-`Network=host` so its monitors resolve and reach their targets exactly as the
-host does — LAN names, the WireGuard tunnel — like `blackbox_exporter` beside
-it. The UI binds `uptime_kuma_listen_host`:`uptime_kuma_listen_port`, loopback
-by default; a host that fronts it for a browser binds the LAN address and opens
-the port itself. No published port, so caddy on another host fronts it through
-`caddy_proxied_hosts`, which is how it gets the fleet's wildcard cert.
+The container sits on `uptime-kuma.network` with `Options=isolate=strict`
+instead of `Network=host`, keeping host loopback services unreachable while
+retaining outbound LAN, WAN and DNS access for monitors. Inside the container
+the server binds `0.0.0.0` on `uptime_kuma_listen_port`; `PublishPort` forwards
+`uptime_kuma_listen_host`:`uptime_kuma_listen_port` over TCP via netavark DNAT,
+bypassing firewalld zone port rules. `uptime_kuma_listen_host` alone controls
+which host interface exposes the port: loopback by default, or the LAN address
+when fronted by caddy on another host via `caddy_proxied_hosts`.
 
 ## Database
 
@@ -46,9 +48,9 @@ page and notification — and on `auspex` nothing copies it: the host runs no
 
 ## Variables
 
-- `uptime_kuma_listen_host`, `uptime_kuma_listen_port` — what the UI binds.
-  Loopback by default; two variables because the server reads two environment
-  variables.
+- `uptime_kuma_listen_host`, `uptime_kuma_listen_port` — host address and port
+  published for the UI; loopback and `3001` by default. Inside the container the
+  server binds `0.0.0.0` on `uptime_kuma_listen_port`.
 - `uptime_kuma_timezone` — the server's default timezone, which notifications
   and the log are stamped in.
 

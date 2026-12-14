@@ -4,16 +4,18 @@ Description=Uptime Kuma
 [Container]
 ContainerName=uptime-kuma
 Image={{ uptime_kuma_image }}
-# Host network so its monitors resolve and reach their targets exactly as the
-# host does — LAN names, the tunnel — like the blackbox exporter beside it. The
-# UI binds uptime_kuma_listen_host, not every interface.
-Network=host
+# Isolated bridge network so the container cannot reach the host's loopback
+# services while retaining outbound LAN/WAN and DNS reachability for monitors.
+Network=uptime-kuma.network
+PublishPort={{ uptime_kuma_listen_host }}:{{ uptime_kuma_listen_port }}:{{ uptime_kuma_listen_port }}/tcp
 NoNewPrivileges=true
 DropCapability=all
 {# The rootless image runs as node and opens ordinary sockets on a port above
    1024, so it needs no capability back. Without NET_RAW its ping monitors
    cannot work; HTTP, TCP and DNS ones can. #}
-Environment=UPTIME_KUMA_HOST={{ uptime_kuma_listen_host }}
+{# Bind all interfaces inside the container namespace so published port
+   forwarding reaches the server; host exposure stays restricted by PublishPort. #}
+Environment=UPTIME_KUMA_HOST=0.0.0.0
 Environment=UPTIME_KUMA_PORT={{ uptime_kuma_listen_port }}
 # Declares the database here rather than on the first-run page, which this
 # skips: the choice is written to db-config.json in the volume on every start.

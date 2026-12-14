@@ -3,9 +3,9 @@
   hosts: all
   gather_facts: false
   tasks:
-    # Host network, so the UI answers on the instance's own loopback :3001 — the
-    # role's defaults. A fresh instance redirects / to its first-run account
-    # page, which uri follows; that 200 proves the server is up and serving.
+    # The UI is published on 127.0.0.1:3001 by default. A fresh instance
+    # redirects / to its first-run account page, which uri follows; that 200
+    # proves the server is up and serving through the published port.
     - name: Wait for uptime-kuma to serve its UI
       ansible.builtin.uri:
         url: http://127.0.0.1:3001/
@@ -47,6 +47,12 @@
       become: true
       changed_when: false
 
+    - name: Inspect the uptime-kuma podman network
+      ansible.builtin.command: podman network inspect uptime-kuma
+      become: true
+      register: uptime_kuma_net_inspect
+      changed_when: false
+
     - name: Read uptime-kuma's security posture
       ansible.builtin.command: podman inspect uptime-kuma
       become: true
@@ -67,6 +73,68 @@
           - "'no-new-privileges' in (uptime_kuma.HostConfig.SecurityOpt | default([], true))"
         fail_msg: "uptime-kuma's user, capability or no-new-privileges posture has regressed"
         quiet: true
+
+    - name: Uptime Kuma runs on an isolated bridge network publishing only 127.0.0.1:3001
+      vars:
+        uptime_kuma_net: "{{ uptime_kuma_net_inspect.stdout | from_json | first }}"
+        uptime_kuma: "{{ uptime_kuma_inspect.stdout | from_json | first }}"
+        uptime_kuma_bindings: "{{ uptime_kuma.HostConfig.PortBindings | default({}, true) }}"
+      ansible.builtin.assert:
+        that:
+          - uptime_kuma_net.driver == 'bridge'
+          - uptime_kuma_net.options.isolate == 'strict'
+          - uptime_kuma_net.dns_enabled | bool
+          - not (uptime_kuma_net.internal | bool)
+          - uptime_kuma.HostConfig.NetworkMode != 'host'
+          - uptime_kuma.NetworkSettings.Networks.keys() | list == ['uptime-kuma']
+          - uptime_kuma_bindings.keys() | list == ['3001/tcp']
+          - uptime_kuma_bindings['3001/tcp'] | length == 1
+          - uptime_kuma_bindings['3001/tcp'][0].HostIp == '127.0.0.1'
+          - uptime_kuma_bindings['3001/tcp'][0].HostPort == '3001'
+          - "'UPTIME_KUMA_HOST=0.0.0.0' in (uptime_kuma.Config.Env | default([], true))"
+          - "'UPTIME_KUMA_PORT=3001' in (uptime_kuma.Config.Env | default([], true))"
+        fail_msg: >-
+          uptime-kuma network/port isolation check failed:
+          net={{ uptime_kuma_net.options | default({}) }},
+          mode={{ uptime_kuma.HostConfig.NetworkMode | default('') }},
+          ports={{ uptime_kuma_bindings }}
+        quiet: true
+
+    # Bind a throwaway listener on the host's loopback and probe it from inside
+    # the container via node: under Network=host this would connect, whereas an
+    # isolated network namespace refuses it.
+    - name: Host loopback listeners are unreachable from inside uptime-kuma
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import socket, subprocess, sys
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(('127.0.0.1', 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+            with socket.create_connection(('127.0.0.1', port), timeout=2):
+                conn, _ = srv.accept()
+                conn.close()
+            probe = (
+                "const net = require('net');"
+                "const s = net.createConnection(Number(process.argv[1]), '127.0.0.1');"
+                "s.setTimeout(2000);"
+                "s.on('connect', () => { s.destroy(); process.exit(0); });"
+                "s.on('error', (e) => { console.error(e.code); process.exit(1); });"
+                "s.on('timeout', () => { s.destroy(); process.exit(2); });"
+            )
+            res = subprocess.run(
+                ['podman', 'exec', 'uptime-kuma', 'node', '-e', probe, str(port)],
+                capture_output=True, text=True, check=False,
+            )
+            srv.close()
+            if res.returncode != 1 or 'ECONNREFUSED' not in res.stderr:
+                sys.stderr.write(f"unexpected probe result rc={res.returncode} stderr={res.stderr!r}\n")
+                sys.exit(1)
+      become: true
+      changed_when: false
 
     # The inquisition's `unpinned` class reads exactly this, and a quadlet whose
     # Image lost its digest is a container that silently drifts on the next pull.
