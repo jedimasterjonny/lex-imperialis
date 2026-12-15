@@ -31,19 +31,21 @@
     # them over loopback (lo).
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
     cadvisor_listen_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
-    # Openings beyond the ssh baseline the firewalld role already carries. 9090 so
-    # Grafana on solar can query this Prometheus; 3001 so solar's caddy and
-    # homepage reach Uptime Kuma.
+    # Opening beyond the ssh baseline the firewalld role already carries: 9090
+    # so Grafana on solar can query this Prometheus.
     firewalld_ports:
       - 9090/tcp
-      - 3001/tcp
-    # Close local-only ports globally: 9093/tcp, 9100/tcp and 8080/tcp are
-    # reached only by local host-networked Prometheus over lo, which firewalld
-    # accepts ahead of zone rules. Alertmanager also binds 127.0.0.1:9093.
+    # Close local-only and retired ports globally: 9093/tcp, 9100/tcp and
+    # 8080/tcp are reached only by local host-networked Prometheus over lo,
+    # which firewalld accepts ahead of zone rules, and Alertmanager also binds
+    # 127.0.0.1:9093. 3001/tcp is retired after Uptime Kuma moved off
+    # Network=host: PublishPort forwards via netavark DNAT, bypassing zone port
+    # rules, so uptime_kuma_listen_host controls exposure.
     firewalld_disabled_ports:
       - 9093/tcp
       - 9100/tcp
       - 8080/tcp
+      - 3001/tcp
     # Bind the LAN rather than the role's loopback default: Grafana on solar
     # queries this.
     prometheus_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9090"

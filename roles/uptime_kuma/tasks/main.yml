@@ -1,4 +1,14 @@
 ---
+- name: Create the uptime-kuma container network
+  ansible.builtin.copy:
+    src: uptime-kuma.network
+    dest: /etc/containers/systemd/uptime-kuma.network
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Restart uptime-kuma
+
 - name: Install the uptime-kuma container unit
   ansible.builtin.template:
     src: uptime-kuma.container.j2

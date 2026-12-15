@@ -168,18 +168,37 @@ homepage_services:
           icon: unifi.png
           description: Network
           href: https://unifi.ui.com
-          # url and siteMonitor take the controller's LAN address, vaulted as
+          # siteMonitor takes the controller's LAN address, vaulted as
           # unpoller_url — topology, not a credential — rather than a second
           # vault var naming the same thing. Its self-signed cert is fine:
           # homepage's proxy fetches with TLS validation off.
           siteMonitor: "{{ unpoller_url }}"
-          # Its own API key, not unpoller's, so either rotates without
-          # touching the other. Same passphrase-grade caveat as unpoller's —
-          # see that role's README.
+          # Read from Prometheus (unpoller on auspex) rather than the unifi
+          # widget: a UniFi Network API key is passphrase-grade and has no
+          # reason to sit on solar when unpoller already exports these series.
           widget:
-            type: unifi
-            url: "{{ unpoller_url }}"
-            key: !unsafe "{{HOMEPAGE_VAR_UNIFI_API_KEY}}" # noqa: jinja[spacing]
+            type: prometheusmetric
+            url: http://auspex:9090
+            refreshInterval: 60000
+            metrics:
+              - label: Devices
+                query: count(unpoller_device_uptime_seconds)
+                format:
+                  type: number
+              - label: Offline
+                query: sum(unpoller_site_disconnected)
+                format:
+                  type: number
+              - label: GW load
+                query: max(unpoller_device_load_average_15{type="udm"})
+                format:
+                  type: number
+                  options:
+                    maximumFractionDigits: 2
+              - label: Airtime
+                query: max(unpoller_device_radio_channel_utilization_total_ratio) * 100
+                format:
+                  type: percent
       # Four fleet-wide facts that otherwise only exist in Grafana, read from
       # the same Prometheus the alerts evaluate against. Every count here is
       # wrapped `or vector(0)`: an empty count() returns no series at all,
@@ -498,7 +517,7 @@ homepage_bookmarks:
             href: https://github.com/jedimasterjonny/lex-imperialis
       - Synology:
           - abbr: NAS
-            href: https://nas.{{ caddy_domain }}
+            href: https://administratum:5001
       - UniFi:
           - abbr: UI
             href: https://unifi.ui.com
@@ -539,8 +558,7 @@ homepage_bookmarks:
 # Widget credentials, delivered to the container as a 0600 EnvironmentFile
 # and substituted into the configs by name. Same keys the services above
 # already own — one credential per service, not a homepage-specific one —
-# so a rotation there is a rotation here. UNIFI_API_KEY is the exception:
-# minted for this dashboard alone, so it rotates on its own.
+# so a rotation there is a rotation here.
 homepage_secrets:
   PLEX_TOKEN: "{{ solar_plex_token }}"
   TAUTULLI_KEY: "{{ solar_tautulli_api_key }}"
@@ -551,4 +569,3 @@ homepage_secrets:
   TRANSMISSION_USERNAME: "{{ arr_transmission_username }}"
   TRANSMISSION_PASSWORD: "{{ arr_transmission_password }}"
   GRAFANA_PASSWORD: "{{ grafana_admin_password }}"
-  UNIFI_API_KEY: "{{ homepage_unifi_api_key }}"

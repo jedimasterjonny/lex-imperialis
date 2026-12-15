@@ -27,3 +27,15 @@
   changed_when: true
   when: common_nm_running.stdout | default('') == 'running'
   become: true
+
+# Skipped inside containers, where /proc/sys/kernel is read-only. On real hosts,
+# systemd-sysctl applies only this drop-in and tolerates keys absent from the
+# running kernel.
+- name: Apply kernel hardening sysctls for common
+  ansible.builtin.command:
+    argv:
+      - /usr/lib/systemd/systemd-sysctl
+      - /etc/sysctl.d/90-hardening.conf
+  changed_when: true
+  when: "'container' not in (ansible_facts['virtualization_tech_guest'] | default([]))"
+  become: true

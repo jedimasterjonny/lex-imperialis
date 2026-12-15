@@ -1,8 +1,9 @@
 ---
-# Address and port the web UI binds. Loopback by default; a host fronting it
-# for a browser — auspex, through solar's caddy — binds the LAN address instead
-# and opens the port. Two variables because the server reads them as two
-# environment variables, UPTIME_KUMA_HOST and UPTIME_KUMA_PORT.
+# Host address and port published for the web UI. PublishPort forwards via
+# netavark DNAT, bypassing firewalld zone port rules, so uptime_kuma_listen_host
+# alone controls interface exposure: loopback by default, or the LAN address
+# when fronted by caddy on another host. Inside the container the server binds
+# 0.0.0.0 on uptime_kuma_listen_port so published port forwarding reaches it.
 uptime_kuma_listen_host: 127.0.0.1
 uptime_kuma_listen_port: 3001
 

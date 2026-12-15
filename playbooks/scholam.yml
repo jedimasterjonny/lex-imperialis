@@ -3,6 +3,9 @@
   hosts: this_host
   vars:
     common_hostname: scholam
+    # Workstation debugging: allow ptrace of descendant processes instead of
+    # restricting it to CAP_SYS_PTRACE.
+    common_ptrace_scope: 1
     # Wired box: the Intel wifi radio is dead weight. iwlmvm holds iwlwifi, so
     # it unloads first.
     common_blacklisted_modules:
