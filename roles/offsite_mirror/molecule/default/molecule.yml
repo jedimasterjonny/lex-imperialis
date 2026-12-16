@@ -8,9 +8,8 @@ platforms:
 # The declaration under test. converge's input only — verify asserts the rendered
 # literals rather than re-deriving them, since a play's vars_files outranks
 # inventory group_vars and would hand it this role's empty default. Three tasks,
-# because the interesting cases are between them: one whose manifest names every
-# folder it should, one missing a folder and carrying a stale duplicate from a
-# previous endpoint, and one with no manifest at all.
+# because the interesting cases are between them: one configured with every
+# folder it should, one missing a folder, and one that has never run.
 #
 # The NAS is named as an RFC 2606 .invalid host so the unreachable arm resolves
 # nowhere rather than reaching the real NAS from a throwaway container.

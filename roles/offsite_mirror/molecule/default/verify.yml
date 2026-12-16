@@ -10,8 +10,8 @@
     offsite_mirror_raid_prom: "{{ offsite_mirror_textfile_dir }}/nas-raid.prom"
     offsite_mirror_raid_run_prom: "{{ offsite_mirror_textfile_dir }}/nas-raid-run.prom"
     offsite_mirror_stub_dir: /tmp/offsite-mirror-stub
-    offsite_mirror_stub_cache: /tmp/offsite-mirror-stub/cache
-    offsite_mirror_stub_spaced: "/tmp/offsite-mirror-stub/cache/DiskStation 1 backup"
+    offsite_mirror_stub_conf: /tmp/offsite-mirror-stub/synobackup.conf
+    offsite_mirror_stub_last: /tmp/offsite-mirror-stub/backup.last
     offsite_mirror_stub_mdstat: /tmp/offsite-mirror-stub/mdstat
     # The stub dir first, so the script's bare `ssh` resolves to it; bash and the
     # coreutils it calls still resolve to the real binaries behind it.
@@ -59,44 +59,36 @@
             [============>........]  resync =100.0% (1048576/1048576) finish=0.0min speed=100000K/sec
 
       unused devices: <none>
-    # What the NAS would answer with, one group per cache directory in the order
-    # the remote's glob walked them. Group 1 is a previous endpoint's, months
-    # stale, and it deliberately arrives *ahead* of the live home-backup manifest
-    # in group 3: taking the first directory would publish its lone folder and its
-    # failed status as current, which is the whole trap the probe exists to avoid.
+    # What the NAS-side half would answer with: the [task_N] keys it picks out of
+    # Hyper Backup's configuration and last results, quoted as DSM writes them.
     # home-backup is missing rogue-trader-home-backup, the five-week regression
-    # this role was built for; photos-backup is declared and has no manifest at
-    # all, and group 4 is the mirror of that — a task the NAS runs and the play
-    # does not declare, with a folder carrying a space. bkpAuthUser is the storage
-    # box account name and must reach no metric.
-    offsite_mirror_stub_manifest: |
-      1|bkpStatus|failed
-      1|bkpAuthUser|stub-account-name
-      1|bkpTaskName|home-backup
-      1|bkpFolder|/astropath/legacy-endpoint-only
-      1|lastBkpTime|1600000000
-      1|lastBkpTotalTime|999
-      2|bkpStatus|success
-      2|bkpAuthUser|stub-account-name
-      2|bkpTaskName|podman-backup
-      2|bkpFolder|/astropath/solar-podman-backup
-      2|bkpFolder|/astropath/rogue-trader-podman-backup
-      2|lastBkpTime|1787104954
-      2|lastBkpTotalTime|153
-      3|bkpStatus|success
-      3|bkpAuthUser|stub-account-name
-      3|bkpTaskName|home-backup
-      3|bkpType|netbkp
-      3|bkpApp|
-      3|bkpFolder|/astropath/solar-home-backup
-      3|bkpFolder|/astropath/scholam-home-backup
-      3|lastBkpTime|1787198558
-      3|lastBkpTotalTime|157
-      4|bkpStatus|success
-      4|bkpTaskName|undeclared-backup
-      4|bkpFolder|/astropath/undeclared path
-      4|lastBkpTime|1787000000
-      4|lastBkpTotalTime|42
+    # this role was built for; photos-backup is configured and has never run, and
+    # task_9 is a task the NAS runs and the play does not declare, with a folder
+    # carrying a space.
+    offsite_mirror_stub_answer: |
+      conf|task_3|backup_folders|["/scriptorum/photos"]
+      conf|task_3|name|"photos-backup"
+      conf|task_4|backup_folders|["/astropath/solar-podman-backup","/astropath/rogue-trader-podman-backup"]
+      conf|task_4|name|"podman-backup"
+      conf|task_5|backup_folders|["/astropath/solar-home-backup","/astropath/scholam-home-backup"]
+      conf|task_5|name|"home-backup"
+      conf|task_9|backup_folders|["/astropath/undeclared path"]
+      conf|task_9|name|"undeclared-backup"
+      last|task_4|end_time|1787105107
+      last|task_4|error_code|0
+      last|task_4|last_backup_success_time|1787105107
+      last|task_4|result|"done"
+      last|task_4|start_time|1787104954
+      last|task_5|end_time|1787198558
+      last|task_5|error_code|0
+      last|task_5|last_backup_success_time|1787198558
+      last|task_5|result|"done"
+      last|task_5|start_time|1787198401
+      last|task_9|end_time|1787000042
+      last|task_9|error_code|0
+      last|task_9|last_backup_success_time|1787000042
+      last|task_9|result|"done"
+      last|task_9|start_time|1787000000
   tasks:
     - name: Stat the probe's scripts, key and known_hosts
       ansible.builtin.stat:
@@ -163,7 +155,7 @@
 
     # ── Stub arms: no tier has a Synology to read, so the parse is driven through
     # a stubbed ssh that drains the remote script off stdin and answers with a
-    # canned manifest.
+    # canned set of picked keys.
     - name: Create the stub directory
       ansible.builtin.file:
         path: "{{ offsite_mirror_stub_dir }}"
@@ -178,23 +170,23 @@
         content: |
           #!/bin/sh
           cat >/dev/null
-          cat {{ offsite_mirror_stub_dir }}/manifest
+          cat {{ offsite_mirror_stub_dir }}/answer
         dest: "{{ offsite_mirror_stub_dir }}/ssh"
         owner: root
         group: root
         mode: "0755"
       become: true
 
-    - name: Plant the manifest a healthy NAS would answer with
+    - name: Plant the answer a healthy NAS would give
       ansible.builtin.copy:
-        content: "{{ offsite_mirror_stub_manifest }}"
-        dest: "{{ offsite_mirror_stub_dir }}/manifest"
+        content: "{{ offsite_mirror_stub_answer }}"
+        dest: "{{ offsite_mirror_stub_dir }}/answer"
         owner: root
         group: root
         mode: "0644"
       become: true
 
-    - name: Run the probe against the stubbed manifest
+    - name: Run the probe against the stubbed answer
       ansible.builtin.command: "{{ offsite_mirror_script }}"
       environment:
         PATH: "{{ offsite_mirror_stub_path }}"
@@ -207,8 +199,8 @@
       register: offsite_mirror_payload
       become: true
 
-    # The declared set is published whatever the manifest says, so the coverage
-    # rule has a left-hand side even for a task the NAS knows nothing about.
+    # The declared set is published whatever the NAS says, so the coverage rule
+    # has a left-hand side even for a task the NAS knows nothing about.
     - name: Every declared folder is published as expected coverage
       vars:
         prom: "{{ offsite_mirror_payload.content | b64decode }}"
@@ -231,37 +223,31 @@
           - "'offsite_mirror_task_status{task=\"home-backup\"} 1' in prom"
           - "'offsite_mirror_task_covered{task=\"home-backup\",folder=\"/astropath/solar-home-backup\"} 1' in prom"
           - "'offsite_mirror_task_covered{task=\"home-backup\",folder=\"/astropath/rogue-trader-home-backup\"}' not in prom"
-        fail_msg: "a repo missing from the manifest was not visible as a coverage gap"
+        fail_msg: "a repo missing from the task was not visible as a coverage gap"
         quiet: true
 
-    # The stale-endpoint trap, and the reason selection keys on the manifest's own
-    # lastBkpTime rather than the directory order it arrived in: group 1 comes
-    # first and names home-backup too, with a different folder and a failed
-    # status, so taking the first would report false coverage and a false failure
-    # at once.
-    - name: The manifest recording the most recent run wins, not the first one seen
+    - name: The last result's success time and run length are published
       vars:
         prom: "{{ offsite_mirror_payload.content | b64decode }}"
       ansible.builtin.assert:
         that:
-          - "'legacy-endpoint-only' not in prom"
           - "'offsite_mirror_task_last_success_timestamp_seconds{task=\"home-backup\"} 1787198558' in prom"
           - "'offsite_mirror_task_duration_seconds{task=\"home-backup\"} 157' in prom"
-        fail_msg: "a stale endpoint's manifest was read in preference to the current one"
+        fail_msg: "the last result's success time or run length was not published"
         quiet: true
 
-    # No verdict is not coverage: a declared task the manifest cache says nothing
-    # about publishes no status at all, which is what OffsiteMirrorTaskUnverified
-    # reads — publishing a zero here would instead claim the task covers nothing.
-    - name: A task with no manifest publishes no status and no coverage
+    # No verdict is not a failure: a task with no last result publishes no status
+    # at all, which is what OffsiteMirrorTaskUnverified reads — publishing a zero
+    # here would page OffsiteMirrorTaskFailed for a task that has not yet run.
+    - name: A task that has never run publishes no status
       vars:
         prom: "{{ offsite_mirror_payload.content | b64decode }}"
       ansible.builtin.assert:
         that:
           - "'offsite_mirror_task_status{task=\"photos-backup\"}' not in prom"
-          - "'offsite_mirror_task_covered{task=\"photos-backup\"' not in prom"
+          - "'offsite_mirror_task_covered{task=\"photos-backup\",folder=\"/scriptorum/photos\"} 1' in prom"
           - "'offsite_mirror_task_status{task=\"podman-backup\"} 1' in prom"
-        fail_msg: "a task with no cached manifest was not left unverified"
+        fail_msg: "a task with no last result was not left unverified"
         quiet: true
 
     # Failure and freshness follow the NAS, not the declaration: a task dropped
@@ -274,7 +260,7 @@
       ansible.builtin.assert:
         that:
           - "'offsite_mirror_task_status{task=\"undeclared-backup\"} 1' in prom"
-          - "'offsite_mirror_task_last_success_timestamp_seconds{task=\"undeclared-backup\"} 1787000000' in prom"
+          - "'offsite_mirror_task_last_success_timestamp_seconds{task=\"undeclared-backup\"} 1787000042' in prom"
           - "'offsite_mirror_task_expected{task=\"undeclared-backup\"' not in prom"
           # A share path with a space stays one label value; split, it would match
           # no declared folder and page forever for data that is being copied.
@@ -282,24 +268,14 @@
         fail_msg: "a task outside the declaration was not watched for failure and freshness"
         quiet: true
 
-    # The manifest carries the storage box account name, and this repo is public.
-    - name: The storage box account name reaches no metric
-      vars:
-        prom: "{{ offsite_mirror_payload.content | b64decode }}"
-      ansible.builtin.assert:
-        that:
-          - "'stub-account-name' not in prom"
-          - "'bkpAuthUser' not in prom"
-        fail_msg: "the manifest's account name leaked into the published metrics"
-        quiet: true
-
-    # ── Failed-task arm: the same manifest with the live group's status flipped,
-    # so the failure and the freshness gauge are pinned apart — a task that fails
-    # must not carry its previous run's timestamp forward as a fresh success.
-    - name: Plant a manifest whose newest run failed
+    # ── Failed-task arm: the same answer with the live run's error code set while
+    # its result still reads done, so a run DSM finished with an error counts as
+    # a failure, and the failure and the freshness gauge are pinned apart — a task
+    # that fails must not carry a timestamp forward as a fresh success.
+    - name: Plant an answer whose last run finished with an error
       ansible.builtin.copy:
-        content: "{{ offsite_mirror_stub_manifest | replace('3|bkpStatus|success', '3|bkpStatus|failed') }}"
-        dest: "{{ offsite_mirror_stub_dir }}/manifest"
+        content: "{{ offsite_mirror_stub_answer | replace('last|task_5|error_code|0', 'last|task_5|error_code|4') }}"
+        dest: "{{ offsite_mirror_stub_dir }}/answer"
         owner: root
         group: root
         mode: "0644"
@@ -329,35 +305,35 @@
         fail_msg: "a failed task still advertised a successful run"
         quiet: true
 
-    # ── Empty-cache arm: DSM keeps its manifests under /volume1/@tmp and clears
-    # that on a reboot, so a NAS that answers with nothing at all is a state the
-    # probe must survive rather than the transport failure below. A here string is
-    # a line even when the answer is empty, and an associative array rejects an
-    # empty subscript, so without the parse's guards this run dies and the
-    # previous payload stands as though it were current.
-    - name: Plant an empty manifest
+    # ── Empty-answer arm: both files unreadable or absent — a DSM update moving
+    # or tightening them — answer with nothing at all, a state the probe must
+    # survive rather than the transport failure below. A here string is a line
+    # even when the answer is empty, and an associative array rejects an empty
+    # subscript, so without the parse's guard this run dies and the previous
+    # payload stands as though it were current.
+    - name: Plant an empty answer
       ansible.builtin.copy:
         content: ""
-        dest: "{{ offsite_mirror_stub_dir }}/manifest"
+        dest: "{{ offsite_mirror_stub_dir }}/answer"
         owner: root
         group: root
         mode: "0644"
       become: true
 
-    - name: Run the probe against an empty cache
+    - name: Run the probe against an empty answer
       ansible.builtin.command: "{{ offsite_mirror_script }}"
       environment:
         PATH: "{{ offsite_mirror_stub_path }}"
       changed_when: false
       become: true
 
-    - name: Read the metrics after the empty cache
+    - name: Read the metrics after the empty answer
       ansible.builtin.slurp:
         src: "{{ offsite_mirror_prom }}"
       register: offsite_mirror_empty
       become: true
 
-    - name: An empty cache publishes the declaration and no verdict at all
+    - name: An empty answer publishes the declaration and no verdict at all
       vars:
         prom: "{{ offsite_mirror_empty.content | b64decode }}"
       ansible.builtin.assert:
@@ -365,7 +341,7 @@
           - "'offsite_mirror_task_expected{task=\"home-backup\",folder=\"/astropath/solar-home-backup\"} 1' in prom"
           - "'offsite_mirror_task_status{' not in prom"
           - "'offsite_mirror_task_covered{' not in prom"
-        fail_msg: "an empty manifest cache was not published as an unverifiable task set"
+        fail_msg: "an empty answer was not published as an unverifiable task set"
         quiet: true
 
     # ── Unreachable arm, fired as the unit rather than the script: starting a
@@ -438,64 +414,72 @@
         fail_msg: "the outcome hook did not record a successful run"
         quiet: true
 
-    # ── Remote-half arm: every arm above answers for the NAS with a canned
-    # manifest, so the script that produces one never runs — and it is a quoted
-    # heredoc, which shellcheck reads as data, so nothing else covers it either.
-    # Drive it here instead, off a cache directory whose name holds a space:
-    # parsed out of `ls` that name split into two words, both failed the manifest
-    # test, and the task left the payload as a silent OffsiteMirrorTaskUnverified.
-    - name: Build a cache directory whose name carries a space
-      ansible.builtin.file:
-        path: "{{ offsite_mirror_stub_spaced }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0755"
-      become: true
-
-    - name: Plant the manifest DSM would cache in it
+    # ── Remote-half arm: every arm above answers for the NAS with canned picked
+    # keys, so the awk that picks them never runs — and it is a quoted heredoc,
+    # which shellcheck reads as data, so nothing else covers it either. Drive it
+    # here against files laid out as DSM writes them. The configuration holds each
+    # target's credentials and its own name= beside the task's, so this is the
+    # arm that proves only [task_N] keys leave the NAS.
+    - name: Plant a Hyper Backup configuration as DSM writes it
       ansible.builtin.copy:
         content: |
-          bkpTaskName|spaced-dir-backup
-          bkpStatus|success
-          bkpFolder|/astropath/spaced-dir-backup
-          lastBkpTime|1787200000
-        dest: "{{ offsite_mirror_stub_spaced }}/synobkpinfo.db"
+          [repo_1]
+          name="Rsync Compatible Storage"
+          remote_user="stub-account-name"
+          remote_pass="stub-password"
+          [task_1]
+          backup_folders=["/astropath/remote-half-backup","/astropath/remote half spaced"]
+          name="remote-half-backup"
+          repo_id=1
+          [task_2]
+          backup_folders=["/astropath/failing-backup"]
+          name="failing-backup"
+          repo_id=1
+        dest: "{{ offsite_mirror_stub_conf }}"
         owner: root
         group: root
         mode: "0644"
       become: true
 
-    - name: Stub the NAS's sqlite3 as a reader of that manifest
+    - name: Plant the last results as DSM writes them
       ansible.builtin.copy:
         content: |
-          #!/bin/sh
-          # The probe opens "file:<dir>/synobkpinfo.db?mode=ro" and selects a group
-          # number alongside each key/value row, so hand the rows in that file back
-          # under the number the query names.
-          db=${1#file:}
-          n=$(printf '%s' "$2" | sed "s/^select '\([0-9]*\)'.*/\1/")
-          sed "s/^/$n|/" "${db%%\?*}"
-        dest: "{{ offsite_mirror_stub_dir }}/sqlite3"
+          [global]
+          version="4.2.2-4262"
+          [task_1]
+          end_time=1787200106
+          error=""
+          error_code=0
+          last_backup_success_time=1787200106
+          result="done"
+          start_time=1787200000
+          [task_2]
+          end_time=1787200050
+          error="stub"
+          error_code=4
+          last_backup_success_time=1786000000
+          result="failed"
+          start_time=1787200000
+        dest: "{{ offsite_mirror_stub_last }}"
         owner: root
         group: root
-        mode: "0755"
+        mode: "0644"
       become: true
 
-    - name: Point the ssh stub at that cache instead of a canned answer
+    - name: Point the ssh stub at those files instead of a canned answer
       ansible.builtin.copy:
         content: |
           #!/bin/sh
           # The NAS-side script arrives on stdin, as `sh -s` reads it there: run it
-          # against the fake cache rather than draining it.
-          exec sh -s -- "{{ offsite_mirror_stub_cache }}" "{{ offsite_mirror_stub_dir }}/sqlite3"
+          # against the stub files rather than draining it.
+          exec sh -s -- "{{ offsite_mirror_stub_conf }}" "{{ offsite_mirror_stub_last }}"
         dest: "{{ offsite_mirror_stub_dir }}/ssh"
         owner: root
         group: root
         mode: "0755"
       become: true
 
-    - name: Run the probe against the fake cache
+    - name: Run the probe against the stub files
       ansible.builtin.command: "{{ offsite_mirror_script }}"
       environment:
         PATH: "{{ offsite_mirror_stub_path }}"
@@ -508,14 +492,32 @@
       register: offsite_mirror_remote
       become: true
 
-    - name: A cache directory whose name holds a space is still read
+    - name: The remote half reads each task's folders and result
       vars:
         prom: "{{ offsite_mirror_remote.content | b64decode }}"
       ansible.builtin.assert:
         that:
-          - "'offsite_mirror_task_status{task=\"spaced-dir-backup\"} 1' in prom"
-          - "'offsite_mirror_task_covered{task=\"spaced-dir-backup\",folder=\"/astropath/spaced-dir-backup\"} 1' in prom"
-        fail_msg: "a cache directory whose name holds a space was skipped by the remote walk"
+          - "'offsite_mirror_task_status{task=\"remote-half-backup\"} 1' in prom"
+          - "'offsite_mirror_task_last_success_timestamp_seconds{task=\"remote-half-backup\"} 1787200106' in prom"
+          - "'offsite_mirror_task_duration_seconds{task=\"remote-half-backup\"} 106' in prom"
+          - "'offsite_mirror_task_covered{task=\"remote-half-backup\",folder=\"/astropath/remote-half-backup\"} 1' in prom"
+          - "'offsite_mirror_task_covered{task=\"remote-half-backup\",folder=\"/astropath/remote half spaced\"} 1' in prom"
+          - "'offsite_mirror_task_status{task=\"failing-backup\"} 0' in prom"
+          - "'offsite_mirror_task_last_success_timestamp_seconds{task=\"failing-backup\"}' not in prom"
+        fail_msg: "the remote half did not read the tasks' folders and results"
+        quiet: true
+
+    # The configuration carries the storage box account and password, and this
+    # repo is public.
+    - name: Nothing from a target's section reaches a metric
+      vars:
+        prom: "{{ offsite_mirror_remote.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'stub-account-name' not in prom"
+          - "'stub-password' not in prom"
+          - "'Rsync Compatible Storage' not in prom"
+        fail_msg: "a target's credentials or name leaked into the published metrics"
         quiet: true
 
     # ── NAS RAID probe arms: exercise the /proc/mdstat remote-half script and
