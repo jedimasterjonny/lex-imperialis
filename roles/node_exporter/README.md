@@ -41,8 +41,8 @@ publishing a scheduled unit's `<name>_success` and
 `run_metric_textfile_dir`, `run_metric_name` (the family prefix),
 `run_metric_file` (the `.prom` basename, which is not always the metric name —
 inquisition writes `inquisition-run.prom`), and `run_metric_description` (prose
-for the `HELP` lines). `autoupdate`, `inquisition`, `offsite_mirror` (manifest
-and NAS RAID), `r2_mirror`, `restic_backup`, `smartmon` and `wordpress` (cron
+for the `HELP` lines). `autoupdate`, `inquisition`, `offsite_mirror` (Hyper
+Backup and NAS RAID), `r2_mirror`, `restic_backup`, `smartmon` and `wordpress` (cron
 and db-dump) consume it; `arbites` keeps its own script, as it publishes a third
 metric.
 

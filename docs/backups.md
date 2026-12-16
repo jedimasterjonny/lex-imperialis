@@ -27,9 +27,7 @@ year. The whole week, alongside every other scheduled job on the estate, is in
 [`schedule.md`](schedule.md).
 
 Run durations are in `offsite_mirror_task_duration_seconds` rather than either
-document — last-run values, not budgets. The R2 tasks have none: DSM's manifest
-for a cloud target records no duration, which is the same gap `r2_mirror` exists
-for.
+document — last-run values, not budgets.
 
 The first two are Ansible-managed — `podman_backup` and `home_backup`, both thin
 consumers of the shared `restic_backup` engine. Their repos share one export,
@@ -159,8 +157,8 @@ Routing through `rogue-trader` makes it a single point of failure for all three.
 its authorisation: the box enforces its source restriction inside sshd, so a
 refused source still answers with a banner and the probe stays green while every
 mirror fails. The Hyper Backup task notification catches that, and so does the
-probe below — as `OffsiteMirrorTaskFailed` if DSM records the refusal in each
-task's cached manifest, and otherwise as `OffsiteMirrorTaskOverdue` once the last
+probe below — as `OffsiteMirrorTaskFailed` if DSM records the refusal in the
+task's last result, and otherwise as `OffsiteMirrorTaskOverdue` once the last
 success ages past a week. Its `autoupdate` reboot sits at Wed 07:00 so a
 transactional reboot cannot cut the Wed 02:00 mirror: with the timer's two-hour
 randomised delay, and up to 30 minutes' deferral to an apply in progress, it
@@ -188,18 +186,18 @@ reports success and mails nothing, so a repo can fall out of the off-site copy
 with every run green and every notification clean —
 `rogue-trader-home-backup` was absent from the `home-backup` task for five weeks
 that way, and nothing on either side noticed. The covered set is observable only
-in the manifest DSM caches beside each task, which the `offsite_mirror` role on
-`auspex` reads daily over SSH as an unprivileged account and republishes as
-node_exporter textfile metrics: what each task last copied, when it last
-succeeded, and how long it took.
+in each task's Hyper Backup configuration, which the `offsite_mirror` role on
+`auspex` reads daily over SSH as an unprivileged account, beside each task's last
+result, and republishes as node_exporter textfile metrics: what each task is
+configured to copy, when it last succeeded, and how long it took.
 
 `playbooks/auspex.yml` declares what each task must cover, so
 `OffsiteMirrorCoverageMissing` fires on a repo that is declared and absent from
-the manifest — the alert that would have caught those five weeks.
-`OffsiteMirrorTaskFailed` and `OffsiteMirrorTaskOverdue` read the same manifest
-for the failure and freshness DSM's mail also reports, on the fleet's own alerting
-path rather than an inbox. `OffsiteMirrorTaskUnverified` covers a task the cache
-says nothing about, and the `OffsiteMirrorProbeFailed` / `OffsiteMirrorProbeOverdue`
+the task — the alert that would have caught those five weeks.
+`OffsiteMirrorTaskFailed` and `OffsiteMirrorTaskOverdue` read the task's last
+result for the failure and freshness DSM's mail also reports, on the fleet's own
+alerting path rather than an inbox. `OffsiteMirrorTaskUnverified` covers a
+declared task with no result, and the `OffsiteMirrorProbeFailed` / `OffsiteMirrorProbeOverdue`
 pair the probe itself losing the NAS: a probe that cannot read the cache leaves the
 last payload standing, so the other four rules go stale rather than wrong, and that
 pair is the only thing that says so. Nothing here touches the NAS — the probe's
@@ -258,11 +256,10 @@ own `check` covers the source repos and the btrfs scrub covers the NAS, but
 neither sees what R2 actually holds. R2 charges no egress, so the read costs
 nothing but time.
 
-Neither task is watched by the `offsite_mirror` probe, and neither can be: DSM's
-manifest for a cloud target carries no task name, status, last-run time or folder
-list, so every `OffsiteMirror*` task rule is structurally inert here, and
-declaring the tasks in `playbooks/auspex.yml` would raise
-`OffsiteMirrorTaskUnverified` forever.
+The `offsite_mirror` probe publishes both tasks' status and last success, as it
+does for every task the NAS names, so `OffsiteMirrorTaskFailed` and
+`OffsiteMirrorTaskOverdue` cover their runs. Neither is declared in
+`playbooks/auspex.yml`, so their folder sets are not checked.
 
 The `r2_mirror` role covers it instead, from the other end: a daily probe on
 `auspex` that lists the bucket and publishes what each container actually holds —

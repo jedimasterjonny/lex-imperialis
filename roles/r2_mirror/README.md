@@ -3,13 +3,7 @@
 Publishes what the Cloudflare R2 off-site copy actually holds, as node_exporter
 textfile metrics on `auspex`.
 
-`offsite_mirror` cannot cover this destination. DSM caches a manifest for an S3
-Hyper Backup target as it does for an rsync one, but a different and much thinner
-record: `dataUnique`, `bkpAuthUser`, `bkpVersion`, `bkpType`, `formatType`,
-`dataEnc`, `dataComp`, `enableXattr` — and none of `bkpTaskName`, `bkpStatus`,
-`lastBkpTime` or `bkpFolder`. Every `OffsiteMirror*` task rule reads one of those
-four, so all of them are structurally inert for the R2 tasks, and declaring the
-tasks there would only raise `OffsiteMirrorTaskUnverified` forever. This role
+`offsite_mirror` sees the R2 tasks only as DSM records their runs. This role
 reads the bucket instead — the destination itself rather than the NAS's account
 of it, which also covers what DSM never could: the bucket gone, the credential
 revoked, or an interrupted upload leaving billable parts behind.
@@ -91,7 +85,7 @@ Per container, labelled `container`:
 - `r2_mirror_multipart_pending` — uploads started and never completed.
 
 A container the bucket holds but the play does not declare is reported too, the
-way `offsite_mirror` publishes a status for every task the manifest names:
+way `offsite_mirror` publishes a status for every task the NAS names:
 storage nobody declared is exactly what a declaration cannot tell you about.
 
 ## Verify after the first apply
