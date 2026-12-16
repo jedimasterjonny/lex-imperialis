@@ -23,7 +23,7 @@ packer {
     hcloud = {
       source = "github.com/hetznercloud/hcloud"
       # renovate: datasource=github-releases depName=hetznercloud/packer-plugin-hcloud
-      version = "1.8.2"
+      version = "1.9.0"
     }
   }
 }
