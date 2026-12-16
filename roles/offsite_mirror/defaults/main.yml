@@ -1,7 +1,7 @@
 ---
-# The NAS account the probe reads DSM's Hyper Backup manifest cache as. The cache
-# files and their directories are world-readable, so an unprivileged account with
-# no sudo and no share access is the whole authorisation this needs.
+# The NAS account the probe reads Hyper Backup's task configuration and last
+# results as. Both files are world-readable, so an unprivileged account with no
+# sudo and no share access is the whole authorisation this needs.
 offsite_mirror_nas_user: jonny
 
 # The NAS, by the name that resolves on the LAN — the one auspex's tcp_connect
@@ -10,7 +10,7 @@ offsite_mirror_nas_host: administratum
 
 # The tasks the off-site mirror is expected to run, and the NAS-side folders each
 # must cover. Empty by default and rejected at converge: this declaration is the
-# set OffsiteMirrorCoverageMissing measures the manifest against, so it belongs in
+# set OffsiteMirrorCoverageMissing measures the tasks against, so it belongs in
 # the play beside the hosts whose repos it names rather than in a role default
 # nobody revisits. Each entry is {name, folders}; name is the DSM task name, which
 # every metric carries as its `task` label.
@@ -38,9 +38,9 @@ offsite_mirror_textfile_dir: /var/lib/node_exporter/textfile_collector
 # Midday rather than the morning slot the other oneshots take, and that is the
 # whole reason for the time. The mirror windows start Tue 03:00, Wed 02:00 and
 # Thu 04:00 UTC; auspex is on Europe/London, so 11:17 local is at worst 7h17m
-# after the latest of them. Nothing establishes what bkpStatus reads while a task
-# is still running, so a probe that could overlap a window could publish a
-# task_status of 0 for a task that is merely mid-copy. Runs measured on the NAS
+# after the latest of them. Nothing establishes what a task's last result reads
+# while it is still running, so a probe that could overlap a window could publish
+# a task_status of 0 for a task that is merely mid-copy. Runs measured on the NAS
 # take 87-157s, so the margin is three orders of magnitude clear;
 # offsite_mirror_task_duration_seconds is published unalerted so that stays
 # checkable.

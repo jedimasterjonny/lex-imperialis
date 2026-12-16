@@ -45,7 +45,7 @@ packet layer: a source the box refuses still completes the handshake, reads the
 banner and retrieves the host key, and is only then offered an empty
 authentication method list. So a revoked `rogue-trader` would leave this probe
 green while every mirror failed. The signal is a Hyper Backup failure mail, or
-the `offsite_mirror` probe on auspex, which reads each task's cached manifest
+the `offsite_mirror` probe on auspex, which reads each task's last result
 daily — `OffsiteMirrorTaskFailed` if DSM records the refusal there, and otherwise
 `OffsiteMirrorTaskOverdue` once the last success ages past a week.
 

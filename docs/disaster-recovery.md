@@ -79,10 +79,11 @@ on Tuesday 03:00 — each an hour or more after the run it copies. A failed run
 alerts by email, but a task that silently stops copying a folder does not fail:
 it finishes, reports success and mails nothing. The watch on that is the
 `offsite_mirror` probe on `auspex` — `OffsiteMirrorCoverageMissing` fires on a
-declared folder absent from a task's manifest, alongside `OffsiteMirrorTaskFailed`,
+declared folder absent from a task's configuration, alongside `OffsiteMirrorTaskFailed`,
 `TaskOverdue`, `TaskUnverified` and the `OffsiteMirrorProbe*` pair. Check those
 before trusting the off-site copy in a recovery, and judge coverage against a run
-that postdates any change to a task: the manifest only refreshes when it next runs.
+that postdates any change to a task: the configuration is read as it stands, so a
+folder just added counts as covered before any run has copied it.
 A lost NAS is recoverable from it — see [administratum](#administratum-nas).
 
 The tasks reach the box through the `storagebox_gateway` forward on

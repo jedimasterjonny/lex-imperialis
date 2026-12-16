@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 # {{ ansible_managed }}
 # Publishes what the R2 off-site copy actually holds, as node_exporter textfile
-# metrics. The offsite_mirror probe cannot cover this destination: DSM writes a
-# different, near-empty manifest for a cloud Hyper Backup target — no task name,
-# no status, no last-run time, no folder list — so every OffsiteMirror* task rule
-# is inert for it. This reads the bucket instead, which is the destination itself
-# rather than the NAS's account of it.
+# metrics. The offsite_mirror probe sees only DSM's record of the R2 tasks'
+# runs; this reads the bucket instead, which is the destination itself rather
+# than the NAS's account of it.
 #
 # Python, where every other script in this repo is bash: the probe has to sign
 # AWS SigV4 requests, and the HMAC chain in bash means marshalling binary keys
@@ -162,7 +160,7 @@ def bucket_of(key):
         if key.startswith(prefix):
             return name
     # An undeclared container is still reported, the way offsite_mirror publishes
-    # a status for every task the manifest names: storage nobody declared is
+    # a status for every task the NAS names: storage nobody declared is
     # exactly the thing a declaration cannot tell you about.
     return key.split("/")[0]
 

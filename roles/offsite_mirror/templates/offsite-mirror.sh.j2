@@ -1,31 +1,26 @@
 #!/usr/bin/env bash
 # {{ ansible_managed }}
-# Publish what the off-site mirror actually covers, and when each task last
-# succeeded, as node_exporter textfile metrics. Runs unattended on
-# offsite-mirror.timer; the ExecStopPost hook records the outcome.
+# Publish what the off-site mirror covers, and when each task last succeeded, as
+# node_exporter textfile metrics. Runs unattended on offsite-mirror.timer; the
+# ExecStopPost hook records the outcome.
 #
 # A Hyper Backup task that quietly stops copying a folder still finishes, still
 # reports success and still mails nothing, so DSM's own task notification cannot
 # see a coverage regression — rogue-trader-home-backup was absent from the home
-# task for five weeks and every run in that window was green. The covered set is
-# observable only in the manifest DSM caches beside each task, which is what this
-# reads.
+# task for five weeks and every run in that window was green. The folder set is
+# in the task's configuration, so that is read beside the task's last result.
 set -euo pipefail
 
 dir="{{ offsite_mirror_textfile_dir }}"
 
-# One connection for the whole cache rather than one per task. The manifest also
-# carries the storage box account name, so it is held in a shell variable, never
-# written to disk, and only the four keys the parse below names are ever copied
-# out of it.
+# Hyper Backup's own two files, both world-readable and rewritten by the package
+# itself: the task configuration and each task's last result. Not the manifest
+# cache under @tmp — that was only refreshed by whatever asked DSM to fetch it,
+# which was Active Insight's agent, and it froze the day that was uninstalled.
 #
-# Every cache directory is read, and the parse below picks the live manifest per
-# task. DSM keys a cache directory on the endpoint, so a changed endpoint leaves
-# the previous set behind — six directories for three tasks here, half of them
-# months stale — and a glob that takes any match reads one of those and reports
-# false freshness. The task is read out of the manifest rather than off the
-# directory name, which is frozen at task creation and no longer has to match it:
-# photos-backup's directory still ends "photos-backups".
+# One connection for both. The configuration also holds every target's
+# credentials, so awk on the NAS lets only the named keys of [task_N] sections
+# leave it: nothing from a target's section is ever read into this script.
 raw="$(ssh -F none \
     -i "{{ offsite_mirror_ssh_key }}" \
     -o BatchMode=yes \
@@ -33,108 +28,78 @@ raw="$(ssh -F none \
     -o StrictHostKeyChecking=accept-new \
     -o UserKnownHostsFile="{{ offsite_mirror_known_hosts }}" \
     "{{ offsite_mirror_nas_user }}@{{ offsite_mirror_nas_host }}" \
-    sh -s -- "{{ offsite_mirror_cache_dir }}" "{{ offsite_mirror_nas_sqlite3 }}" <<'REMOTE'
-cache="$1"
-sqlite="$2"
-n=0
-# Globbed, not parsed out of `ls`: a cache directory whose name holds a space
-# word-splits out of command substitution and its manifest is skipped in silence.
-# Order is irrelevant — the live manifest is picked on lastBkpTime below — and an
-# unmatched pattern fails the -f test like any other non-manifest, leaving n at 0.
-for d in "$cache"/*; do
-    [ -f "$d/synobkpinfo.db" ] || continue
-    n=$((n + 1))
-    "$sqlite" "file:$d/synobkpinfo.db?mode=ro" \
-        "select '$n', info_name, info_value from backup_info_tb;" 2>/dev/null
-done
-# Always zero. A cache directory that is absent, unreadable or not a manifest is a
-# gap in coverage the metrics express; reserving a non-zero exit for ssh's own
-# failures is what keeps "the probe cannot reach the NAS" apart from "a task
-# cannot be verified". Read-only throughout: the DB is opened mode=ro and nothing
-# is installed on the NAS, which this repo does not manage.
+    sh -s -- "{{ offsite_mirror_hb_config }}" "{{ offsite_mirror_hb_last_result }}" <<'REMOTE'
+# <file>|<section>|<key>|<value>, one line per wanted key of a [task_N] section.
+pick() {
+    awk -v tag="$1" -v keys="$2" '
+        /^\[/ { sec = substr($0, 2, index($0, "]") - 2); next }
+        sec ~ /^task_[0-9]+$/ {
+            i = index($0, "=")
+            if (i > 1 && substr($0, 1, i - 1) ~ keys)
+                print tag "|" sec "|" substr($0, 1, i - 1) "|" substr($0, i + 1)
+        }' "$3" 2>/dev/null
+}
+pick conf '^(name|backup_folders)$' "$1"
+pick last '^(result|error_code|last_backup_success_time|start_time|end_time)$' "$2"
+# Always zero. A file that is absent or unreadable is a gap in coverage the
+# metrics express; reserving a non-zero exit for ssh's own failures is what keeps
+# "the probe cannot reach the NAS" apart from "a task cannot be verified".
+# Read-only throughout: nothing is installed on the NAS, which this repo does not
+# manage.
 exit 0
 REMOTE
 )"
 
 {% raw %}
-# Which task each cache directory's manifest describes, and when the run it
-# records finished. The empty-$group guard is load-bearing on both loops: a here
-# string is a line even when $raw is empty, and an associative array rejects an
-# empty subscript outright — without it a NAS whose cache DSM has just cleared
-# kills the script rather than publishing the declared-only payload that
-# OffsiteMirrorTaskUnverified reads.
-declare -A group_task=() group_time=()
-while IFS='|' read -r group key value; do
-    [ -n "$group" ] || continue
-    case "$key" in
-        bkpTaskName)
-            if [ -n "$value" ]; then group_task["$group"]="$value"; fi
-            ;;
-        # Digits only, here and for the duration below. A value that is not a
-        # number reaches the payload as a malformed sample and drops the whole
-        # file from the scrape — TextfileScrapeError's class — and this one is
-        # also compared numerically just below.
-        lastBkpTime)
-            if [ -n "${value##*[!0-9]*}" ]; then group_time["$group"]="$value"; fi
-            ;;
-    esac
+# Keyed "<file>|<section>|<key>". INI strings arrive quoted; numbers and the JSON
+# folder array do not, so stripping one quote each end touches only the strings.
+# The empty-$sec guard is load-bearing: a here string is a line even when $raw is
+# empty, and an associative array rejects an empty subscript outright — without
+# it a NAS answering with nothing kills the script rather than publishing the
+# declared-only payload that OffsiteMirrorTaskUnverified reads.
+declare -A val=()
+while IFS='|' read -r src sec key value; do
+    [ -n "$sec" ] || continue
+    value="${value#\"}"
+    val["$src|$sec|$key"]="${value%\"}"
 done <<<"$raw"
 
-# The live manifest per task is the one recording the most recent run — not the
-# newest directory. Directory mtime is a property of the file, so a DSM restart or
-# a restore that touches a stale endpoint's cache would promote a months-old
-# manifest into a current coverage claim; lastBkpTime is a property of the backup
-# and is already parsed above. A manifest with no usable lastBkpTime sorts last.
-declare -A task_group=()
-for group in "${!group_task[@]}"; do
-    task="${group_task[$group]}"
-    best="${task_group[$task]:-}"
-    if [ -z "$best" ] || [ "${group_time[$group]:-0}" -gt "${group_time[$best]:-0}" ]; then
-        task_group["$task"]="$group"
-    fi
-done
+# Digits only. A value that is not a number reaches the payload as a malformed
+# sample and drops the whole file from the scrape — TextfileScrapeError's class.
+num() {
+    local v="${val[$1]:-}"
+    if [ -n "${v##*[!0-9]*}" ]; then echo "$v"; fi
+}
 
-declare -A group_of=()
-for task in "${!task_group[@]}"; do
-    group_of["${task_group[$task]}"]="$task"
-done
-
-# Only the keys below are read. bkpAuthUser, which is the storage box account
-# name, is deliberately not among them: it arrives in $raw and dies with it.
-declare -A status=() duration=() folders=()
-while IFS='|' read -r group key value; do
-    [ -n "$group" ] || continue
-    task="${group_of[$group]:-}"
-    [ -n "$task" ] || continue
-    case "$key" in
-        bkpStatus) status["$task"]="$value" ;;
-        lastBkpTotalTime)
-            if [ -n "${value##*[!0-9]*}" ]; then duration["$task"]="$value"; fi
-            ;;
-        # Newline-joined, not space-joined: a share path may contain a space, and
-        # splitting on it would emit two label values that match no declared
-        # folder — a permanent OffsiteMirrorCoverageMissing for data that is in
-        # fact being copied.
-        bkpFolder)
-            if [ -n "$value" ]; then
-                folders["$task"]="${folders[$task]:-}${folders[$task]:+$'\n'}$value"
-            fi
-            ;;
-    esac
-done <<<"$raw"
-
-# Called once per task the manifest cache names, declared in the play or not.
+# Called once per task the configuration names, declared in the play or not.
 # Failure and freshness are properties of what the NAS is actually running, so
 # they must not be gated on the declaration: a task dropped from
 # offsite_mirror_tasks would otherwise stop being watched with nothing saying so.
 # Coverage is the other way round — it is only ever measured against the
 # declaration, which is published unconditionally below.
 emit_task() {
-    local task="$1" group folder ok
+    local sec="$1" task folders folder ok=0 at start end
 
-    group="${task_group[$task]}"
-    ok=0
-    [ "${status[$task]:-}" = success ] && ok=1
+    task="${val[conf|$sec|name]}"
+    [ -n "$task" ] || return 0
+    # ponytail: splits the JSON array on '","' — a folder name holding a quote or
+    # a JSON escape would mis-split; DSM share paths here hold neither.
+    folders="${val[conf|$sec|backup_folders]:-}"
+    folders="${folders#\[\"}"
+    folders="${folders%\"\]}"
+    if [ -n "$folders" ] && [ "$folders" != "[]" ]; then
+        # Newline-joined, not space-joined: a share path may contain a space.
+        while IFS= read -r folder; do
+            echo "offsite_mirror_task_covered{task=\"$task\",folder=\"$folder\"} 1"
+        done <<<"${folders//\",\"/$'\n'}"
+    fi
+
+    # No result yet — a task never run since it was created — is no verdict, so
+    # it publishes no status and a declared one reads as unverified.
+    [ -n "${val[last|$sec|result]:-}" ] || return 0
+    if [ "${val[last|$sec|result]}" = "done" ] && [ "${val[last|$sec|error_code]:-0}" = 0 ]; then
+        ok=1
+    fi
     echo "offsite_mirror_task_status{task=\"$task\"} $ok"
     # Written only for a successful run, so the freshness gauge cannot advance on
     # a failure — the two faults are reported by different rules rather than one
@@ -142,16 +107,14 @@ emit_task() {
     # OffsiteMirrorTaskFailed and publishes no age at all, while a task that has
     # simply stopped running keeps its last success and ages into
     # OffsiteMirrorTaskOverdue.
-    if [ "$ok" = 1 ] && [ -n "${group_time[$group]:-}" ]; then
-        echo "offsite_mirror_task_last_success_timestamp_seconds{task=\"$task\"} ${group_time[$group]}"
+    at="$(num "last|$sec|last_backup_success_time")"
+    if [ "$ok" = 1 ] && [ -n "$at" ]; then
+        echo "offsite_mirror_task_last_success_timestamp_seconds{task=\"$task\"} $at"
     fi
-    if [ -n "${duration[$task]:-}" ]; then
-        echo "offsite_mirror_task_duration_seconds{task=\"$task\"} ${duration[$task]}"
-    fi
-    if [ -n "${folders[$task]:-}" ]; then
-        while IFS= read -r folder; do
-            echo "offsite_mirror_task_covered{task=\"$task\",folder=\"$folder\"} 1"
-        done <<<"${folders[$task]}"
+    start="$(num "last|$sec|start_time")"
+    end="$(num "last|$sec|end_time")"
+    if [ -n "$start" ] && [ -n "$end" ] && [ "$end" -ge "$start" ]; then
+        echo "offsite_mirror_task_duration_seconds{task=\"$task\"} $((end - start))"
     fi
 }
 
@@ -167,7 +130,7 @@ tmp="$(mktemp "$dir/.offsite-mirror.prom.XXXXXX")"
 {
     echo '# HELP offsite_mirror_task_expected A folder this task is declared to cover.'
     echo '# TYPE offsite_mirror_task_expected gauge'
-    echo '# HELP offsite_mirror_task_covered A folder the cached manifest says the task last copied.'
+    echo '# HELP offsite_mirror_task_covered A folder the task is configured to back up.'
     echo '# TYPE offsite_mirror_task_covered gauge'
     echo '# HELP offsite_mirror_task_status Whether the task last reported success (1) or not (0).'
     echo '# TYPE offsite_mirror_task_status gauge'
@@ -178,16 +141,21 @@ tmp="$(mktemp "$dir/.offsite-mirror.prom.XXXXXX")"
     # The declared set, published as series rather than restated in an alert
     # expression: the rules file is static, and a comparison Prometheus can make
     # between two families is one the operator can also see in a graph. It is
-    # published whatever the manifest said, so a declared task the cache knows
-    # nothing about is an expectation with no status behind it, which is what
+    # published whatever the NAS said, so a declared task the NAS knows nothing
+    # about is an expectation with no status behind it, which is what
     # OffsiteMirrorTaskUnverified reads — not a claim that it covers nothing.
 {% for task in offsite_mirror_tasks %}
 {% for folder in task.folders %}
     echo 'offsite_mirror_task_expected{task="{{ task.name }}",folder="{{ folder }}"} 1'
 {% endfor %}
 {% endfor %}
-    for task in "${!task_group[@]}"; do
-        emit_task "$task"
+    for key in "${!val[@]}"; do
+        case "$key" in
+            conf\|*\|name)
+                key="${key#conf|}"
+                emit_task "${key%|name}"
+                ;;
+        esac
     done
 } > "$tmp"
 chmod 0644 "$tmp"

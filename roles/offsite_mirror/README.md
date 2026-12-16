@@ -11,26 +11,29 @@ Both probes share the role's unprivileged SSH identity and pinned `known_hosts`
 against `administratum`, so `/proc/mdstat` monitoring needs no second key or
 DSM setup.
 
-## Hyper Backup manifest probe
+## Hyper Backup probe
 
 Daily (`offsite-mirror.timer` → `offsite-mirror.sh`), one SSH connection reads
-the manifest DSM caches beside each Hyper Backup task
-(`/volume1/@tmp/synobackup_cache/*/synobkpinfo.db`, a world-readable key/value
-SQLite table, opened `mode=ro`) and publishes:
+Hyper Backup's own two files, both world-readable INI rewritten by the package:
+the task configuration (`/usr/syno/etc/packages/HyperBackup/synobackup.conf`) and
+each task's last result (`/volume1/@appdata/HyperBackup/last_result/backup.last`).
+It publishes:
 
 - `offsite_mirror_task_expected{task,folder}` — the declared coverage, from
   `offsite_mirror_tasks`. Published whatever the NAS says, so the coverage rule
   has a left-hand side even for a task the NAS knows nothing about.
-- `offsite_mirror_task_covered{task,folder}` — one series per `bkpFolder` the
-  manifest of the task's most recent run names. The comparison against the family
-  above is `OffsiteMirrorCoverageMissing`.
-- `offsite_mirror_task_status{task}` — 1 iff `bkpStatus` reads `success`.
-  Published for every task the cache names, declared or not: what is failing is a
-  property of the NAS, and gating it on the declaration would let a task dropped
-  from the play stop being watched. Coverage is the other way round.
-- `offsite_mirror_task_last_success_timestamp_seconds{task}` — `lastBkpTime`,
-  written only for a successful run, so the gauge cannot advance on a failure.
-- `offsite_mirror_task_duration_seconds{task}` — `lastBkpTotalTime`.
+- `offsite_mirror_task_covered{task,folder}` — one series per entry in the
+  task's configured `backup_folders`. The comparison against the family above is
+  `OffsiteMirrorCoverageMissing`.
+- `offsite_mirror_task_status{task}` — 1 iff the last result reads `done` with
+  `error_code` 0. Published for every task the configuration names that has run,
+  declared or not — the R2 tasks included: what is failing is a property of the
+  NAS, and gating it on the declaration would let a task dropped from the play
+  stop being watched. Coverage is the other way round.
+- `offsite_mirror_task_last_success_timestamp_seconds{task}` —
+  `last_backup_success_time`, written only for a successful run, so the gauge
+  cannot advance on a failure.
+- `offsite_mirror_task_duration_seconds{task}` — `end_time` − `start_time`.
 
 An `ExecStopPost` hook writes `offsite_mirror_success` /
 `offsite_mirror_last_run_timestamp_seconds` to a separate
@@ -89,9 +92,9 @@ sudo cat /etc/offsite-mirror/id_ed25519.pub
 
 In DSM, add that line to the `jonny` account's `~/.ssh/authorized_keys` on the
 NAS, with `~/.ssh` at `0700` and `authorized_keys` at `0600` — DSM's sshd
-refuses a looser mode silently. The account needs nothing else: the manifest
-cache, its directories and `/proc/mdstat` are world-readable, so neither probe
-needs sudo, share access or a shell beyond running `sh -s`.
+refuses a looser mode silently. The account needs nothing else: both Hyper
+Backup files and `/proc/mdstat` are world-readable, so neither probe needs sudo,
+share access or a shell beyond running `sh -s`.
 
 Verify from `auspex`:
 
@@ -110,29 +113,24 @@ first connection pins the NAS's key and a later change is refused rather than
 followed. Re-pin by deleting `/etc/offsite-mirror/known_hosts`; the role
 recreates it empty and the next run fills it.
 
-## Why the manifest and not the task list
+## Why not the manifest cache
 
-DSM exposes the task's configured folder set only through the Hyper Backup UI and
-its authenticated web API, which would put a DSM credential on `auspex`. The
-manifest is what the last *run* actually copied, which is the stronger claim
-anyway: a folder added to the task but failing to copy shows in the configuration
-and not here.
+The probe used to read the run manifest DSM caches under
+`/volume1/@tmp/synobackup_cache` — what the last run copied rather than what the
+task is configured to copy. DSM refreshes that cache only when something asks it
+for the target's details, and on this NAS that was Active Insight's agent, a few
+minutes after every run. Once Active Insight was uninstalled the cache stopped
+moving while every run still succeeded, and `OffsiteMirrorTaskOverdue` fired on
+backups that were current.
 
-The trap is that DSM keys a cache directory on the backup target, so a changed
-target leaves the previous set behind — six directories for three tasks on this
-NAS, half of them months stale. Taking any matching directory reads one of those
-and reports false freshness. The probe reads every directory and keeps, per task,
-the manifest with the greatest `lastBkpTime` — a property of the backup rather
-than of the file, so a DSM restart or a restore that touched a stale directory
-could not promote it into a current coverage claim. A manifest with no usable
-`lastBkpTime` sorts last. The task name comes out of the manifest rather than off
-the directory, whose suffix is frozen at task creation and need not match it
-(`photos-backup`'s directory still ends `photos-backups`).
+The configured folder set loses little: the five-week gap this role exists for
+was a folder missing from the task's configuration, which this still sees, and a
+configured folder that fails to copy fails the run, which the last result reports.
 
-Neither the storage box account name nor the endpoint appears in this repo. Both
-are in those directory names and in the manifest's `bkpAuthUser`, which is read
-into a shell variable and never copied into a metric; the role's molecule
-scenario asserts it does not reach the payload.
+The configuration also holds every target's credentials. `awk` on the NAS passes
+on only `name` and `backup_folders` from `[task_N]` sections, so nothing from a
+target's section reaches `auspex`; the role's molecule scenario asserts it does
+not reach the payload.
 
 ## Variables
 
@@ -143,8 +141,8 @@ scenario asserts it does not reach the payload.
 `offsite_mirror_oncalendar`, `offsite_mirror_raid_oncalendar`,
 `offsite_mirror_script`, `offsite_mirror_metric_script`,
 `offsite_mirror_raid_script`, `offsite_mirror_raid_metric_script`.
-`vars/main.yml` holds DSM's own paths (`/volume1/@tmp/synobackup_cache`,
-`/usr/bin/sqlite3`, `/proc/mdstat`).
+`vars/main.yml` holds DSM's own paths (the two Hyper Backup files and
+`/proc/mdstat`).
 
 `offsite_mirror_tasks` and `offsite_mirror_raid_arrays` are empty by default and
 rejected at converge: both are declarations the alert rules measure the NAS
@@ -155,8 +153,8 @@ if Bay 4 is populated.
 ## Alerts
 
 - `prometheus` `backups` group: `OffsiteMirrorCoverageMissing` (a declared repo
-  absent from a manifest that was read), `OffsiteMirrorTaskUnverified` (no
-  manifest for a declared task — its `absent()` companion),
+  absent from a task that has run), `OffsiteMirrorTaskUnverified` (no result for
+  a declared task — its `absent()` companion),
   `OffsiteMirrorTaskFailed`, `OffsiteMirrorTaskOverdue`, and the
   `OffsiteMirrorProbeFailed` / `OffsiteMirrorProbeOverdue` pair for the probe
   itself.
