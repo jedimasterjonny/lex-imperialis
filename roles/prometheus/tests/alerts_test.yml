@@ -1700,8 +1700,8 @@ tests:
   # the NAS task's name. The first case is the fault the whole family exists for and
   # the only one no notification on the NAS can raise: a task still reporting success
   # while a repo has quietly fallen out of it. Two families, declared and observed,
-  # are compared — so the case also pins that a task whose manifest names everything
-  # it should raises nothing.
+  # are compared — so the case also pins that a task configured with everything it
+  # should raises nothing.
   - interval: 5m
     name: a repo dropped from an off-site mirror task alerts while a complete task does not
     input_series:
@@ -1733,9 +1733,9 @@ tests:
               summary: "the home-backup off-site mirror no longer covers /astropath/rogue-trader-home-backup"
               description: >-
                 /astropath/rogue-trader-home-backup is declared as covered by the
-                home-backup Hyper Backup task but is absent from the manifest its last
-                run wrote — that data has no off-site copy, and the task is still
-                reporting success.
+                home-backup Hyper Backup task but is absent from the folders the task
+                is configured to back up — that data has no off-site copy, and the task
+                is still reporting success.
       - eval_time: 55m
         alertname: OffsiteMirrorCoverageMissing
         exp_alerts: []
@@ -1749,13 +1749,13 @@ tests:
         alertname: OffsiteMirrorTaskFailed
         exp_alerts: []
 
-  # The absent() companion. A task the probe found no manifest for publishes no
+  # The absent() companion. A task the probe found no result for publishes no
   # status at all, which every other rule in the family matches an empty vector on —
   # the trap ScheduledJobMetricMissing exists for, one layer further out. The second
   # assertion is the gate on OffsiteMirrorCoverageMissing: without it this one fault
   # would raise a coverage alert per declared folder as well.
   - interval: 5m
-    name: a task with no cached manifest alerts as unverified and raises no coverage alert
+    name: a task with no last result alerts as unverified and raises no coverage alert
     input_series:
       - series: 'offsite_mirror_task_expected{job="node",instance="auspex:9100",task="photos-backup",folder="/scriptorum/photos"}'
         values: "1x20"
@@ -1770,7 +1770,7 @@ tests:
             exp_annotations:
               summary: "the photos-backup off-site mirror cannot be verified"
               description: >-
-                No cached manifest on the NAS names the photos-backup Hyper Backup task,
+                The NAS has no last result for a Hyper Backup task named photos-backup,
                 so neither its coverage nor its last run can be checked from here.
       - eval_time: 1h5m
         alertname: OffsiteMirrorCoverageMissing
@@ -1850,7 +1850,7 @@ tests:
             exp_annotations:
               summary: "the off-site mirror probe failed on auspex:9100"
               description: >-
-                auspex:9100 could not read the NAS's Hyper Backup manifest cache on two
+                auspex:9100 could not read the NAS's Hyper Backup task state on two
                 consecutive days, so the coverage and freshness rules above are
                 evaluating the last payload it managed to write, however old.
       - eval_time: 24h
@@ -1899,14 +1899,13 @@ tests:
               instance: auspex:9100
             exp_annotations:
               summary: "the off-site mirror probe is overdue on auspex:9100"
-              description: "auspex:9100 has not read the NAS's Hyper Backup manifest cache in over 2 days."
+              description: "auspex:9100 has not read the NAS's Hyper Backup task state in over 2 days."
       - eval_time: 55m
         alertname: OffsiteMirrorProbeOverdue
         exp_alerts: []
 
-  # The R2 copy's own family. DSM's cloud manifest carries no task name, status or
-  # last-run time, so none of the rules above can see this destination at all —
-  # these read the bucket the probe listed instead. The first case is the one the
+  # The R2 copy's own family. The rules above see the R2 tasks' runs as DSM records
+  # them; these read the bucket the probe listed instead. The first case is the one the
   # family exists for: a declared container the bucket does not hold, checked
   # alongside a populated one so it also pins that a healthy container is silent.
   - interval: 5m

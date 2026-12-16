@@ -507,8 +507,9 @@ groups:
       # home task for five weeks that way, and nothing in this file could have said
       # so.
       #
-      # The covered set is observable only in the manifest DSM caches beside each
-      # task, which the offsite_mirror probe on auspex reads and republishes. Every
+      # The covered set is observable only in each task's Hyper Backup
+      # configuration, which the offsite_mirror probe on auspex reads and
+      # republishes beside the task's last result. Every
       # series below therefore carries auspex's instance label and the NAS task's
       # name: the probe runs there, and the NAS runs no exporter of its own.
       #
@@ -516,11 +517,11 @@ groups:
       # a literal here — this file is static and ships as data, so the set the play
       # declares could not otherwise reach it.
       #
-      # Gated on the task having been read at all. Without that gate a task whose
-      # manifest is missing entirely would raise one of these per declared folder
-      # on top of OffsiteMirrorTaskUnverified below — two alertnames, and so two
-      # pages, for one fault. This rule means "a folder is missing from a manifest
-      # that was read"; a manifest that is not there at all is the next rule's.
+      # Gated on the task having a result at all. Without that gate a task with
+      # none would raise one of these per declared folder on top of
+      # OffsiteMirrorTaskUnverified below — two alertnames, and so two pages, for
+      # one fault. This rule means "a folder is missing from a task that has run";
+      # a task with no result is the next rule's.
       - alert: OffsiteMirrorCoverageMissing
         expr: >-
           (offsite_mirror_task_expected unless on (instance, task, folder) offsite_mirror_task_covered)
@@ -532,16 +533,16 @@ groups:
           summary: "the {{ $labels.task }} off-site mirror no longer covers {{ $labels.folder }}"
           description: >-
             {{ $labels.folder }} is declared as covered by the {{ $labels.task }} Hyper
-            Backup task but is absent from the manifest its last run wrote — that data
-            has no off-site copy, and the task is still reporting success.
+            Backup task but is absent from the folders the task is configured to back
+            up — that data has no off-site copy, and the task is still reporting
+            success.
       # The absent() companion, in the shape ScheduledJobMetricMissing uses: the
       # declared set is itself a published family, so a task the probe found no
-      # manifest for shows as an expectation with no status behind it. Nothing else
-      # would say so — every other rule here keys on a series the manifest
-      # produces, and a task deleted, retargeted or never run against the current
-      # target produces none of them. A warning, not a critical: this is the loss
-      # of the check, not evidence of a failed backup, and DSM clearing its cache
-      # on a reboot reads the same way until the task's next weekly run.
+      # result for shows as an expectation with no status behind it. Nothing else
+      # would say so — every other rule here keys on a series the result produces,
+      # and a task deleted, renamed or never run produces none of them. A warning,
+      # not a critical: this is the loss of the check, not evidence of a failed
+      # backup.
       - alert: OffsiteMirrorTaskUnverified
         expr: group by (instance, task) (offsite_mirror_task_expected) unless on (instance, task) offsite_mirror_task_status
         for: 1h
@@ -550,9 +551,9 @@ groups:
         annotations:
           summary: "the {{ $labels.task }} off-site mirror cannot be verified"
           description: >-
-            No cached manifest on the NAS names the {{ $labels.task }} Hyper Backup
-            task, so neither its coverage nor its last run can be checked from here.
-      # This and the rule below read every task the manifest cache names, declared
+            The NAS has no last result for a Hyper Backup task named {{ $labels.task }},
+            so neither its coverage nor its last run can be checked from here.
+      # This and the rule below read every task the NAS's configuration names, declared
       # or not: what is failing or stalled is a property of what the NAS is
       # running, and gating it on the declaration would let a task quietly dropped
       # from the play stop being watched. Coverage above is the other way round —
@@ -567,7 +568,7 @@ groups:
           description: >-
             The last run of the {{ $labels.task }} Hyper Backup task did not report
             success — the off-site copy it maintains is no longer advancing.
-      # All three tasks are weekly, so a healthy run caps the gauge at ~7 days old;
+      # Every task is weekly, so a healthy run caps the gauge at ~7 days old;
       # 8 gives a day's grace, as the two rules above it do. The gauge is written
       # only for a successful run, so this rule and the one above partition the
       # fault rather than one decaying into the other: a task DSM records as
@@ -600,8 +601,8 @@ groups:
         annotations:
           summary: "the off-site mirror probe failed on {{ $labels.instance }}"
           description: >-
-            {{ $labels.instance }} could not read the NAS's Hyper Backup manifest cache
-            on two consecutive days, so the coverage and freshness rules above are
+            {{ $labels.instance }} could not read the NAS's Hyper Backup task state on
+            two consecutive days, so the coverage and freshness rules above are
             evaluating the last payload it managed to write, however old.
       # The daily timer caps a healthy run at ~1 day old; 2 gives a day's grace
       # before flagging a probe that stopped firing.
@@ -612,14 +613,13 @@ groups:
           severity: warning
         annotations:
           summary: "the off-site mirror probe is overdue on {{ $labels.instance }}"
-          description: "{{ $labels.instance }} has not read the NAS's Hyper Backup manifest cache in over 2 days."
-      # The R2 copy gets its own rules because the four task rules above cannot
-      # reach it: DSM's manifest for a cloud Hyper Backup target carries no task
-      # name, status, last-run time or folder list, which is what each of them
-      # reads. The r2_mirror probe reads the bucket itself instead, so these read
-      # presence, freshness and stranded uploads — what a destination can answer
-      # for. The two probe rules below are a second probe's own outcome, not a
-      # replacement for anything. Rationale in full: roles/r2_mirror/README.md.
+          description: "{{ $labels.instance }} has not read the NAS's Hyper Backup task state in over 2 days."
+      # The R2 copy also gets rules of its own. The task rules above see the R2
+      # tasks' runs as DSM records them; the r2_mirror probe reads the bucket
+      # itself, so these read presence, freshness and stranded uploads — what
+      # only the destination can answer for. The two probe rules below are a
+      # second probe's own outcome, not a replacement for anything. Rationale in
+      # full: roles/r2_mirror/README.md.
       #
       # Scoped to the declared set rather than written as `bytes == 0`, so a prefix
       # the probe finds but the play never declared — one holding nothing but a
