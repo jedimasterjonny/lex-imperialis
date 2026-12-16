@@ -70,7 +70,7 @@ arr_apps:
     healthcheck:
       cmd: curl -fsS http://127.0.0.1:8989/ping
   lidarr:
-    image: lscr.io/linuxserver/lidarr:3.1.6@sha256:d5d36bde027db0f0a220998405133b91f2e0bb72126a581677457c05a251d6e4
+    image: lscr.io/linuxserver/lidarr:3.1.6@sha256:840da67c4cb3994238e3d05002851a0ff8f311eb0a37e622720b1e909ee987c9
     uid: 1037
     caps: [CHOWN, KILL, SETGID, SETUID]
     port: 8686
@@ -79,7 +79,7 @@ arr_apps:
     healthcheck:
       cmd: curl -fsS http://127.0.0.1:8686/ping
   prowlarr:
-    image: lscr.io/linuxserver/prowlarr:3.1.0@sha256:425932f2e287921add8ce5378730de5120e4375f697006d948f1cd6abc209f67
+    image: lscr.io/linuxserver/prowlarr:3.1.0@sha256:1aa1afd6c10534389d0659d61108d9a5a983dff0e7e03e39c93b53a64c2df0e0
     uid: 3004
     caps: [CHOWN, KILL, SETGID, SETUID]
     port: 9696
@@ -184,7 +184,7 @@ arr_apps:
   # Shares the wireguard netns, so every peer connection rides the tunnel;
   # caddy reaches the webui at the wireguard container's transmission alias.
   transmission:
-    image: lscr.io/linuxserver/transmission:4.1.5@sha256:2e289aa3cfd2608ddb8678175008e62872d6dae9c6ad73c98e70340a22882bbe
+    image: lscr.io/linuxserver/transmission:4.1.5@sha256:1e4550fd5a2ad828a77b80f7ebdebf1d28d1b442f6047a9dd4c307e4a3666a2a
     uid: 1041
     caps: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
     port: 9091
