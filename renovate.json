@@ -11,13 +11,17 @@
   ],
   "description": [
     "minimumReleaseAge holds a version bump for 3 days. Automerge reaches root-equivalent containers and arbites applies a merge within ~15 min, so an unheld bump could be live in one cycle with nobody in the loop.",
-    "internalChecksFilter is strict, so a too-young version opens no PR at all. vulnerabilityAlerts (renovate's own defaults, not configured here) clears minimumReleaseAge with prCreation immediate, so an OSV fix still lands at once. Digest updates and container images are exempt — see the rules below.",
+    "internalChecksFilter is strict, so a too-young version opens no PR at all. vulnerabilityAlerts clears minimumReleaseAge with prCreation immediate so an OSV fix opens at once, while disabling automerge and adding the review label so it does not land unreviewed. Digest updates and container images are exempt — see the rules below.",
     "No global automergeSchedule: an automerged bump lands as soon as it is green, at any hour. Landing no longer forces an open operator branch to rebase, main's ruleset having gone loose; .github/workflows/README.md covers what that trades away.",
     "Squash merging must stay off in the repository settings, not only in main's ruleset: renovate takes its automerge method from the repo settings — squash first where allowed, then merge — and never reads the ruleset, so with squash on GitHub rejects every enablePullRequestAutoMerge call. Automerge then degrades rather than stops, falling back to renovate merging inside its own run: one PR per run, and only in a run that clears any schedule. That reads as a backlog, not a fault. Rebase merging is off for the repo's merge-commit convention, not for this."
   ],
   "semanticCommits": "enabled",
   "timezone": "Europe/London",
   "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "automerge": false,
+    "addLabels": ["review"]
+  },
   "minimumReleaseAge": "3 days",
   "customManagers": [
     {
@@ -74,7 +78,7 @@
     },
     {
       "customType": "regex",
-      "description": "OpenTofu for both workflows' setup-opentofu; the workstation takes the zypper package instead. One depName, so both bump together; terraform.yml's destructive-plan gate guards the apply a bump fires, so minor/patch automerge.",
+      "description": "OpenTofu for both workflows' setup-opentofu; the workstation takes the zypper package instead. One depName, so both bump together; held off automerge below.",
       "managerFilePatterns": ["/^\\.github/workflows/(lint|terraform)\\.yml$/"],
       "matchStrings": ["tofu_version:\\s*\"(?<currentValue>[^\"]+)\""],
       "depNameTemplate": "opentofu/opentofu",
@@ -158,10 +162,25 @@
       "addLabels": ["review"]
     },
     {
-      "description": "No unattended bump where a compromised image reads the host or fronts the internet. cadvisor runs as root with a read-only bind of the whole host filesystem; caddy terminates TLS for the public sites, holds the Cloudflare API token, and alone publishes 80/443. node_exporter is deliberately absent: it mounts the host D-Bus system bus, but runs as an unprivileged uid systemd refuses StartTransientUnit, and its molecule verify asserts that user. Must stay after the pinDigest rule — later rules win, and flatten reapplies packageRules after the update-type presets, so this has the last word.",
+      "description": "No unattended bump where a compromised image reads the host or fronts the internet. cadvisor runs as root with a read-only bind of the whole host filesystem; caddy terminates TLS for the public sites, holds the Cloudflare API token, and alone publishes 80/443; node-exporter reads host telemetry and mounts the host D-Bus system bus. Must stay after the pinDigest rule — later rules win, and flatten reapplies packageRules after the update-type presets, so this has the last word.",
       "matchPackageNames": [
         "ghcr.io/google/cadvisor",
-        "ghcr.io/caddybuilds/caddy-cloudflare"
+        "ghcr.io/caddybuilds/caddy-cloudflare",
+        "quay.io/prometheus/node-exporter"
+      ],
+      "automerge": false,
+      "addLabels": ["review"]
+    },
+    {
+      "description": "Require human review on monitoring, dashboard, and secret-holding images.",
+      "matchPackageNames": [
+        "ghcr.io/unpoller/unpoller",
+        "ghcr.io/gethomepage/homepage",
+        "docker.io/prom/prometheus",
+        "docker.io/prom/alertmanager",
+        "docker.io/prom/blackbox-exporter",
+        "docker.io/grafana/grafana",
+        "docker.io/louislam/uptime-kuma"
       ],
       "automerge": false,
       "addLabels": ["review"]
@@ -189,12 +208,31 @@
       "addLabels": ["review"]
     },
     {
-      "description": "Require human review on actions handling GCP WIF credentials, contents:write App tokens, or CLAUDE_OAUTH_TOKEN.",
+      "description": "Require human review on actions handling credentials or tokens, checking out code, managing caches, or installing build/deploy toolchains.",
       "matchManagers": ["github-actions"],
       "matchPackageNames": [
         "google-github-actions/auth",
         "actions/create-github-app-token",
-        "anthropics/claude-code-action"
+        "anthropics/claude-code-action",
+        "actions/checkout",
+        "opentofu/setup-opentofu",
+        "actions/setup-go",
+        "peaceiris/actions-hugo",
+        "actions/setup-python",
+        "astral-sh/setup-uv",
+        "actions/cache"
+      ],
+      "automerge": false,
+      "addLabels": ["review"]
+    },
+    {
+      "description": "Require human review on CI and workstation CLI binaries and MCP servers.",
+      "matchPackageNames": [
+        "firebase-tools",
+        "terraform-linters/tflint",
+        "@ansible/ansible-mcp-server",
+        "opentofu/opentofu",
+        "gohugoio/hugo"
       ],
       "automerge": false,
       "addLabels": ["review"]
@@ -216,7 +254,7 @@
       "allowedVersions": "<8"
     },
     {
-      "description": "Grouped so a batch of image bumps merges and applies once rather than per image. plex and wireguard opt out below. Matched by file: the role's vars hold nothing else renovate manages, so a new container joins without a rule change.",
+      "description": "Grouped so a batch of image bumps merges and applies once rather than per image. plex, wireguard, flaresolverr and recyclarr opt out below. Matched by file: the role's vars hold nothing else renovate manages, so a new container joins without a rule change.",
       "matchFileNames": ["roles/arr/vars/main.yml"],
       "groupName": "arr containers"
     },
@@ -231,6 +269,26 @@
       "description": "Holds NET_ADMIN, VPN config, and root /custom-cont-init.d/10-killswitch, and owns the shared arr netns (PartOf bounces the joiners). groupName null pulls it out of arr containers so it never automerges with the media apps.",
       "matchPackageNames": ["lscr.io/linuxserver/wireguard"],
       "groupName": null,
+      "automerge": false,
+      "addLabels": ["review"]
+    },
+    {
+      "description": "Runs an unauthenticated headless-browser fetcher as its own image user inside the wireguard netns. groupName null pulls it out of arr containers so it neither automerges with nor blocks the media apps.",
+      "matchPackageNames": ["ghcr.io/flaresolverr/flaresolverr"],
+      "groupName": null,
+      "automerge": false,
+      "addLabels": ["review"]
+    },
+    {
+      "description": "Holds Servarr API keys in its mounted secrets.yml. groupName null pulls it out of arr containers so it neither automerges with nor blocks the media apps.",
+      "matchPackageNames": ["ghcr.io/recyclarr/recyclarr"],
+      "groupName": null,
+      "automerge": false,
+      "addLabels": ["review"]
+    },
+    {
+      "description": "Require human review on Terraform/OpenTofu provider bumps; terraform.yml applies merges to main against live infra.",
+      "matchDatasources": ["terraform-provider"],
       "automerge": false,
       "addLabels": ["review"]
     },
