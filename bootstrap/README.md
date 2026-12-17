@@ -17,7 +17,8 @@ curl -fsSL https://raw.githubusercontent.com/jedimasterjonny/lex-imperialis/main
 Installs the minimum for the control host to connect — the key-only,
 NOPASSWD-sudo `ansible` account (seeded with the two fleet admin keys, inlined
 from `common_ansible_authorized_keys` rather than fetched from GitHub) and
-sshd. Both lockout-risk inputs are validated before they land (`visudo -cf`,
+sshd (with `/etc/ssh/sshd_config.d/00-bootstrap.conf` disabling password auth
+and root login before `sshd` starts). Both lockout-risk inputs are validated before they land (`visudo -cf`,
 `ssh-keygen -lf`), so a bad sudoers policy or a mangled key aborts rather
 than locking out the host. Everything past "Ansible can log in and escalate" is
 the `common` role.
@@ -116,7 +117,7 @@ rest; read it rather than this.
 
 It ends by retiring its own provisioners: the last `runcmd` entries purge
 `cloud-init`, `rpi-cloud-init-mods` and `systemd-timesyncd` — chrony's rival —
-and drop the sshd drop-in the run wrote, so a converged auspex carries no trace
+and drop the sshd and apt drop-ins the run wrote, so a converged auspex carries no trace
 of first boot. Verified against trixie's package before writing: cloud-init's
 prerm stops no unit, so the purge cannot kill the run that issues it.
 

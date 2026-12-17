@@ -50,6 +50,7 @@
         type: snapshot
         label_selector: "{{ rogue_trader_image_selector }}"
       register: rogue_trader_images
+      no_log: true
 
     # Checked before it is used, because the failure it prevents is unreadable:
     # with nothing selected, the id above is a `max` over an empty sequence, and

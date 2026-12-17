@@ -42,6 +42,15 @@ ssh-keygen -lf "$tmp" >/dev/null
 install -d -o ansible -g ansible -m 0700 /home/ansible/.ssh
 install -o ansible -g ansible -m 0600 "$tmp" /home/ansible/.ssh/authorized_keys
 
+# Disable password and root SSH logins before sshd ever starts listening.
+cat >"$tmp" <<'SSHD'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+SSHD
+install -d -o root -g root -m 0755 /etc/ssh/sshd_config.d
+install -o root -g root -m 0644 "$tmp" /etc/ssh/sshd_config.d/00-bootstrap.conf
+
 systemctl enable --now sshd.service
 
 echo
