@@ -1,5 +1,5 @@
 #!/bin/sh
-# Load an nftables egress kill-switch inside the wireguard container before
+# Load an nftables kill-switch inside the wireguard container before
 # svc-wireguard brings wg0 up. Blocks all non-tunnel IPv4/IPv6 egress over the
 # container bridge if wg-quick fails on boot or wg0 is later torn down, while
 # permitting:
@@ -12,9 +12,11 @@
 #   - WireGuard's own fwmark-tagged UDP packets (surviving arr-wireguard-refresh
 #     endpoint re-points across rotating pools without allowing unmarked leaks)
 #
-# Also seals FlareSolverr's unauthenticated TCP/8191 on the input hook for
-# non-loopback traffic (defence in depth beside HOST=127.0.0.1) so prowlarr
-# keeps reaching 127.0.0.1:8191 while nothing on caddy.network or wg0 can.
+# Also enforces default-drop on the input hook, permitting only loopback (lo),
+# established/related replies, and the proxied joiner ports (radarr 7878,
+# lidarr 8686, sonarr 8989, transmission 9091, prowlarr 9696) from the bridge
+# subnet — blocking all unsolicited inbound traffic on wg0 and keeping
+# FlareSolverr's unauthenticated TCP/8191 loopback-only beside HOST=127.0.0.1.
 #
 # Uses its own `inet killswitch` table so wg-quick up/down (which manages only
 # `wg-quick-wg0`) never removes it. Fails closed if the bridge route cannot be
@@ -77,7 +79,7 @@ route=$(ip -4 route show scope link | awk -v wg="$wg_iface" '
 subnet=${route%% *}
 iface=${route#* }
 
-input_drop_rule=""
+input_allow_rule=""
 dns_drop_rule=""
 subnet_rule=""
 wg_rule=""
@@ -85,20 +87,18 @@ case "$iface" in
     '' | *[!a-zA-Z0-9._-]*) iface="" ;;
 esac
 case "$subnet" in
-    '' | *[!0-9./]*) subnet="" ;;
-    */*) ;;
+    '' | *[!0-9./]* | */*/* | /* | */) subnet="" ;;
+    *.*.*.*/*) ;;
     *) subnet="" ;;
 esac
 
 if [ -n "$iface" ]; then
-    input_drop_rule="        iifname \"${iface}\" tcp dport 8191 drop"
     wg_rule="        oifname \"${iface}\" meta l4proto udp meta mark ${fwmark} accept"
     if [ -n "$subnet" ]; then
+        input_allow_rule="        iifname \"${iface}\" ip saddr ${subnet} tcp dport { 7878, 8686, 8989, 9091, 9696 } accept"
         dns_drop_rule="        oifname \"${iface}\" ip daddr ${subnet} meta l4proto { tcp, udp } th dport 53 meta skuid != 0 drop"
         subnet_rule="        oifname \"${iface}\" ip daddr ${subnet} accept"
     fi
-else
-    input_drop_rule="        tcp dport 8191 drop"
 fi
 
 # Atomic create-or-replace in a single nft transaction.
@@ -107,10 +107,10 @@ table inet killswitch
 delete table inet killswitch
 table inet killswitch {
     chain input {
-        type filter hook input priority filter; policy accept;
+        type filter hook input priority filter; policy drop;
         iifname "lo" accept
-${input_drop_rule}
-        iifname "${wg_iface}" tcp dport 8191 drop
+        ct state established,related accept
+${input_allow_rule}
     }
     chain output {
         type filter hook output priority filter; policy drop;

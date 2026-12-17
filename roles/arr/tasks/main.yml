@@ -92,6 +92,7 @@
         group: root
         mode: "0600"
       when: arr_wireguard_conf | length == 0 and arr_wireguard_blackhole.rc != 0
+      no_log: true
       register: arr_wireguard_blackhole_file
       notify: Restart the arr app containers
 

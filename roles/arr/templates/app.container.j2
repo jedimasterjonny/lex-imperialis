@@ -1,6 +1,6 @@
 {% set arr_lsio = item.value.image.startswith('lscr.io/') %}
 {% set arr_app_gid = arr_gid if item.key in arr_media_access else item.value.uid | default('') %}
-{% set arr_data_suffix = ':ro,noexec,nosuid,nodev' if arr_media_access[item.key] | default('rw') == 'ro' else '' %}
+{% set arr_data_suffix = ':ro,noexec,nosuid,nodev' if arr_media_access[item.key] | default('rw') == 'ro' else ':noexec,nosuid,nodev' %}
 {% set arr_app_api_key = arr_api_keys.get(item.key, '') %}
 [Unit]
 Description={{ item.key | capitalize }}
