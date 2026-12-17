@@ -31,7 +31,7 @@
     # NetworkManager never snaps it back into public (where https lives).
     wireguard_client_zone: wireguard
     # podman_backup writes to the xenos share; mount it from the NAS. No arr
-    # stack here, so scriptorum stays unmounted. The backup runs as root, which
+    # stack here, so arr-data stays unmounted. The backup runs as root, which
     # the NAS squashes to the admin uid its xenos ACL grants.
     # Adding a share here also needs its mount point added to packer/ and the
     # image rebuilt — roles/nfs cannot create one on MicroOS's read-only root,

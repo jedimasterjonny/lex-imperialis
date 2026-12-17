@@ -405,7 +405,7 @@ Tumbleweed; media stack in a WireGuard netns; caddy publishes.
   session until it ends, so an orphaned session holds gigabytes there.
 
 - **Also check:** WireGuard health kills, the beets jobs, recyclarr's sync,
-  and whether anything is actually being acquired (scriptorum free space,
+  and whether anything is actually being acquired (arr-data free space,
   grabs).
 
 ### auspex
