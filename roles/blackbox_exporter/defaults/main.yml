@@ -16,6 +16,14 @@ blackbox_exporter_modules:
     http:
       follow_redirects: true
       preferred_ip_protocol: ip4
+  # Same as http_2xx, but refuses redirects so an external target cannot bounce
+  # this host-networked prober onto internal addresses.
+  http_2xx_no_redirect:
+    prober: http
+    timeout: 5s
+    http:
+      follow_redirects: false
+      preferred_ip_protocol: ip4
   # For a service whose endpoint is auth-walled and so answers 401, not 200: the
   # 401 is itself proof the daemon is up and serving, which is all the probe needs
   # to establish. Accepting it keeps the service's credentials out of the exporter
