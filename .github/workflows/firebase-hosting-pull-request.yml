@@ -31,6 +31,7 @@ jobs:
     # off the skipped needs. (This workflow only ever runs on a PR.)
     if: ${{ github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       site: ${{ steps.set.outputs.site }}
     steps:
@@ -38,9 +39,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      # Build only when the diff touches jonnyoc-site/, the CSP checker, or this
-      # workflow; otherwise the build skips and site-gate still reports green, so
+      # Build only when the diff touches jonnyoc-site/, the CSP checker, or either
+      # firebase-hosting workflow; otherwise the build skips and site-gate still reports green, so
       # a non-site PR is never blocked on a check that never runs. Unlike
       # terraform's discover, *.md is not dropped — the site's content is
       # markdown, and a post that breaks the build must be caught. git diff on
@@ -55,7 +57,7 @@ jobs:
           set -euo pipefail
           changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
           if printf '%s\n' "$changed" \
-            | grep -qE -e '^jonnyoc-site/' -e '^bin/check-csp-hashes\.py$' -e '^\.github/workflows/firebase-hosting-pull-request\.yml$'; then
+            | grep -qE -e '^jonnyoc-site/' -e '^bin/check-csp-hashes\.py$' -e '^\.github/workflows/firebase-hosting-(merge|pull-request)\.yml$'; then
             site=true
           else
             site=false
@@ -68,12 +70,15 @@ jobs:
     needs: discover
     if: needs.discover.outputs.site == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ./jonnyoc-site
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -114,6 +119,7 @@ jobs:
     if: always()
     needs: [discover, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Fail if the build failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

@@ -58,6 +58,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB sandboxes every Bash call with
       # bubblewrap and socat, neither of which the runner image carries. Without
@@ -101,7 +103,11 @@ jobs:
           # README for why each is.
           claude_args: >-
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh release view:*),Bash(gh release list:*)"
-            --disallowedTools "Bash(git:*),Bash(gh api:*),Bash(gh pr merge:*),Bash(gh pr review:*),Bash(curl:*),Bash(wget:*),WebFetch,WebSearch"
+            --disallowedTools "${{ format('{0},{1},{2},{3}',
+            'Bash(git:*),Bash(gh api:*),Bash(gh auth:*),Bash(gh issue:*),Bash(gh repo:*),Bash(gh extension:*)',
+            'Bash(gh pr merge:*),Bash(gh pr review:*),Bash(gh pr edit:*),Bash(gh pr create:*),Bash(gh pr close:*),Bash(gh pr ready:*)',
+            'Bash(gh release create:*),Bash(gh release delete:*),Bash(gh release upload:*),Bash(gh release edit:*)',
+            'Bash(curl:*),Bash(wget:*),WebFetch,WebSearch') }}"
             --append-system-prompt "A label routed this pull request here
             deliberately: review it even though it is automated and even if the
             diff looks trivial. For a dependency bump the change under review
@@ -155,6 +161,7 @@ jobs:
       && needs.review.result != 'skipped'
       && github.event.pull_request.user.login != github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       pull-requests: write
     steps:
@@ -180,6 +187,7 @@ jobs:
     # the ambiguity is the same on the owner's own labelled PRs.
     if: ${{ !cancelled() && needs.review.outputs.conclusion == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       pull-requests: write
     steps:

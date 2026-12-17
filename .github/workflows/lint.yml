@@ -19,9 +19,12 @@ jobs:
   pre-commit:
     name: pre-commit
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up the dev venv
         uses: ./.github/actions/venv
@@ -123,6 +126,7 @@ jobs:
   secret-scan:
     name: secret-scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # gitleaks walks git history, so the default shallow checkout would scan
       # only the tip: a secret added and later deleted within a branch stays in
@@ -131,6 +135,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # The pre-commit gitleaks hook scans the staged index (--staged); on CI's
       # fresh checkout nothing is staged, so it scans zero bytes and passes

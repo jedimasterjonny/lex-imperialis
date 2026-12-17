@@ -57,6 +57,7 @@ jobs:
     # (push/schedule/dispatch) carry no draft flag, so they run.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       terraform: ${{ steps.set.outputs.terraform }}
     steps:
@@ -64,6 +65,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # Only a PR needs filtering: push is paths-gated to terraform changes and
       # schedule/dispatch always plan. For a PR, plan only when the diff touches
@@ -129,6 +131,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
@@ -291,6 +295,7 @@ jobs:
     if: always()
     needs: [discover, plan]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Fail if the plan failed, was cancelled, or was skipped in scope
         if: >-

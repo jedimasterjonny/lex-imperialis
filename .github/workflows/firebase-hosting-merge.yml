@@ -27,6 +27,7 @@ jobs:
   build_and_deploy:
     name: build and deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       FIREBASE_TOOLS: firebase-tools@15.39.0
     defaults:
@@ -35,6 +36,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Hugo Modules resolve the theme via Go; pin it rather than use the runner's
       # ambient Go. Both paths are relative to the workspace root; the module go.sum
