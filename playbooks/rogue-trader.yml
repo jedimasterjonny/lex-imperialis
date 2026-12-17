@@ -52,11 +52,12 @@
       - name: astropath
         server: 192.168.1.225
         export: /volume2/xenos
-    # caddy + wordpress serve emmasedit.com (apex + www) publicly, on the
-    # fleet-wide caddy_cloudflare_api_token — it covers this zone as well as
-    # solar's, so there is nothing to override here. No internal services run, so
-    # the wildcard vhost is off; caddy issues the cert over DNS-01, so it is in
-    # place before the DNS flip.
+    # caddy + wordpress serve emmasedit.com (apex + www) publicly, on its own
+    # single-zone Cloudflare token (Zone:Read, DNS:Edit) so a compromise here
+    # cannot touch jonnyoc.uk. No internal services run, so the wildcard vhost
+    # is off; caddy issues the cert over DNS-01, so it is in place before the
+    # DNS flip.
+    caddy_cloudflare_api_token: "{{ rogue_trader_cloudflare_api_token }}"
     caddy_wildcard: false
     wordpress_domains:
       - emmasedit.com

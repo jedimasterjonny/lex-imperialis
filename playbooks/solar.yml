@@ -111,6 +111,10 @@
     # exposed on solar's podman container networks.
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
     cadvisor_listen_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
+    # Single-zone Cloudflare token scoped to jonnyoc.uk (Zone:Read, DNS:Edit),
+    # separate from rogue-trader's token so a compromise here cannot touch
+    # emmasedit.com.
+    caddy_cloudflare_api_token: "{{ solar_cloudflare_api_token }}"
     # Services on other hosts fronted by caddy for the fleet's wildcard cert.
     # Uptime Kuma runs on auspex over plain HTTP on the LAN and has a login, so
     # this puts it behind HTTPS.
