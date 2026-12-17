@@ -202,3 +202,23 @@
           - "'no-new-privileges' in (caddy.HostConfig.SecurityOpt | default([], true))"
         fail_msg: "caddy's capability or no-new-privileges posture has regressed"
         quiet: true
+
+    - name: Inspect the caddy podman network
+      ansible.builtin.command: podman network inspect caddy
+      become: true
+      register: caddy_net_inspect
+      changed_when: false
+
+    - name: Caddy pins its network subnet and default published ports
+      vars:
+        caddy_net: "{{ caddy_net_inspect.stdout | from_json | first }}"
+        caddy: "{{ caddy_inspect.stdout | from_json | first }}"
+      ansible.builtin.assert:
+        that:
+          - caddy_net.subnets[0].subnet == '10.89.0.0/24'
+          - caddy.HostConfig.PortBindings | default({}, true) | list | sort == ['443/tcp', '443/udp', '80/tcp']
+        fail_msg: >-
+          caddy network subnet or published ports drifted:
+          subnet={{ caddy_net.subnets[0].subnet | default('unset') }},
+          ports={{ caddy.HostConfig.PortBindings | default({}, true) | list | sort }}
+        quiet: true
