@@ -82,6 +82,7 @@
       ansible.builtin.assert:
         that:
           - uptime_kuma_net.driver == 'bridge'
+          - uptime_kuma_net.subnets[0].subnet == '10.89.0.0/24'
           - uptime_kuma_net.options.isolate == 'strict'
           - uptime_kuma_net.dns_enabled | bool
           - not (uptime_kuma_net.internal | bool)
