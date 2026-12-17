@@ -77,18 +77,24 @@ if [ -e "$pause_flag" ]; then
     exit 0
 fi
 
-# origin/$branch is the only source of truth: fetch just it and discard any drift
-# in the clone — never apply a local or feature branch.
-git -C "$repo" fetch origin "$branch"
-git -C "$repo" reset --hard "origin/$branch"
+# origin/$branch is the only source of truth: fetch just it with fsck enabled,
+# refuse a non-fast-forward update before checking it out, and discard any
+# local drift — never apply a local or feature branch.
+git -C "$repo" -c transfer.fsckObjects=true fetch origin "$branch"
+target="$(git -C "$repo" rev-parse "origin/$branch")"
+last_applied_sha="$(cat "$last_applied" 2>/dev/null || true)"
+if [ -n "$last_applied_sha" ] && [ "$last_applied_sha" != "$target" ] \
+    && ! git -C "$repo" merge-base --is-ancestor "$last_applied_sha" "$target" 2>/dev/null; then
+    echo "error: origin/$branch (${target:0:12}) is not a fast-forward from last applied ${last_applied_sha:0:12}; refusing to apply" >&2
+    exit 1
+fi
+git -C "$repo" reset --hard "$target"
 # reset --hard leaves untracked files, and ansible.cfg reads `inventory` as a
 # *directory* — so a file planted under inventory/ is parsed as an inventory source
 # on every later reconcile, outliving a revert of the commit that added it. -x so a
 # .gitignore match is no hiding place, -ff to recurse into a planted nested clone.
 # Nothing the reconciler needs is untracked here: venv, vault pass and key are not.
 git -C "$repo" clean -xffd
-target="$(git -C "$repo" rev-parse HEAD)"
-last_applied_sha="$(cat "$last_applied" 2>/dev/null || true)"
 
 # Near-free idle run: apply only when the branch has actually advanced.
 if [ "$last_applied_sha" = "$target" ]; then
@@ -100,7 +106,7 @@ fi
 # no deployment record. Only after a clean apply — a failed one may have left
 # hosts past the tree last_applied names. No diffable base falls through.
 if [ ! -e "$incomplete_flag" ] \
-    && apply_paths="$("$repo/bin/apply-paths.sh" "$last_applied_sha" "$target")" \
+    && apply_paths="$(env -u ARBITES_GITHUB_TOKEN "$repo/bin/apply-paths.sh" "$last_applied_sha" "$target")" \
     && [ -z "$apply_paths" ]; then
     echo "$target" >"$last_applied"
     echo "${target:0:12} changes nothing an apply reads: recorded without applying"
@@ -137,7 +143,7 @@ apply_args=(--private-key "$ssh_key" --vault-password-file "$vault_pass" "${ssh_
 # which fails loudly, as a down host should. A host is held only on a state
 # that says the unit is running: anything else — inactive, failed, an error, no
 # answer — lets the apply go ahead, so a broken probe never stalls the reconcile.
-probe_json="$(ANSIBLE_LOAD_CALLBACK_PLUGINS=true ANSIBLE_STDOUT_CALLBACK=ansible.builtin.json \
+probe_json="$(env -u ARBITES_GITHUB_TOKEN ANSIBLE_LOAD_CALLBACK_PLUGINS=true ANSIBLE_STDOUT_CALLBACK=ansible.builtin.json \
     "$venv/bin/ansible" all "${apply_args[@]}" \
     --module-name ansible.builtin.command \
     --args 'systemctl show --property=ActiveState --value autoupdate.service' 2>/dev/null || true)"
@@ -161,7 +167,7 @@ fi
 # After the all-hosts hold, so a fully held cycle never touches the venv; the
 # probe above runs on the venv as last synced, and fails open if that cannot
 # read the tree.
-"$venv/bin/pip" install --quiet --requirement requirements.txt
+env -u ARBITES_GITHUB_TOKEN "$venv/bin/pip" install --quiet --requirement requirements.txt
 
 # Open the deployment record this run's outcome will close (the ExecStopPost hook
 # posts the final state, reading the id back from this file). Clear any id first: a
@@ -208,7 +214,7 @@ touch "$incomplete_flag"
 # last-applied SHA — falls through to the full apply, the known-correct path.
 apply_start="$(date +%s)"
 if [ "${#busy_hosts[@]}" -eq 0 ] && [ "$previous_incomplete" -eq 0 ] \
-    && PATH="$venv/bin:$PATH" bin/container-refresh.sh "$last_applied_sha" "$target" \
+    && env -u ARBITES_GITHUB_TOKEN PATH="$venv/bin:$PATH" bin/container-refresh.sh "$last_applied_sha" "$target" \
         "${apply_args[@]}"; then
     printf 'fast %s\n' "$apply_start" >"$apply_state_file" \
         || echo "warning: could not record fast apply state" >&2
@@ -232,7 +238,7 @@ else
     # fleet-apply.sh shards site.yml by host so the remote hosts converge at once and
     # scholam (self) still goes last, so this run never restarts its own timer. It
     # runs ansible off PATH, which is what puts the venv's in front of any system one.
-    run_captured "$log_target" env PATH="$venv/bin:$PATH" \
+    run_captured "$log_target" env -u ARBITES_GITHUB_TOKEN PATH="$venv/bin:$PATH" \
         bin/fleet-apply.sh "${skip_args[@]+"${skip_args[@]}"}" "${apply_args[@]}" --diff
 fi
 

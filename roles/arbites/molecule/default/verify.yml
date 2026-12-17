@@ -117,6 +117,10 @@
           - "'ARBITES_GITHUB_TOKEN' in hook"
           - "'ARBITES_GITHUB_TOKEN=' not in reconcile"
           - "'ARBITES_GITHUB_TOKEN=' not in hook"
+          - "'-c transfer.fsckObjects=true' in reconcile"
+          - "'env -u ARBITES_GITHUB_TOKEN \"$venv/bin/pip\"' in reconcile"
+          - "'env -u ARBITES_GITHUB_TOKEN PATH=\"$venv/bin:$PATH\" bin/container-refresh.sh' in reconcile"
+          - "'run_captured \"$log_target\" env -u ARBITES_GITHUB_TOKEN PATH=\"$venv/bin:$PATH\"' in reconcile"
         fail_msg: "the scripts do not post the deployment record, or one embeds the token"
         quiet: true
 
@@ -774,6 +778,21 @@
           assert_valid_prom "$full_prom"
           grep -qx 'arbites_last_full_apply_success 1' "$full_prom"
           grep -qx 'arbites_last_full_apply_changed{host="localhost"} 1' "$full_prom"
+
+          # 11. Non-fast-forward origin fails closed before checking out the rewritten tip.
+          prev_head="$(git -C "$tmp/state/repo" rev-parse HEAD)"
+          git -C "$tmp/work" reset --hard "$c1" >/dev/null
+          echo "rewritten" >"$tmp/work/marker"
+          git -C "$tmp/work" add marker
+          git -C "$tmp/work" commit -q -m "rewrite"
+          git -C "$tmp/work" push -q --force origin {{ arbites_branch }}
+          rc=0
+          err="$(run_tick 2>&1 >/dev/null)" || rc=$?
+          [ "$rc" -ne 0 ]
+          grep -qi 'fast-forward' <<<"$err"
+          [ "$(git -C "$tmp/state/repo" rev-parse HEAD)" = "$prev_head" ]
+          [ "$(cat "$tmp/state/last-applied-sha")" = "$c4" ]
+          grep -qx 'arbites_success 0' "$run_prom"
         executable: /bin/bash
       changed_when: false
       become: true

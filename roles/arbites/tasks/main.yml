@@ -44,13 +44,14 @@
   become: true
 
 # mode[-2:] == '00' is owner-only: 0600 and a stricter 0400 both pass, a
-# group/world-readable secret fails.
-- name: The vault password and SSH key are present and private
+# group/world-readable secret fails. uid == 0 requires root ownership.
+- name: The vault password and SSH key are present, root-owned, and private
   ansible.builtin.assert:
     that:
       - item.stat.exists
+      - item.stat.uid == 0
       - item.stat.mode[-2:] == '00'
-    fail_msg: "{{ item.item }} is missing or readable beyond its owner — place it 0600 (README)"
+    fail_msg: "{{ item.item }} is missing, not owned by root, or readable beyond its owner — place it 0600 root (README)"
     quiet: true
   loop: "{{ arbites_secrets.results }}"
   loop_control:
