@@ -17,10 +17,13 @@
     # personal MacBook, and both clients offer the hybrids.
     sshd_pq_kex_only: true
     # NFS exports from the NAS (administratum), each mounted at /nfs/<name>.
+    # Media sits on its own arr-data export (exported to solar alone), keeping
+    # scriptorum (photos) unmounted here so a compromise on solar cannot reach
+    # the photo library.
     nfs_shares:
-      - name: scriptorum
+      - name: arr-data
         server: administratum
-        export: /volume1/scriptorum
+        export: /volume1/arr-data
       - name: astropath
         server: administratum
         export: /volume2/astropath
@@ -38,10 +41,10 @@
       - tautulli
       - wireguard
       - transmission
-    # Media lives under arr-data on the NAS; mounting it as /data makes the apps'
-    # /data/media/... paths match their restored configs. The NAS owns the layout
-    # and its perms, so the role creates no data dirs here.
-    arr_data_root: /nfs/scriptorum/arr-data
+    # Media lives on its own arr-data share on the NAS; mounting it as /data
+    # makes the apps' /data/media/... paths match their restored configs. The
+    # NAS owns the layout and its perms, so the role creates no data dirs here.
+    arr_data_root: /nfs/arr-data
     arr_data_dirs: {}
     # Plex runs on an isolated podman network (plex.network), so advertise both
     # its Caddy hostname and solar's LAN IP:32400 instead of its 10.89.10.x

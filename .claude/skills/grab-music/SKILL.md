@@ -39,7 +39,7 @@ never appear in it. Lidarr is at `http://lidarr:8686` (`arr_beets_lidarr_url`) o
 solar's container network, and the `beets` container can reach it and already holds
 the API key as `LIDARR__AUTH__APIKEY` (from the 0600 `/etc/arr/lidarr.env`). Run the
 API helpers there: stage a script under `/data/downloads/` (beets sees the host
-`/nfs/scriptorum/arr-data/downloads/`) and run
+`/nfs/arr-data/downloads/`) and run
 `ansible solar -b --vault-password-file .vault_pass -m shell -a 'set -a; .
 /etc/arr/lidarr.env; podman exec --env LIDARR__AUTH__APIKEY beets /lsiopy/bin/python3
 /data/downloads/<x>.py'`. `/etc/arr/lidarr.env` (a `KEY=value` file) is in scope only

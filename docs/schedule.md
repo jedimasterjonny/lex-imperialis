@@ -11,9 +11,10 @@ timer drifts from it silently: edit the owner first, then this.
 One clock. The fleet hosts, the NAS and the UniFi controller all keep
 `Europe/London`, so every row moves with BST together and the spacing between
 any two of them holds all year. The time below is what an operator types into
-DSM, the UniFi console or an `*_oncalendar`. GitHub Actions cron is the
-exception — it is UTC, so `terraform drift plan` is the one row that drifts
-against the rest, landing 06:41 local in winter and 07:41 in summer.
+DSM, the UniFi console or an `*_oncalendar`. Two external schedulers are UTC —
+GitHub Actions cron (`terraform drift plan`, landing 06:41 local in winter and
+07:41 in summer) and Hetzner Console (`port-wander` automated snapshots, Friday
+05:00 UTC, landing 05:00 in winter and 06:00 in summer).
 
 Both UK transitions land at 01:00 on a Sunday, so 01:00–02:00 is skipped in
 spring and runs twice in autumn. The two weekly rows in that hour —
@@ -24,16 +25,17 @@ each spring and repeat them each autumn, which for a reconcile, a poll and two
 health checks is nothing. Keep new daily and Sunday jobs out of that hour.
 
 The **Owner** column names what to edit: a var in the host's play or the role's
-defaults, or a static timer file. Rows owned by DSM, UniFi or macOS are set on
-the device — no gate, no review, no diff. The DSM backup and mirror tasks are at
-least watched from outside by `offsite_mirror` and `r2_mirror`, and the UniFi
-device update by `UnifiFirmwareUpdatePending`, which reads the outcome rather
-than the schedule: any 8-day span contains a window, so an update still pending
-across one has sat through it. `nas-raid` records the mdraid parity-scrub phase
-in `/proc/mdstat` while it runs (unalerted), not the Btrfs scrub (which needs
-root on the NAS); nothing watches the monthly scrub's schedule or outcome, the
-two R2 integrity checks, the controller auto-backup, the WAN speed test or Time
-Machine.
+defaults, or a static timer file. Rows owned by DSM, UniFi, Hetzner or macOS are
+set on the device or provider — no gate, no review, no diff. The DSM backup and
+mirror tasks are at least watched from outside by `offsite_mirror` and
+`r2_mirror`, and the UniFi device update by `UnifiFirmwareUpdatePending`, which
+reads the outcome rather than the schedule: any 8-day span contains a window, so
+an update still pending across one has sat through it. `nas-raid` records the
+mdraid parity-scrub phase in `/proc/mdstat` while it runs (unalerted), not the
+Btrfs scrub (which needs root on the NAS); nothing watches the monthly scrub's
+schedule or outcome, the DSM immutable snapshots, the Hetzner `port-wander`
+snapshots, the two R2 integrity checks, the controller auto-backup, the WAN
+speed test or Time Machine.
 
 `autoupdate` carries `RandomizedDelaySec=2h`, so its rows open a two-hour window
 rather than name a fire time. An apply in progress on the host defers the update,
@@ -66,6 +68,7 @@ Network API: `setting/mgmt` still reports the older combined scheme's
 | Thu 04:00 | `home-backup` → port-wander | DSM task config |
 | Thu 06:00 | `home-backup-r2` → reclusiam | DSM task config |
 | Fri 03:00 | `autoupdate` — scholam | `autoupdate_oncalendar`, `scholam.yml` |
+| Fri 05:00 winter, 06:00 summer | `port-wander` automated read-only snapshot (keep 8) | Hetzner Console (UTC) |
 | Fri 08:00 | `home-backup-r2` integrity check | DSM task config |
 | Sat 03:00 | UniFi update — managed devices | UniFi console |
 | Sat 05:00 | UniFi update — OS and Application | UniFi console |
@@ -81,6 +84,7 @@ Network API: `setting/mgmt` still reports the older combined scheme's
 | 00:00 | UniFi WAN speed test | UniFi console |
 | 00:30 | `wordpress-db-dump` — rogue-trader | `roles/wordpress/files/wordpress-db-dump.timer` |
 | 04:00 | `beets-library` — solar | `arr_beets_library_oncalendar` |
+| 05:00 | immutable WORM btrfs snapshots — `scriptorum` (30d lock), `astropath` & `xenos` (14d lock) | DSM Snapshot Replication |
 | 06:17 | `smartmon` — auspex, scholam, solar | `smartmon_oncalendar` |
 | 06:53 | recyclarr sync — solar, by the server's own scheduler in its `TZ` | `arr_recyclarr_cron_schedule` |
 | 11:17 | `offsite_mirror` probe — auspex | `offsite_mirror_oncalendar` |
