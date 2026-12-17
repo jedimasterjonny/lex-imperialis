@@ -131,8 +131,10 @@ containers, and the failed unit trips the usual `*BackupFailed` alert.
   correct runs.
   This mode also installs `<name>-restore.sh`, the inverse of the backup for
   disaster recovery: run it on a host **after its play has converged**. It takes
-  an optional snapshot ID (default `latest`), so a recovery can skip past a bad
-  snapshot instead of being stuck with whichever is newest, and repeatable
+  an optional snapshot ID (default `latest`; IDs starting with `-` are rejected),
+  so a recovery can skip past a bad
+  snapshot instead of being stuck with whichever is newest, `--yes` to confirm
+  unattended (required when stdin is not a terminal), and repeatable
   `--exclude-volume <name>` flags to skip specific host volumes without
   extracting them to scratch or touching the live volumes; an unknown volume
   name is refused before anything is read so a typo cannot silently restore an
@@ -180,9 +182,11 @@ containers, and the failed unit trips the usual `*BackupFailed` alert.
   would be restored nowhere — and it is named, in a block above the confirmation,
   and skipped. The confirmation sits at that point rather than before the read,
   so it can report what will actually be swapped, `n` of this host's `m`, plus
-  the skip count: from a terminal it wipes nothing without a `y`, and with no
-  terminal to name an absent volume to, it stops there instead of swapping the
-  rest and exiting 0. A `y` is then never spent on a repository that turns out to
+  the skip count: from a terminal it wipes nothing without a `y`, and without a
+  terminal it refuses unless `--yes` is passed. Even with `--yes`, it stops when
+  the snapshot holds a volume absent on the host instead of swapping the rest
+  and exiting 0 — re-run from a terminal without `--yes` to confirm skipping it.
+  A `y` is then never spent on a repository that turns out to
   be unreadable, at the cost of a session dropped at the prompt discarding the
   scratch copy — run it under `tmux`.
 
