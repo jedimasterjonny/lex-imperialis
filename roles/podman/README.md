@@ -193,6 +193,9 @@ The netavark firewalld-reload listener is enabled, so a firewalld reload
 reapplies netavark's rules instead of dropping published ports and
 inter-container networking.
 
+`podman.socket` is kept stopped and disabled when present: nothing in the fleet
+reads the podman API socket (cadvisor reads cgroups directly).
+
 NetworkManager is told to leave podman's bridges (`podman*`) unmanaged via
 `conf.d/podman.conf`, so tearing down the last container bridge doesn't fire an NM
 event that unmounts the `_netdev` NFS shares — which otherwise breaks the
