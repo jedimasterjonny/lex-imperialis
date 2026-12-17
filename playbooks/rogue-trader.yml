@@ -172,6 +172,11 @@
         target: CONTINUE
         priority: -10
         rich_rules:
+          # br_netfilter (bridge-nf-call-iptables=1) passes intra-bridge L2
+          # traffic through FORWARD; allow sibling containers on caddy.network
+          # before dropping the rest of 10.0.0.0/8 (host gateway stays gated by
+          # caddy-host above).
+          - rule priority="-10" family="ipv4" source address="10.89.0.0/24" destination address="10.89.0.0/24" accept
           - rule family="ipv4" source address="10.89.0.0/24" destination address="10.0.0.0/8" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="172.16.0.0/12" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="192.168.0.0/16" drop
