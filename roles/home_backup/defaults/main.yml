@@ -41,6 +41,8 @@ home_backup_paths:
 # The glob is a backstop for a stray copy under another name, such as
 # `.lex-vault-pass.pre-rekey`. It drops anything else so named too, directories
 # whole: a vault-pass branch's git ref and reflog, or its worktree, go unbacked-up.
+# Restic passphrases and re-authenticable CLI/cloud credentials (gcloud ADC,
+# Claude Code, npm, gh) are excluded for the same reason.
 home_backup_excludes:
   - .cache
   - .npm
@@ -55,6 +57,13 @@ home_backup_excludes:
   - .local/share/uv/python
   - .claude/remote
   - "*vault?pass*"
+  - "*vaultpass*"
+  - .restic_pass
+  - "*restic?pass*"
+  - .config/gcloud/application_default_credentials.json
+  - .claude/.credentials.json
+  - .npmrc
+  - .config/gh/hosts.yml
 
 # Weekly, on a slot no other scheduled job uses — a day after the podman backup
 # (Wed 00:00 on solar) and its off-site mirror (Wed 02:00), so the two restic runs

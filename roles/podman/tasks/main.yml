@@ -116,6 +116,25 @@
     state: started
   become: true
 
+# Nothing in the fleet reads the podman API socket (cadvisor reads cgroups
+# directly); keep it stopped and disabled whenever the package ships it.
+- name: Check whether podman.socket is installed
+  ansible.builtin.systemd_service:
+    name: podman.socket
+  register: podman_socket_unit
+  when: ansible_facts['service_mgr'] | default('') == 'systemd'
+  become: true
+
+- name: Stop and disable podman.socket
+  ansible.builtin.systemd_service:
+    name: podman.socket
+    state: stopped
+    enabled: false
+  when:
+    - ansible_facts['service_mgr'] | default('') == 'systemd'
+    - podman_socket_unit.status.LoadState | default('not-found') != 'not-found'
+  become: true
+
 # podman/netavark manage the container bridges themselves; NetworkManager must
 # not. Otherwise deleting the last bridge — a run that stops every container
 # holding a backed-up volume, as podman_backup does — fires an NM event that

@@ -9,9 +9,10 @@ watches.
 
 ## Isolated network and published port
 
-The container sits on `uptime-kuma.network` with `Options=isolate=strict`
-instead of `Network=host`, keeping host loopback services unreachable while
-retaining outbound LAN, WAN and DNS access for monitors. Inside the container
+The container sits on `uptime-kuma.network` (`Subnet=10.89.0.0/24`,
+`Options=isolate=strict`) instead of `Network=host`, pinning the subnet so host
+`firewalld_policies` can isolate host-bound traffic while keeping host loopback
+services unreachable and retaining outbound LAN, WAN and DNS access for monitors. Inside the container
 the server binds `0.0.0.0` on `uptime_kuma_listen_port`; `PublishPort` forwards
 `uptime_kuma_listen_host`:`uptime_kuma_listen_port` over TCP via netavark DNAT,
 bypassing firewalld zone port rules. `uptime_kuma_listen_host` alone controls

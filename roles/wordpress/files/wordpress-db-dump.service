@@ -6,6 +6,8 @@ After=wordpress-db.service
 
 [Service]
 Type=oneshot
+# Type=oneshot does not inherit DefaultTimeoutStartSec.
+TimeoutStartSec=30min
 ExecStart=/usr/local/bin/wp-db-dump
 # Runs whether the dump succeeded or failed, reading $SERVICE_RESULT to record
 # the outcome as a node_exporter metric — a silently stale DR dump otherwise

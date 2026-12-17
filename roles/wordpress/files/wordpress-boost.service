@@ -7,4 +7,6 @@ After=wordpress.service
 
 [Service]
 Type=oneshot
+# Type=oneshot does not inherit DefaultTimeoutStartSec.
+TimeoutStartSec=10min
 ExecStart=/usr/local/sbin/wp-boost.sh

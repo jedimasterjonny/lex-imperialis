@@ -49,7 +49,7 @@ past the grace and under systemd's 90 s.
   headless-browser proxy with no media mount and, being an unauthenticated
   URL-fetcher, no proxy snippet. Netns-confined to the tunnel like the apps it
   serves (below) and bound to `HOST=127.0.0.1`, with the wireguard kill-switch
-  `input` chain dropping non-loopback TCP `8191` as defence in depth, so
+  `input` chain default-drop and omitting TCP `8191` as defence in depth, so
   prowlarr reaches it on localhost while nothing on `caddy.network` or `wg0`
   can, and its own fetches ride the VPN.
 - **beets** — mounts the whole tree (`data: root`) to catalog the music
@@ -302,8 +302,12 @@ local traffic does not.
   `systemctl list-timers` shows it is still ticking.
 - **Kill-switch** — two layers. First, `wireguard-killswitch.sh` mounts at
   `/custom-cont-init.d/10-killswitch` and loads `table inet killswitch` (`policy
-  drop` on `output` and `forward`, plus an `input` chain permitting `lo` and
-  dropping TCP `8191` on `eth0`/`wg0` to seal flaresolverr) ahead of `svc-wireguard`. It permits `lo`,
+  drop` on `input`, `output` and `forward`) ahead of `svc-wireguard`. On `input`
+  it permits `lo`, `established,related`, and the five proxied joiner ports
+  (`7878`, `8686`, `8989`, `9091`, `9696`) from the discovered `caddy.network`
+  IPv4 subnet on `eth0` (blocking unsolicited `wg0` ingress and flaresolverr's
+  `8191`, and failing closed if the bridge route cannot be parsed). On `output`
+  it permits `lo`,
   `wg0`, the discovered `caddy.network` IPv4 subnet on `eth0` (with TCP/UDP port
   53 dropped for `skuid != 0` so joiners cannot leak DNS via `aardvark-dns`
   while root `wg-quick` can still resolve endpoints), and `fwmark`-tagged UDP

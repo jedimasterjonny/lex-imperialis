@@ -4,6 +4,10 @@ Description=Prometheus node exporter
 [Container]
 ContainerName=node-exporter
 Image={{ node_exporter_image }}
+# Pin nobody explicitly instead of relying on the image's USER directive:
+# systemd authorises host D-Bus calls by uid, so dropping to root would turn
+# the mounted system bus socket into host root execution.
+User=65534:65534
 # Host network and PID namespace plus a read-only root bind let the exporter
 # report the host's interfaces, processes, and filesystems rather than its own.
 # label=disable lets container_t reach the host D-Bus socket for the systemd

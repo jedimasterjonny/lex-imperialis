@@ -503,7 +503,7 @@
       become: true
 
     - name: Run the restore against the unreadable repo
-      ansible.builtin.command: "{{ podman_backup_restore_script }}"
+      ansible.builtin.command: "{{ podman_backup_restore_script }} --yes"
       register: podman_backup_bad_restore
       changed_when: false
       failed_when: false
@@ -579,7 +579,7 @@
 
     - name: Restore an explicitly named snapshot
       ansible.builtin.command: >-
-        {{ podman_backup_restore_script }}
+        {{ podman_backup_restore_script }} --yes
         {{ (podman_backup_snapshot_list.stdout | from_json | last).short_id }}
       changed_when: true
       become: true
@@ -650,7 +650,7 @@
           become: true
 
         - name: Restore the volume containing the sparse file
-          ansible.builtin.command: "{{ podman_backup_restore_script }}"
+          ansible.builtin.command: "{{ podman_backup_restore_script }} --yes"
           changed_when: true
           become: true
 
@@ -742,7 +742,7 @@
           become: true
 
         - name: Run restore with an unknown --exclude-volume name
-          ansible.builtin.command: "{{ podman_backup_restore_script }} --exclude-volume lex-nonexistent"
+          ansible.builtin.command: "{{ podman_backup_restore_script }} --yes --exclude-volume lex-nonexistent"
           register: podman_backup_bad_excl
           changed_when: false
           failed_when: false
@@ -767,7 +767,7 @@
 
         - name: Restore while excluding two volumes via repeatable --exclude-volume
           ansible.builtin.command: >-
-            {{ podman_backup_restore_script }}
+            {{ podman_backup_restore_script }} --yes
             --exclude-volume lex-probe-two
             --exclude-volume lex-probe-three
           changed_when: true
@@ -814,7 +814,7 @@
 
         - name: Restore explicit snapshot excluding lex-probe and lex-probe-three
           ansible.builtin.command: >-
-            {{ podman_backup_restore_script }}
+            {{ podman_backup_restore_script }} --yes
             --exclude-volume=lex-probe
             --exclude-volume lex-probe-three
             {{ (podman_backup_excl_snap.stdout | from_json | last).short_id }}
@@ -877,7 +877,7 @@
           become: true
 
         - name: Run the restore with no quadlet to quiesce
-          ansible.builtin.command: "{{ podman_backup_restore_script }}"
+          ansible.builtin.command: "{{ podman_backup_restore_script }} --yes"
           register: podman_backup_noquadlet_restore
           changed_when: false
           failed_when: false
@@ -912,11 +912,11 @@
           stderr: {{ podman_backup_noquadlet_restore.stderr | default('') }}
         quiet: true
 
-    # Every other restore here runs without a terminal, so nothing yet proves the
-    # confirmation still gates the wipe — and it moved, from before the repository
-    # read to after it. script(1) gives the script a pty so `[ -t 0 ]` is true;
-    # the command module's stdin feeds the answer. Anything but y or Y must abort
-    # before a live volume is touched.
+    # Every other restore here runs without a terminal (passing --yes), so nothing
+    # yet proves the confirmation still gates the wipe — and it moved, from before
+    # the repository read to after it. script(1) gives the script a pty so
+    # `[ -t 0 ]` is true; the command module's stdin feeds the answer. Anything
+    # but y or Y must abort before a live volume is touched.
     - name: Drop a marker a confirmed restore would wipe
       ansible.builtin.copy:
         content: "tty\n"
@@ -967,6 +967,49 @@
           marker present={{ podman_backup_declined_marker.stat.exists }},
           unit={{ podman_backup_unit_after_declined.status.ActiveState }}) —
           output: {{ podman_backup_declined_restore.stdout | default('') }}
+        quiet: true
+
+    - name: Run the restore without a terminal and without --yes
+      ansible.builtin.command: "{{ podman_backup_restore_script }}"
+      register: podman_backup_nontty_restore
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: Stat the marker after the non-TTY restore without --yes
+      ansible.builtin.stat:
+        path: /var/lib/containers/storage/volumes/lex-probe/_data/tty-marker.txt
+      register: podman_backup_nontty_marker
+      become: true
+
+    - name: A non-TTY restore without --yes refuses before swapping
+      ansible.builtin.assert:
+        that:
+          - podman_backup_nontty_restore.rc != 0
+          - "'--yes' in podman_backup_nontty_restore.stderr"
+          - podman_backup_nontty_marker.stat.exists
+        fail_msg: >-
+          non-TTY restore without --yes was not refused cleanly
+          (rc={{ podman_backup_nontty_restore.rc }},
+          stderr={{ podman_backup_nontty_restore.stderr | default('') }})
+        quiet: true
+
+    - name: Run the restore with a snapshot ID starting with a dash
+      ansible.builtin.command: "{{ podman_backup_restore_script }} --yes -- --bad"
+      register: podman_backup_dash_snapshot
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: A snapshot ID starting with a dash is rejected
+      ansible.builtin.assert:
+        that:
+          - podman_backup_dash_snapshot.rc != 0
+          - "'invalid snapshot' in podman_backup_dash_snapshot.stderr"
+        fail_msg: >-
+          leading-dash snapshot ID was not rejected
+          (rc={{ podman_backup_dash_snapshot.rc }},
+          stderr={{ podman_backup_dash_snapshot.stderr | default('') }})
         quiet: true
 
     - name: Discard the marker from the declined restore
@@ -1024,7 +1067,7 @@
       become: true
 
     - name: Run the restore against a snapshot holding a volume the host lacks
-      ansible.builtin.command: "{{ podman_backup_restore_script }}"
+      ansible.builtin.command: "{{ podman_backup_restore_script }} --yes"
       register: podman_backup_orphan_restore
       changed_when: false
       failed_when: false

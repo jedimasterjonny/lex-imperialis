@@ -33,6 +33,7 @@ jobs:
     # green off the skipped needs. Non-PR events carry no draft flag, so they run.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       incus: ${{ steps.set.outputs.incus }}
       hetzner: ${{ steps.set.outputs.hetzner }}
@@ -41,6 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # Emit one matrix per tier from the PR diff. A changed role runs its own
       # tiers; shared infra (anything outside roles/) is exercised via the motd
@@ -153,6 +155,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up the dev venv
         uses: ./.github/actions/venv
@@ -221,6 +225,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up the dev venv
         id: venv
@@ -263,6 +269,7 @@ jobs:
     if: always()
     needs: [discover, incus, hetzner]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Fail if any tier failed, was cancelled, or was skipped in scope
         if: >-

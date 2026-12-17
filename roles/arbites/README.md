@@ -14,7 +14,9 @@ enforces the Lex Imperialis on the fleet.
 jitter; `Persistent`, so a reboot-missed run catches up). The script:
 
 1. exits early if the pause flag is present (a no-op success — see Kill-switches);
-2. `git fetch` + `reset --hard origin/main` + `clean -xffd` in
+2. `git fetch` (with `transfer.fsckObjects=true`), refusing a non-fast-forward
+   `origin/main` against the last applied SHA before resetting the tree, then
+   `reset --hard` + `clean -xffd` in
    `arbites_repo_dir` — `origin/main` is the only source of truth, never
    a local or feature branch, and never a file the reset would have left behind
    (`inventory` is a *directory* to `ansible.cfg`, so an untracked file under it

@@ -6,7 +6,8 @@
 # (docs/disaster-recovery.md). Run after the host's play has converged, so the
 # volumes exist and are registered.
 #
-# Takes an optional snapshot ID (default is the latest tagged one) and
+# Takes an optional snapshot ID (default is the latest tagged one), --yes to
+# confirm unattended (required when stdin is not a terminal), and
 # repeatable --exclude-volume <name> flags to skip specific volumes (e.g.,
 # compromised volumes during breach recovery). The snapshot is restored with
 # --sparse to a scratch target FIRST and swapped into the live volumes only
@@ -15,7 +16,7 @@
 # running. The units are quiesced only for the swap, and started again only if
 # the swap completed. Only volumes this host has are restored, so one the
 # snapshot holds and the host does not is named before the confirmation and
-# skipped — and with no terminal to name it to, the run stops there instead.
+# skipped — and unattended runs (even with --yes) stop there instead.
 set -euo pipefail
 
 repo="{{ restic_backup_root }}/$(hostname)-{{ restic_backup_name }}-backup"
@@ -47,13 +48,18 @@ retry() {
 # An explicit ID overrides the tag filter — restic applies --tag only when
 # resolving `latest` — so naming a snapshot restores exactly that one.
 usage() {
-    echo "usage: $0 [--exclude-volume <name>]... [snapshot]" >&2
+    echo "usage: $0 [--yes] [--exclude-volume <name>]... [snapshot]" >&2
 }
 
+assume_yes=false
 snapshot=""
 declare -A excluded_volumes=()
 while (($#)); do
     case "$1" in
+        --yes)
+            assume_yes=true
+            shift
+            ;;
         --exclude-volume)
             if (($# < 2)) || [ -z "$2" ] || [[ "$2" == -* ]]; then
                 usage
@@ -103,6 +109,10 @@ while (($#)); do
     esac
 done
 snapshot="${snapshot:-latest}"
+if [[ "$snapshot" == -* ]]; then
+    echo "invalid snapshot ID (must not start with '-'): $snapshot" >&2
+    exit 1
+fi
 
 mkdir -p "$RESTIC_CACHE_DIR"
 
@@ -186,7 +196,7 @@ trap cleanup EXIT
 # sparse-file ENOSPC restore bombs. restic verifies each blob against its hash
 # as it writes, so an unreachable, truncated or bit-rotted repository fails
 # HERE — with the containers still running on intact data.
-retry restic restore --sparse --tag "$tag" "${restore_exclude_args[@]}" "$snapshot" --target "$scratch"
+retry restic restore --sparse --tag "$tag" "${restore_exclude_args[@]}" --target "$scratch" -- "$snapshot"
 
 # The snapshot stored absolute paths, so each volume reappears under the scratch
 # root at its own path. A volume created after the snapshot has no counterpart:
@@ -246,20 +256,23 @@ if ((${#excluded_volumes[@]})); then
     excluded_note=" (${#excluded_volumes[@]} excluded)"
 fi
 
-# The swap wipes live volume data, so confirm when run interactively. Both
-# directions are known by now and nothing live has been touched yet, so this is
-# the decision point, and both counts belong in it: the volumes a warning above
-# says are staying as they are have scrolled past behind the restore's own
-# output, so "n of this host's m" is what makes that shortfall visible.
-if [ -t 0 ]; then
+# The swap wipes live volume data, so confirm interactively or require explicit
+# --yes when stdin is not a terminal. Both directions are known by now and
+# nothing live has been touched yet, so this is the decision point, and both
+# counts belong in it: the volumes a warning above says are staying as they are
+# have scrolled past behind the restore's own output, so "n of this host's m" is
+# what makes that shortfall visible.
+if [ -t 0 ] && [ "$assume_yes" != true ]; then
     read -r -p "Restore ${#restorable[@]} of this host's ${#mounts[@]} podman volume(s)${excluded_note} from $repo@$snapshot?$skipped [y/N] " reply || reply=""
     [ "$reply" = y ] || [ "$reply" = Y ] || { echo "aborted"; exit 1; }
+elif [ ! -t 0 ] && [ "$assume_yes" != true ]; then
+    echo "refusing to restore without a terminal — re-run interactively, or pass --yes to confirm unattended" >&2
+    exit 1
 elif ((${#absent[@]})); then
-    # Molecule and other non-TTY callers proceed unattended, but not past a
-    # snapshot volume with nowhere to go: there is no one reading the warning
-    # above at a decision point, and proceeding anyway is what made the loss
-    # silent in the first place.
-    echo "refusing to restore unattended while the snapshot holds volumes this host does not — create them, or re-run from a terminal to confirm skipping them" >&2
+    # Even with --yes, do not proceed past a snapshot volume with nowhere to go:
+    # there is no interactive confirmation of the warning above, and proceeding
+    # anyway would silently drop it.
+    echo "refusing to restore unattended while the snapshot holds volumes this host does not — create them, or re-run from a terminal without --yes to confirm skipping them" >&2
     exit 1
 fi
 

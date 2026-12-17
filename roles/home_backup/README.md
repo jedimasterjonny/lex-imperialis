@@ -41,7 +41,7 @@ that space cost, is in
 `home_backup_paths` sets what to snapshot, `home_backup_excludes` the
 re-acquirable churn to skip (caches, bun's package cache, virtualenvs,
 `node_modules`, Next.js's `.next`, OpenTofu's `.terraform`, uv's managed Pythons, Claude Code's downloaded binaries, and rootless podman's store — volumes included, since managed container state is rootful and
-`podman_backup`'s) plus `*vault?pass*`: the repo key comes from the vault, so a
+`podman_backup`'s) plus `*vault?pass*`, `*vaultpass*`, `.restic_pass`, `*restic?pass*`, and CLI/cloud credentials (`.config/gcloud/application_default_credentials.json`, `.claude/.credentials.json`, `.npmrc`, `.config/gh/hosts.yml`): the repo key comes from the vault, so a
 vault password inside a snapshot would turn any repo-key disclosure into a
 full-vault one. `home_backup_oncalendar` sets the timer; retention, the check
 cadence, the astropath root, and the textfile dir inherit the engine defaults.

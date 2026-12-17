@@ -59,6 +59,13 @@
     # DNS flip.
     caddy_cloudflare_api_token: "{{ rogue_trader_cloudflare_api_token }}"
     caddy_wildcard: false
+    # Publish only 443/tcp on the public IPv4 address: PublishPort forwards via
+    # netavark DNAT (bypassing firewalld zone port rules), so bare 443:443 also
+    # exposed Caddy on wg0, and Cloudflare terminates HTTP->HTTPS and talks to
+    # the origin over TCP only. wg0 routes only 192.168.0.0/16, so default_ipv4
+    # belongs to the public NIC; caddy.network is IPv4-only.
+    caddy_publish_ports:
+      - "{{ ansible_facts['default_ipv4']['address'] }}:443:443/tcp"
     wordpress_domains:
       - emmasedit.com
       - www.emmasedit.com
@@ -142,6 +149,34 @@
             rule family="ipv4"
             source address="{{ rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list | first }}/32"
             port port="23" protocol="tcp" accept
+    # Isolate caddy.network (10.89.0.0/24) via negative-priority policies so
+    # netavark's runtime addition of container subnets to trusted cannot bypass
+    # them. Containers reach only DNS on the host and public addresses beyond it
+    # (blocking host services, the WireGuard LAN and cloud metadata).
+    firewalld_policies:
+      caddy-host:
+        ingress_zones:
+          - ANY
+        egress_zones:
+          - HOST
+        target: CONTINUE
+        priority: -10
+        rich_rules:
+          - rule priority="-10" family="ipv4" source address="10.89.0.0/24" service name="dns" accept
+          - rule priority="0" family="ipv4" source address="10.89.0.0/24" drop
+      caddy-egress:
+        ingress_zones:
+          - ANY
+        egress_zones:
+          - ANY
+        target: CONTINUE
+        priority: -10
+        rich_rules:
+          - rule family="ipv4" source address="10.89.0.0/24" destination address="10.0.0.0/8" drop
+          - rule family="ipv4" source address="10.89.0.0/24" destination address="172.16.0.0/12" drop
+          - rule family="ipv4" source address="10.89.0.0/24" destination address="192.168.0.0/16" drop
+          - rule family="ipv4" source address="10.89.0.0/24" destination address="169.254.0.0/16" drop
+          - rule family="ipv4" source address="10.89.0.0/24" destination address="100.64.0.0/10" drop
   pre_tasks:
     # rogue-trader cannot resolve LAN names; resolve scholam and auspex on the
     # control host at apply time so no new private addresses enter this repo.

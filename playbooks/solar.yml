@@ -81,11 +81,14 @@
         rule family="ipv4"
         source address="{{ ansible_facts['getent_ahostsv4'] | list | first }}/32"
         port port="8080" protocol="tcp" accept
-    # Isolate plex.network (10.89.10.0/24) via negative-priority policies rather
-    # than a source-bound zone: podman's netavark adds container bridge subnets
-    # to firewalld's trusted zone at runtime, which collides with a custom zone
-    # and bypasses zone-scoped rules. Priority -10 policies on ingress ANY run
-    # ahead of trusted's ACCEPT while leaving caddy.network untouched.
+    # Isolate plex.network (10.89.10.0/24) and caddy.network (10.89.0.0/24) via
+    # negative-priority policies rather than source-bound zones: podman's
+    # netavark adds container bridge subnets to firewalld's trusted zone at
+    # runtime, which collides with a custom zone and bypasses zone-scoped rules.
+    # Priority -10 policies on ingress ANY run ahead of trusted's ACCEPT.
+    # caddy-host allows only DNS and Plex's published 32400/tcp (caddy's
+    # host.containers.internal upstream, homepage and tautulli); caddy.network
+    # LAN egress (auspex:9090, auspex:3001, UniFi) remains open for now.
     firewalld_disabled_zones:
       - plex
     firewalld_policies:
@@ -110,8 +113,22 @@
           - rule family="ipv4" source address="10.89.10.0/24" destination address="10.0.0.0/8" drop
           - rule family="ipv4" source address="10.89.10.0/24" destination address="172.16.0.0/12" drop
           - rule family="ipv4" source address="10.89.10.0/24" destination address="192.168.0.0/16" drop
-    # Bind node_exporter and cadvisor to the LAN interface only, so they aren't
-    # exposed on solar's podman container networks.
+          - rule family="ipv4" source address="10.89.10.0/24" destination address="169.254.0.0/16" drop
+          - rule family="ipv4" source address="10.89.10.0/24" destination address="100.64.0.0/10" drop
+      caddy-host:
+        ingress_zones:
+          - ANY
+        egress_zones:
+          - HOST
+        target: CONTINUE
+        priority: -10
+        rich_rules:
+          - rule priority="-10" family="ipv4" source address="10.89.0.0/24" service name="dns" accept
+          - rule priority="-10" family="ipv4" source address="10.89.0.0/24" port port="32400" protocol="tcp" accept
+          - rule priority="0" family="ipv4" source address="10.89.0.0/24" drop
+    # Bind node_exporter and cadvisor to the LAN address. Linux's weak host
+    # model still allows containers to reach the host's LAN IP, so plex-host and
+    # caddy-host above are what block them from podman's container networks.
     node_exporter_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9100"
     cadvisor_listen_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
     # Single-zone Cloudflare token scoped to jonnyoc.uk (Zone:Read, DNS:Edit),

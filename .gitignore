@@ -11,12 +11,28 @@ __pycache__/
 # Ansible-lint cache
 .ansible/
 
-# Vault password file
+# Vault password files
 .vault_pass
+.vault_pass.*
+*vault?pass*
 
 # restic repository password, staged here for collection into the password
 # manager and out-of-band placement on each host. Never committed.
 .restic_pass
+.restic_pass.*
+
+# Environment files, keys, certificates, password databases, and backups
+.env
+.env.*
+*.key
+*.pem
+!roles/wordpress/files/cloudflare-origin-pull-ca.pem
+*.p12
+*.pfx
+*.kdbx
+*.backup
+id_ed25519
+id_rsa
 
 # OpenTofu/Terraform (state and *.tfvars hold secrets; .terraform.lock.hcl is committed)
 .terraform/

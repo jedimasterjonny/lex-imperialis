@@ -13,6 +13,15 @@ caddy_cloudflare_api_token: ""
 # never provisions a pointless wildcard cert.
 caddy_wildcard: true
 
+# Quadlet PublishPort= mappings published on the host via netavark DNAT. Because
+# PublishPort bypasses firewalld zone port rules, override this with an explicit
+# host address and protocol when scoping exposure to one interface or closing
+# unused ports.
+caddy_publish_ports:
+  - "80:80"
+  - "443:443"
+  - "443:443/udp"
+
 # Wildcard-vhost backends this repo does not deploy, so no role of their own
 # drops a snippet for them: <subdomain> -> the upstream caddy proxies to. Their
 # only reason to exist is a real cert — the fleet's wildcard is already issued,

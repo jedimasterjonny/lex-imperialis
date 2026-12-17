@@ -23,13 +23,23 @@
     # The repo key itself comes from the vault, so a snapshot holding the vault
     # password would turn any future repo-key disclosure into a full-vault one.
     # Pin the exclude here rather than trusting the default to stay put.
-    - name: The script excludes the vault password
+    - name: The script excludes the vault password and host credentials
+      vars:
+        home_backup_script_text: "{{ home_backup_script_content.content | b64decode }}"
       ansible.builtin.assert:
         that:
-          - >-
-            "--exclude='*vault?pass*'" in (home_backup_script_content.content | b64decode)
-        fail_msg: "the home backup script does not exclude *vault?pass*"
+          - "'--exclude=' ~ item in home_backup_script_text"
+        fail_msg: "the home backup script does not exclude {{ item }}"
         quiet: true
+      loop:
+        - "'*vault?pass*'"
+        - "'*vaultpass*'"
+        - .restic_pass
+        - "'*restic?pass*'"
+        - .config/gcloud/application_default_credentials.json
+        - .claude/.credentials.json
+        - .npmrc
+        - .config/gh/hosts.yml
 
     # daemon_reload is a no-op that just makes the module gather and return the
     # timer's systemctl-show properties to assert against; it reads, not mutates.

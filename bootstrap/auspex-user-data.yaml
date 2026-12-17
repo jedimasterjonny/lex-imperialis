@@ -113,3 +113,6 @@ runcmd:
   # Dropping it costs nothing — both accounts are key-only — and roles/sshd owns
   # PasswordAuthentication from the first converge on.
   - [rm, -f, /etc/ssh/sshd_config.d/50-cloud-init.conf]
+  # Likewise written from apt.conf above; drop so Acquire::Check-Date "false"
+  # does not persist after first boot.
+  - [rm, -f, /etc/apt/apt.conf.d/90cloud-init-apt]

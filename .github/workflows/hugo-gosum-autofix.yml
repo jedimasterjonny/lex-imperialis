@@ -44,6 +44,7 @@ jobs:
       && github.event.pull_request.draft == false
       && github.event.pull_request.user.login == 'renovate[bot]' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ./jonnyoc-site

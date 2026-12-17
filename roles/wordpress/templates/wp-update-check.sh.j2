@@ -15,10 +15,28 @@ dir="{{ wordpress_textfile_dir }}"
 prom="$dir/wordpress-updates.prom"
 mkdir -p "$dir"
 
-# Last count published for an update type, empty if none recorded yet — lets a
-# failed check carry the previous counts rather than zero them.
+# raw-fenced so bash's length expansion does not open a Jinja comment. Accepts
+# empty (defaulted to 0 below) or 1-9 ASCII digits; rejects everything else
+# before arithmetic expansion or metric output.
+{% raw %}
+is_uint() {
+    case "$1" in
+        *[!0123456789]*) return 1 ;;
+        *) [ "${#1}" -le 9 ] ;;
+    esac
+}
+{% endraw %}
+
+# Last count published for an update type, 0 if none recorded yet or invalid —
+# lets a failed check carry the previous counts rather than zero them.
 last_count() {
-    grep -m1 "^wordpress_updates_available{type=\"$1\"} " "$prom" 2>/dev/null | awk '{print $NF}'
+    local val
+    val=$(grep -m1 "^wordpress_updates_available{type=\"$1\"} " "$prom" 2>/dev/null | awk '{print $NF}')
+    if is_uint "$val"; then
+        printf '%s\n' "${val:-0}"
+    else
+        printf '0\n'
+    fi
 }
 
 # One && chain: any failing query (cli image, database, or wordpress.org API
@@ -26,12 +44,14 @@ last_count() {
 # core, plugins, and themes, so sum the three language scopes to match wp-admin's
 # Updates screen.
 check() {
-    core=$(wp core check-update --format=count 2>/dev/null) \
-        && plugins=$(wp plugin list --update=available --format=count 2>/dev/null) \
-        && themes=$(wp theme list --update=available --format=count 2>/dev/null) \
-        && tcore=$(wp language core list --update=available --format=count 2>/dev/null) \
-        && tplugin=$(wp language plugin list --all --update=available --format=count 2>/dev/null) \
-        && ttheme=$(wp language theme list --all --update=available --format=count 2>/dev/null)
+    core=$(wp core check-update --format=count </dev/null 2>/dev/null) \
+        && plugins=$(wp plugin list --update=available --format=count </dev/null 2>/dev/null) \
+        && themes=$(wp theme list --update=available --format=count </dev/null 2>/dev/null) \
+        && tcore=$(wp language core list --update=available --format=count </dev/null 2>/dev/null) \
+        && tplugin=$(wp language plugin list --all --update=available --format=count </dev/null 2>/dev/null) \
+        && ttheme=$(wp language theme list --all --update=available --format=count </dev/null 2>/dev/null) \
+        && is_uint "$core" && is_uint "$plugins" && is_uint "$themes" \
+        && is_uint "$tcore" && is_uint "$tplugin" && is_uint "$ttheme"
 }
 
 # The check's own cache refresh lets Jetpack Sync report a pending plugin update,
@@ -41,7 +61,7 @@ check() {
 # and still publishes success=0.
 if check || { sleep {{ wordpress_update_check_retry_delay }} && check; }; then
     success=1
-    translations=$((${tcore:-0} + ${tplugin:-0} + ${ttheme:-0}))
+    translations=$((10#${tcore:-0} + 10#${tplugin:-0} + 10#${ttheme:-0}))
 else
     success=0
     core=$(last_count core)

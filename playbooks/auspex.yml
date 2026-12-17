@@ -46,6 +46,20 @@
       - 9100/tcp
       - 8080/tcp
       - 3001/tcp
+    # Isolate uptime-kuma.network (10.89.0.0/24) from host services ahead of
+    # netavark's runtime trusted-zone rule. Outbound LAN egress stays open so
+    # Uptime Kuma can monitor the rest of the fleet.
+    firewalld_policies:
+      uptime-kuma-host:
+        ingress_zones:
+          - ANY
+        egress_zones:
+          - HOST
+        target: CONTINUE
+        priority: -10
+        rich_rules:
+          - rule priority="-10" family="ipv4" source address="10.89.0.0/24" service name="dns" accept
+          - rule priority="0" family="ipv4" source address="10.89.0.0/24" drop
     # Bind the LAN rather than the role's loopback default: Grafana on solar
     # queries this.
     prometheus_listen_address: "{{ ansible_facts['default_ipv4']['address'] }}:9090"
@@ -115,13 +129,14 @@
     prometheus_alertmanager_targets:
       - 127.0.0.1:9093
     prometheus_alertmanager_instance: auspex:9093
-    # What the NAS's three storage box Hyper Backup tasks must mirror off-site, as
-    # the offsite_mirror probe measures each task's configuration against. Keep it in
-    # step with docs/backups.md and with the tasks themselves: a repo added to a
-    # host here but not to the DSM task raises OffsiteMirrorCoverageMissing, which
-    # is the point — that is exactly how rogue-trader-home-backup sat out of the
-    # home task for five weeks with every run reporting success. The folders are
-    # NAS-side share paths, and the task names are DSM's.
+    # What the NAS's five Hyper Backup tasks (three to the storage box, two to
+    # R2) must mirror off-site, as the offsite_mirror probe measures each task's
+    # configuration against. Keep it in step with docs/backups.md and with the
+    # tasks themselves: a repo added to a host here but not to the DSM task
+    # raises OffsiteMirrorCoverageMissing, which is the point — that is exactly
+    # how rogue-trader-home-backup sat out of the home task for five weeks with
+    # every run reporting success. The folders are NAS-side share paths, and the
+    # task names are DSM's (the two R2 tasks select the whole /xenos share).
     offsite_mirror_tasks:
       - name: podman-backup
         folders:
@@ -136,6 +151,16 @@
       - name: photos-backup
         folders:
           - /scriptorum/photos
+      - name: podman-backup-r2
+        folders:
+          - /astropath/solar-podman-backup
+          - /astropath/auspex-podman-backup
+          - /xenos
+      - name: home-backup-r2
+        folders:
+          - /astropath/solar-home-backup
+          - /astropath/scholam-home-backup
+          - /xenos
     # mdraid arrays expected on administratum, as the hourly nas-raid probe
     # compares /proc/mdstat against. Every array the NAS reports (declared or
     # not) is watched against mdstat's own active < total; this list catches a
@@ -197,9 +222,10 @@
           - 1.1.1.1:443
         labels:
           probe: uplink-canary
-      # The public sites end-to-end: each a 2xx through the Cloudflare/Firebase edge,
-      # plus per-site TLS expiry.
-      - module: http_2xx
+      # The public sites end-to-end: each a direct 2xx (redirects refused so an
+      # external target cannot bounce the host-networked prober onto internal
+      # addresses) through the Cloudflare/Firebase edge, plus per-site TLS expiry.
+      - module: http_2xx_no_redirect
         targets:
           - https://jonnyoc.uk
           - https://emmasedit.com

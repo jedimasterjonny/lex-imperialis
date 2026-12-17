@@ -98,6 +98,13 @@ fallback, which cannot be restored without a ZeroSSL credential.
 The container runs `NoNewPrivileges` and drops every capability except
 `NET_BIND_SERVICE`, which it needs to bind `:80`/`:443`.
 
+`caddy_publish_ports` lists the quadlet `PublishPort=` mappings (default
+`["80:80", "443:443", "443:443/udp"]`). Because `PublishPort` forwards via
+netavark DNAT and bypasses firewalld zone port rules, override it with an
+explicit host address and protocol (such as `<ip>:443:443/tcp`) when scoping
+exposure to one interface or closing unused ports. `caddy.network` pins
+`Subnet=10.89.0.0/24` so host `firewalld_policies` can isolate it.
+
 The Caddyfile sets `admin off` globally — config updates always recreate the
 container (to re-apply the `:ro,Z` SELinux relabel), so port `2019` is never
 needed. The wildcard vhost stamps default security headers (`?` + `defer`:

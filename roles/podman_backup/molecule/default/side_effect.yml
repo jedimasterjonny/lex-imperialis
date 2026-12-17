@@ -38,6 +38,6 @@
       become: true
 
     - name: Restore the volumes from the latest snapshot
-      ansible.builtin.command: "{{ podman_backup_restore_script }}"
+      ansible.builtin.command: "{{ podman_backup_restore_script }} --yes"
       changed_when: true
       become: true

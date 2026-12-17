@@ -27,8 +27,11 @@ the host does.
   directory bind-mounted read-only into the container.
 - `blackbox_exporter_listen_address` — address the exporter binds `/probe` and
   `/metrics` on; loopback by default so it is not exposed on the LAN.
-- `blackbox_exporter_modules` — prober modules rendered into `blackbox.yml`. Five
-  by default. Three are HTTP, probing over IPv4: `http_2xx`; `http_2xx_or_401`,
+- `blackbox_exporter_modules` — prober modules rendered into `blackbox.yml`. Six
+  by default. Four are HTTP, probing over IPv4: `http_2xx`; `http_2xx_no_redirect`,
+  which sets `follow_redirects: false` for external public targets so an upstream
+  redirect cannot bounce the host-networked prober onto internal addresses;
+  `http_2xx_or_401`,
   which additionally accepts a `401` — for an auth-walled endpoint, where the
   `401` is itself proof the daemon is up and serving, and accepting it keeps that
   service's credentials off the exporter; and `http_3xx`, which accepts only a
