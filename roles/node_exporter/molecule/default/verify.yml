@@ -180,12 +180,10 @@
 
     # A non-root user is this container's load-bearing security property, not a
     # detail. It mounts the host D-Bus system bus, and systemd authorises Manager
-    # calls by uid: as nobody, StartTransientUnit is refused where root succeeds, so
-    # the socket is a read-only view of unit state rather than arbitrary root. That
-    # comes from the *image* (`USER nobody`), not from anything this role sets — so
-    # an upstream image dropping it would silently turn the mount into a root
-    # escalation with nothing else here to notice. Hence assert the user, not just
-    # the caps.
+    # calls by uid: as nobody (65534:65534), StartTransientUnit is refused where
+    # root succeeds, so the socket is a read-only view of unit state rather than
+    # arbitrary root. The quadlet pins User=65534:65534 explicitly rather than
+    # trusting the image default; assert the pin directly alongside the caps.
     #
     # The rest is the other half of the posture: --privileged, an extra
     # security-opt, a borrowed namespace or a widened mount set all leave
@@ -196,7 +194,7 @@
         node_exporter: "{{ node_exporter_inspect.stdout | from_json | first }}"
       ansible.builtin.assert:
         that:
-          - node_exporter.Config.User | default('', true) not in ['', '0', 'root']
+          - node_exporter.Config.User | default('', true) == '65534:65534'
           - not (node_exporter.HostConfig.Privileged | default(false, true))
           - node_exporter.HostConfig.SecurityOpt | default([], true) | sort == ['label=disable', 'no-new-privileges']
           - node_exporter.HostConfig.NetworkMode | default('', true) == 'host'
