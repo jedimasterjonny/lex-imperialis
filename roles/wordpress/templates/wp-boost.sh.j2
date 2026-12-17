@@ -16,12 +16,30 @@ dir="{{ wordpress_textfile_dir }}"
 prom="$dir/wordpress-boost.prom"
 mkdir -p "$dir"
 
-# Last value published for a metric line, empty if none recorded yet — lets a
-# failed check carry the previous values rather than zero them. Takes the whole
-# metric name including any label set, so the two providers series resolve
+# raw-fenced so bash's length expansion does not open a Jinja comment. Accepts
+# empty (defaulted to 0 below) or 1-12 ASCII digits so untrusted output cannot
+# inject metric lines.
+{% raw %}
+is_uint() {
+    case "$1" in
+        *[!0123456789]*) return 1 ;;
+        *) [ "${#1}" -le 12 ] ;;
+    esac
+}
+{% endraw %}
+
+# Last value published for a metric line, 0 if none recorded yet or invalid —
+# lets a failed check carry the previous values rather than zero them. Takes the
+# whole metric name including any label set, so the two providers series resolve
 # separately.
 last_value() {
-    grep -m1 "^$1 " "$prom" 2>/dev/null | awk '{print $NF}'
+    local val
+    val=$(grep -m1 "^$1 " "$prom" 2>/dev/null | awk '{print $NF}')
+    if is_uint "$val"; then
+        printf '%s\n' "${val:-0}"
+    else
+        printf '0\n'
+    fi
 }
 
 # One wp-cli call for the whole state, rather than one per metric: seven
@@ -76,9 +94,12 @@ if state=$(wp eval '
         );
     }
 ' </dev/null 2>/dev/null |
-    awk '$1 == "boost_state" && !found { print $2, $3, $4, $5, $6, $7, $8; found = 1 } END { exit !found }'); then
+    awk '$1 == "boost_state" && !found { print $2, $3, $4, $5, $6, $7, $8; found = 1 } END { exit !found }') \
+    && read -r installed generated updated providers_ok providers_error stored_bytes regenerate_suggested <<<"$state" \
+    && is_uint "$installed" && is_uint "$generated" && is_uint "$updated" \
+    && is_uint "$providers_ok" && is_uint "$providers_error" \
+    && is_uint "$stored_bytes" && is_uint "$regenerate_suggested"; then
     success=1
-    read -r installed generated updated providers_ok providers_error stored_bytes regenerate_suggested <<<"$state"
 else
     success=0
     installed=$(last_value wordpress_boost_installed)

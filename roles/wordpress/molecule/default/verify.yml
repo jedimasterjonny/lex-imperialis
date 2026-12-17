@@ -486,6 +486,16 @@
       become: true
       changed_when: false
 
+    - name: The logical dump is readable only by its owner
+      ansible.builtin.command: >-
+        podman run --rm --volume wordpress-db-dump:/dump:ro
+        {{ wordpress_db_image }}
+        stat -c %a /dump/wordpress.sql
+      register: wordpress_dump_mode
+      become: true
+      changed_when: false
+      failed_when: wordpress_dump_mode.stdout != '600'
+
     # The successful run above fired ExecStopPost, which records the outcome
     # metric node_exporter scrapes.
     - name: Read the dump outcome metric after the successful run
@@ -616,6 +626,33 @@
       loop_control:
         label: "{{ item.item.failures }} failure(s)"
 
+    - name: Install a wp stand-in emitting an arithmetic-injection payload
+      ansible.builtin.copy:
+        dest: /run/wp-stand-in/wp
+        content: |
+          #!/bin/sh
+          printf 'a[$(touch /run/wp-stand-in/marker)]\n'
+        mode: "0755"
+      become: true
+
+    - name: Run the update check against the malicious stand-in
+      ansible.builtin.shell: >-
+        rm -f /run/wp-stand-in/marker
+        && PATH=/run/wp-stand-in:$PATH /usr/local/sbin/wp-update-check.sh
+        && test ! -e /run/wp-stand-in/marker
+        && cat {{ wordpress_textfile_dir }}/wordpress-updates.prom
+      register: wordpress_update_injected
+      changed_when: false
+      become: true
+
+    - name: Non-numeric update counts are rejected without expanding
+      ansible.builtin.assert:
+        that:
+          - "'wordpress_update_check_success 0' in wordpress_update_injected.stdout"
+          - "'marker' not in wordpress_update_injected.stdout"
+        fail_msg: "non-numeric wp output was not rejected by wp-update-check.sh"
+        quiet: true
+
     - name: The boost timer is active
       ansible.builtin.systemd_service:
         name: wordpress-boost.timer
@@ -665,6 +702,55 @@
           - "wordpress_boost_metric_text is search('(?m)^wordpress_boost_critical_css_regenerate_suggested 0$')"
         fail_msg: "the boost metric did not degrade to a complete zeroed file with Boost absent"
         quiet: true
+
+    - name: Install a wp stand-in emitting a non-numeric boost field
+      ansible.builtin.copy:
+        dest: /run/wp-stand-in/wp
+        content: |
+          #!/bin/sh
+          printf 'boost_state 1 0 bad 0 0 0 0\n'
+        mode: "0755"
+      become: true
+
+    - name: Run the boost check against the non-numeric stand-in
+      ansible.builtin.shell: >-
+        PATH=/run/wp-stand-in:$PATH /usr/local/sbin/wp-boost.sh
+        && cat {{ wordpress_textfile_dir }}/wordpress-boost.prom
+      register: wordpress_boost_invalid
+      changed_when: false
+      become: true
+
+    - name: Non-numeric boost fields are rejected and fall back to last values
+      ansible.builtin.assert:
+        that:
+          - "'wordpress_boost_success 0' in wordpress_boost_invalid.stdout"
+          - "'bad' not in wordpress_boost_invalid.stdout"
+        fail_msg: "non-numeric wp output was not rejected by wp-boost.sh"
+        quiet: true
+
+    - name: Read the timer-driven services' start timeouts
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}"
+        daemon_reload: true
+      loop:
+        - {name: wordpress-cron.service, timeout: 10min}
+        - {name: wordpress-update-check.service, timeout: 10min}
+        - {name: wordpress-boost.service, timeout: 10min}
+        - {name: wordpress-db-dump.service, timeout: 30min}
+      register: wordpress_oneshot_units
+      become: true
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Each timer-driven service sets a bounded start timeout
+      ansible.builtin.assert:
+        that:
+          - item.status.TimeoutStartUSec == item.item.timeout
+        fail_msg: "{{ item.item.name }} TimeoutStartUSec is {{ item.status.TimeoutStartUSec | default('unset') }}, expected {{ item.item.timeout }}"
+        quiet: true
+      loop: "{{ wordpress_oneshot_units.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
 
     # podman healthcheck run executes each container's HealthCmd; rc 0 = healthy.
     - name: Each container passes its healthcheck
