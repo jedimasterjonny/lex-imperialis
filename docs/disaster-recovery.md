@@ -159,7 +159,8 @@ rules above do not cover these tasks. See [administratum](#administratum-nas).
 
    It restores the latest snapshot to a scratch target first, then stops and
    asks: run from a terminal it prints how many of this host's volumes it is
-   about to swap and waits for a `y`, and does nothing without one. Only then
+   about to swap and waits for a `y`, and does nothing without one. Without a
+   terminal on stdin it refuses to proceed unless `--yes` is passed. Only then
    does it quiesce the quadlet units, swap the restored data into each volume
    (ownership, mode and SELinux label preserved) and restart them. A repository
    that is unreachable or unreadable therefore costs nothing: the volumes are
@@ -177,9 +178,10 @@ rules above do not cover these tasks. See [administratum](#administratum-nas).
    carry `alertmanager-data` — is named above the prompt and **skipped**: nothing
    in the script creates a volume. To take one back, `sudo podman volume create
    <name>` and run the restore again, which re-reads the snapshot in full. With
-   stdin not a terminal there is no prompt and nobody to read that warning, so
-   the run stops there instead — after the read, before the swap — rather than
-   swapping the rest and exiting 0 having dropped it.
+   `--yes` (including non-TTY runs) there is no prompt and nobody to read that
+   warning, so the run still stops there instead — after the read, before the
+   swap — rather than swapping the rest and exiting 0 having dropped it; re-run
+   interactively without `--yes` to confirm skipping it.
 
    Pass a snapshot ID to restore something other than the newest —
    `sudo /usr/local/sbin/podman-restore.sh <id>`, with IDs from
@@ -419,14 +421,18 @@ play, run locally, then the home restore.
    sudo zypper in -y restic
    sudo mkdir -p /mnt/astropath
    sudo mount -t nfs -o vers=4.1 administratum:/volume2/astropath /mnt/astropath
-   sudo env RESTIC_PASSWORD="$(bin/vault-var.sh scholam_restic_password)" \
-     restic --repo /mnt/astropath/scholam-home-backup \
+   sudo install -m 0600 -o root -g root /dev/null /run/restic.pw
+   bin/vault-var.sh scholam_restic_password | sudo tee /run/restic.pw >/dev/null
+   sudo restic --password-file /run/restic.pw \
+     --repo /mnt/astropath/scholam-home-backup \
      restore latest --include /home/jonny/.ssh --target /var/tmp/key-restore
+   sudo rm -f /run/restic.pw
    sudo install -D -m 0600 -o jonny -g users \
      /var/tmp/key-restore/home/jonny/.ssh/id_ed25519 /home/jonny/.ssh/id_ed25519
    sudo install -D -m 0644 -o jonny -g users \
      /var/tmp/key-restore/home/jonny/.ssh/id_ed25519.pub \
      /home/jonny/.ssh/id_ed25519.pub
+   sudo rm -rf /var/tmp/key-restore
    sudo umount /mnt/astropath
    ```
 
@@ -667,8 +673,9 @@ loose: a branch need not be up to date to merge, for the reasons in
 `pre-commit`, `secret-scan`, `molecule-gate`, `terraform-gate`, and `site-gate`
 checks, plus a PR before any merge to `main`; blocks force-push and deletion)
 from the repo root. This needs a GitHub credential with **Administration: write**
-on the repo; the restored `gh` token does not have it, so grant it to the PAT
-first or recreate the ruleset in the web UI:
+on the repo; `.config/gh/hosts.yml` is excluded from backups, so re-authenticate
+with `gh auth login` using a PAT that holds it (and revoke the grant afterwards)
+or recreate the ruleset in the web UI:
 
 ```bash
 gh api --method POST \
