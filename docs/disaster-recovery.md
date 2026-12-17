@@ -44,7 +44,7 @@ first (below), or drive the others from any machine meeting the above.
 
 ## What is and isn't backed up
 
-The full backup architecture — all seven layers — is in [`backups.md`](backups.md);
+The full backup architecture — all eight layers — is in [`backups.md`](backups.md);
 this is the recovery-relevant summary.
 
 `podman_backup` runs on `solar`, `rogue-trader` and `auspex`, writing a per-host
@@ -71,11 +71,22 @@ dashboards and not recovery — but it makes the TSDB the one part of the fleet
 with no copy anywhere. Alertmanager's silences and Uptime Kuma's hand-entered
 monitors beside it are in the host's podman repo.
 
+**Immutable NAS snapshots:** DSM Snapshot Replication takes daily WORM btrfs
+snapshots at `05:00` (`Europe/London`) on `scriptorum` (30-day lock; 30 daily /
+4 weekly / 3 monthly), `astropath` (14-day lock; 14 latest) and `xenos` (14-day
+lock; 14 latest), with `arr-data` excluded and `#snapshot` hidden. A deleted
+photo or wiped restic repo can be rolled back locally from DSM before reaching
+off-site copies.
+
 **Off-site copy:** three Synology Hyper Backup tasks mirror the on-NAS backups
 off-site to a Hetzner storage box over rsync, each a plain true mirror (latest
-state only, no version history): the `*-podman-backup` repos on Wednesday 02:00,
+state only): the `*-podman-backup` repos on Wednesday 02:00,
 the `*-home-backup` repos on Thursday 04:00, and the `/scriptorum/photos` library
-on Tuesday 03:00 — each an hour or more after the run it copies. A failed run
+on Tuesday 03:00 — each an hour or more after the run it copies. On top of the
+live mirror, Hetzner takes automated read-only ZFS snapshots of `port-wander`
+weekly on Friday at `05:00` UTC (retaining the latest 8 under `.snapshot/`,
+deletable only via the Hetzner Console — never over SSH/rsync by the NAS
+sub-account). A failed run
 alerts by email, but a task that silently stops copying a folder does not fail:
 it finishes, reports success and mails nothing. The watch on that is the
 `offsite_mirror` probe on `auspex` — `OffsiteMirrorCoverageMissing` fires on a
@@ -94,8 +105,9 @@ The tasks reach the box through the `storagebox_gateway` forward on
 the Cloudflare R2 bucket `reclusiam` — `podman-backup-r2` Wednesday 06:00,
 `home-backup-r2` Thursday 06:00; the photo library is not among them. This is
 the copy to reach for when port-wander cannot serve: the NAS and the storage box
-lost together, no route back to the box, or the mirror having already copied the
-damage onto it — R2 holds 52 weekly versions where port-wander holds none. The
+lost together, no route back to the box, or a longer rollback window than
+port-wander's 8 weekly snapshots — R2 holds 52 weekly versions on an independent
+provider and direct HTTPS path. The
 NAS reaches R2 directly over HTTPS, so none of the gateway recovery applies. Its
 watch is the `r2_mirror` probe on `auspex` (`R2MirrorContainerMissing`,
 `ContainerStale`, `StrandedParts`, `R2MirrorProbeFailed`); the `OffsiteMirror*`
@@ -576,16 +588,29 @@ data, so losing it is no longer a monitoring outage.
 
 Recover the appliance with DSM (Hyper Backup / the RAID) — intact disks under a
 reinstalled DSM need the volume encryption key from Prerequisites — then re-export
-the shares the fleet mounts, **with the same options**, which are part of what has
-to be recreated and are in no backup. `astropath` maps root to the `admin` account
-(DSM's "Map root to admin"): the backup share roots are ACL-gated to `jonny` and
-`administrators`, so any other squash identity is refused and restic silently
-cannot write its repos. `scriptorum` keeps "No mapping", which is what lets rootful
-podman traverse it at container start. `solar`, `scholam` and `auspex` mount
-`astropath`; `rogue-trader` mounts its own `xenos` export under that name, with
-the same mapping and exported to it alone, which is the share's whole point — a
-compromised public box reaches only its own repos; `solar` and `scholam` also
-mount `scriptorum`. Those mounts are what the arr stack and the backups run on.
+the shares the fleet mounts, **with the same options** (every export must enforce
+`secure` / disallow non-privileged ports and Btrfs data checksums), which are
+part of what has to be recreated and are in no backup:
+
+- **`astropath`** (`/volume2/astropath`, "Map root to admin") — exported to
+  `solar`, `scholam` and `auspex`. The backup share roots are ACL-gated to
+  `jonny` and `administrators`, so any other squash identity is refused and
+  restic silently cannot write its repos.
+- **`xenos`** (`/volume2/xenos`, "Map root to admin") — exported to
+  `rogue-trader` alone (mounted under `/nfs/astropath`), so a compromised public
+  box reaches only its own repos.
+- **`scriptorum`** (`/volume1/scriptorum`, "No mapping") — holds `/photos` and
+  personal files, exported to **`scholam` alone** so a compromise on `solar`
+  cannot reach the photo library.
+- **`arr-data`** (`/volume1/arr-data`, "No mapping") — holds `*arr`/Plex media
+  and downloads, exported to **`solar` alone** (mounted at `/nfs/arr-data`);
+  "No mapping" lets rootful podman traverse it at container start.
+
+Recreate the DSM Snapshot Replication schedules too (daily `05:00`, `#snapshot`
+hidden: `scriptorum` 30-day WORM lock / 30 daily, 4 weekly, 3 monthly;
+`astropath` and `xenos` 14-day WORM lock / 14 latest; `arr-data` excluded) —
+those are DSM-side config and live in no repo backup. Those mounts are what the
+arr stack and the backups run on.
 
 The off-site coverage and NAS RAID probes on `auspex` break too: re-add their
 shared public key (`/etc/offsite-mirror/id_ed25519.pub`) to the `jonny`
@@ -613,10 +638,14 @@ Hyper Backup config (see [`secret-rotation.md`](secret-rotation.md)) — if that
 went with the NAS, reset the sub-account password in the Console.
 
 Then restore those tasks' sets to return the repos to
-`/volume2/astropath/` and `/volume2/xenos/`, and the photo library to its share; solar's, scholam's,
-rogue-trader's and auspex's backups can then be restored as normal. The laptop's `time-machine`
-SMB share on `scriptorum` is not mirrored off-site, so it is not recovered — the
-laptop simply resumes Time Machine onto the rebuilt share.
+`/volume2/astropath/` and `/volume2/xenos/`, and the photo library to
+`/volume1/scriptorum/photos` (if the latest mirror already propagated damage,
+pull from an earlier weekly snapshot under `port-wander`'s read-only `.snapshot/`
+directory); solar's, scholam's,
+rogue-trader's and auspex's backups can then be restored as normal. The
+`arr-data` media share and the laptop's `time-machine` SMB share on Volume 1 are
+not mirrored off-site, so neither is recovered — media is re-acquired by the arr
+stack and the laptop simply resumes Time Machine onto the rebuilt share.
 
 The restic repos have a second off-site copy in the Cloudflare R2 bucket
 `reclusiam`, written by two more Hyper Backup tasks (`podman-backup-r2`
