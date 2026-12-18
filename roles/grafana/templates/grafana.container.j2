@@ -5,10 +5,32 @@ Description=Grafana
 ContainerName=grafana
 Image={{ grafana_image }}
 Network=caddy.network
+User=472:472
 NoNewPrivileges=true
 DropCapability=all
-{# grafana runs non-root as its own user (472) on an unprivileged port, so it #}
-{# needs no capability back. #}
+{# grafana runs non-root as its own user (472), pinned explicitly rather than #}
+{# relying on the image's USER, on an unprivileged port; no capability back. #}
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+# 512 keeps headroom above Grafana's runtime thread count (~146 PIDs).
+PidsLimit=512
+Ulimit=core=0
+Environment=GF_SERVER_DOMAIN=grafana.{{ grafana_domain }}
+Environment=GF_SERVER_ROOT_URL=https://grafana.{{ grafana_domain }}/
+# HealthCmd probes http://localhost:3000/api/health, and Caddy enforces the vhost.
+Environment=GF_SERVER_ENFORCE_DOMAIN=false
+Environment=GF_SECURITY_COOKIE_SECURE={{ grafana_cookie_secure | bool | lower }}
+Environment=GF_SECURITY_COOKIE_SAMESITE=lax
+Environment=GF_SECURITY_DISABLE_GRAVATAR=true
+Environment=GF_SECURITY_ALLOW_EMBEDDING=false
+Environment=GF_SECURITY_CONTENT_TYPE_PROTECTION=true
+# Caddy sets HSTS on the wildcard TLS vhost.
+Environment=GF_SECURITY_STRICT_TRANSPORT_SECURITY=false
+Environment=GF_AUTH_ANONYMOUS_ENABLED=false
+Environment=GF_USERS_ALLOW_SIGN_UP=false
+Environment=GF_USERS_ALLOW_ORG_CREATE=false
+Environment=GF_ANALYTICS_REPORTING_ENABLED=false
+Environment=GF_ANALYTICS_CHECK_FOR_UPDATES=false
 EnvironmentFile=/etc/grafana/env
 # :Z relabels both mounts container_file_t on each start: container_t may read
 # the host's default /etc label but not watch it, and the dashboard provisioner
@@ -28,6 +50,8 @@ HealthRetries=3
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=1G
+CPUQuota=200%
 Restart=on-failure
 TimeoutStartSec=900
 
