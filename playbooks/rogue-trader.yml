@@ -62,6 +62,9 @@
     # DNS flip.
     caddy_cloudflare_api_token: "{{ rogue_trader_cloudflare_api_token }}"
     caddy_wildcard: false
+    # No long-running media streams on this host; bounds slow response delivery
+    # alongside the global read_header/read_body/idle defaults.
+    caddy_write_timeout: "120s"
     # Publish only 443/tcp on the public IPv4 address: PublishPort forwards via
     # netavark DNAT (bypassing firewalld zone port rules), so bare 443:443 also
     # exposed Caddy on wg0, and Cloudflare terminates HTTP->HTTPS and talks to
@@ -82,6 +85,7 @@
     wordpress_origin_pull: true
     wordpress_db_password: "{{ rogue_trader_wordpress_db_password }}"
     wordpress_db_root_password: "{{ rogue_trader_wordpress_db_root_password }}"
+    wordpress_valkey_password: "{{ rogue_trader_valkey_password }}"
     # 443 for the public site; Cloudflare terminates HTTP->HTTPS at the edge.
     # wg0 is isolated in the dedicated wireguard zone below so https stays
     # strictly on the public NIC and tunnel services stay off public.
@@ -152,10 +156,12 @@
             rule family="ipv4"
             source address="{{ rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list | first }}/32"
             port port="23" protocol="tcp" accept
-    # Isolate caddy.network (10.89.0.0/24) via negative-priority policies so
-    # netavark's runtime addition of container subnets to trusted cannot bypass
-    # them. Containers reach only DNS on the host and public addresses beyond it
-    # (blocking host services, the WireGuard LAN and cloud metadata).
+    # Isolate caddy.network (10.89.0.0/24) and wordpress-backend.network
+    # (10.89.1.0/24) via negative-priority policies so netavark's runtime
+    # addition of container subnets to trusted cannot bypass them. Both reach
+    # only DNS on the host; caddy.network gets public addresses beyond it
+    # (blocking host services, the WireGuard LAN and cloud metadata), while
+    # wordpress-backend.network (Internal=true) gets no egress past its subnet.
     firewalld_policies:
       caddy-host:
         ingress_zones:
@@ -185,6 +191,33 @@
           - rule family="ipv4" source address="10.89.0.0/24" destination address="192.168.0.0/16" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="169.254.0.0/16" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="100.64.0.0/10" drop
+      wordpress-backend-host:
+        ingress_zones:
+          - ANY
+        egress_zones:
+          - HOST
+        target: CONTINUE
+        priority: -10
+        rich_rules:
+          # Allow aardvark-dns on 10.89.1.1:53 so containers on the internal
+          # network resolve wordpress-db and wordpress-valkey.
+          - rule priority="-10" family="ipv4" source address="10.89.1.0/24" service name="dns" accept
+          - rule priority="0" family="ipv4" source address="10.89.1.0/24" drop
+      wordpress-backend-egress:
+        ingress_zones:
+          - ANY
+        egress_zones:
+          - ANY
+        target: CONTINUE
+        priority: -10
+        rich_rules:
+          # br_netfilter (bridge-nf-call-iptables=1) routes intra-bridge L2
+          # traffic through FORWARD; allow sibling containers on
+          # wordpress-backend ahead of the drop.
+          - rule priority="-10" family="ipv4" source address="10.89.1.0/24" destination address="10.89.1.0/24" accept
+          # wordpress-backend is Internal=true and needs zero egress beyond its
+          # own subnet.
+          - rule priority="0" family="ipv4" source address="10.89.1.0/24" drop
   pre_tasks:
     # rogue-trader cannot resolve LAN names; resolve scholam and auspex on the
     # control host at apply time so no new private addresses enter this repo.
