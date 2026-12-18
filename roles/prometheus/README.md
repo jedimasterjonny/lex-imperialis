@@ -34,6 +34,14 @@ watch the split. Scraper and TSDB on one host need none of it.
   retention invites a long-range Grafana query that is not.
   `--storage.tsdb.retention.size` is the lever if it ever bites.
 
+## Hardening
+
+The container runs with `NoNewPrivileges`, drops every capability, and stays on
+the image's non-root `nobody` user. Its root filesystem is read-only
+(`ReadOnly=true`) with a `noexec,nosuid,nodev` tmpfs at `/tmp`, while
+`prometheus-data` remains writable at `/prometheus`. Process and cgroup limits
+are `PidsLimit=128`, `Ulimit=core=0`, `MemoryMax=1G`, and `CPUQuota=200%`.
+
 ## Variables
 
 - `prometheus_config_dir` — where `prometheus.yml` and `rules/` are rendered, and
