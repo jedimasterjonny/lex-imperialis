@@ -117,6 +117,14 @@ needed. The wildcard vhost stamps default security headers (`?` + `defer`:
 header an upstream emits intact, plus a one-year `Strict-Transport-Security`
 header when TLS is on.
 
+Global HTTP server timeouts (`servers { timeouts { ... } }`) are set via
+`caddy_read_header_timeout` (`10s`), `caddy_read_body_timeout` (`120s`,
+leaving headroom for 64 MB WordPress uploads on slower links),
+`caddy_write_timeout` (empty by default so streaming backends and large
+downloads are not cut off; `rogue-trader` sets `120s`), and
+`caddy_idle_timeout` (`2m`). An empty value omits its directive; leaving all
+four empty omits the `servers` block.
+
 ## Production setup
 
 In the vault:

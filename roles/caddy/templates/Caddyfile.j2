@@ -2,6 +2,24 @@
 	# Config changes always recreate the container (for the :ro,Z SELinux
 	# relabel), so the localhost:2019 admin API is never used.
 	admin off
+{% if caddy_read_header_timeout | length > 0 or caddy_read_body_timeout | length > 0 or caddy_write_timeout | length > 0 or caddy_idle_timeout | length > 0 %}
+	servers {
+		timeouts {
+{% if caddy_read_header_timeout | length > 0 %}
+			read_header {{ caddy_read_header_timeout }}
+{% endif %}
+{% if caddy_read_body_timeout | length > 0 %}
+			read_body {{ caddy_read_body_timeout }}
+{% endif %}
+{% if caddy_write_timeout | length > 0 %}
+			write {{ caddy_write_timeout }}
+{% endif %}
+{% if caddy_idle_timeout | length > 0 %}
+			idle {{ caddy_idle_timeout }}
+{% endif %}
+		}
+	}
+{% endif %}
 {% if caddy_cloudflare_api_token %}
 	# Cloudflare takes minutes, not seconds, to publish an API write to its
 	# authoritative nameservers for this zone: a challenge record created at

@@ -22,6 +22,16 @@ caddy_publish_ports:
   - "443:443"
   - "443:443/udp"
 
+# Global HTTP server timeouts (Caddy duration strings). An empty value omits the
+# directive; leaving all four empty omits the servers block. read_body leaves
+# headroom for 64 MB WordPress uploads on slower links while bounding slow-POST;
+# write defaults empty so Plex/media streaming and large downloads on solar are
+# not severed (rogue-trader sets "120s").
+caddy_read_header_timeout: "10s"
+caddy_read_body_timeout: "120s"
+caddy_write_timeout: ""
+caddy_idle_timeout: "2m"
+
 # Wildcard-vhost backends this repo does not deploy, so no role of their own
 # drops a snippet for them: <subdomain> -> the upstream caddy proxies to. Their
 # only reason to exist is a real cert — the fleet's wildcard is already issued,

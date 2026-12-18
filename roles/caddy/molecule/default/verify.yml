@@ -50,6 +50,27 @@
       changed_when: false
       failed_when: caddy_admin_probe.rc != 7
 
+    - name: Read the rendered Caddyfile
+      ansible.builtin.slurp:
+        src: /etc/caddy/Caddyfile
+      register: caddy_caddyfile
+      become: true
+
+    - name: The Caddyfile sets the default server timeouts and omits write
+      vars:
+        caddyfile: "{{ caddy_caddyfile.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'servers {' in caddyfile"
+          - "'timeouts {' in caddyfile"
+          - caddyfile.index('servers {') < caddyfile.index('timeouts {')
+          - "'read_header 10s' in caddyfile"
+          - "'read_body 120s' in caddyfile"
+          - "'idle 2m' in caddyfile"
+          - caddyfile is not search('^[ \t]*write ', multiline=True)
+        fail_msg: the rendered Caddyfile is missing default server timeouts or emitted write
+        quiet: true
+
     # A foreign Host matches no site block; the http:// catch-all answers 404
     # rather than Caddy's default empty 200.
     - name: A foreign host 404s
@@ -170,12 +191,28 @@
           - "'propagation_delay' in caddy_dns01_adapt.stdout"
           - "'propagation_timeout' in caddy_dns01_adapt.stdout"
           - "(caddy_dns01_adapt.stdout | from_json).admin.disabled | default(false)"
+          - "(caddy_dns01_adapt.stdout | from_json).apps.http.servers | length > 0"
           - "'Strict-Transport-Security' in caddy_dns01_adapt.stdout"
           - "'max-age=31536000' in caddy_dns01_adapt.stdout"
         fail_msg: >-
           the adapted DNS-01 config is missing propagation options, admin off,
-          or Strict-Transport-Security
+          HTTP servers, or Strict-Transport-Security
         quiet: true
+
+    - name: The adapted HTTP servers carry the default timeouts and omit write_timeout
+      vars:
+        caddy_servers: "{{ (caddy_dns01_adapt.stdout | from_json).apps.http.servers | dict2items }}"
+      ansible.builtin.assert:
+        that:
+          - item.value.read_header_timeout | default(0) == 10000000000
+          - item.value.read_timeout | default(0) == 120000000000
+          - item.value.idle_timeout | default(0) == 120000000000
+          - "'write_timeout' not in item.value"
+        fail_msg: "adapted server {{ item.key }} timeouts drifted: {{ item.value }}"
+        quiet: true
+      loop: "{{ caddy_servers }}"
+      loop_control:
+        label: "{{ item.key }}"
 
     # A non-zero exit fails the task, proving curl resolves in the image and the
     # 204 health endpoint answers.
