@@ -3,14 +3,15 @@
 # systemd ExecStopPost hook for beets-pipeline.service: publish the screening
 # backlog as node_exporter textfile metrics so Prometheus can alert on albums the
 # pipeline parked — a run that quarantines everything still exits 0, so the unit
-# state alone never surfaces it. The wrapper runs in-container; this runs on the
-# host, so it reads the host quarantine path (arr_data_root mounts at /data).
+# state alone never surfaces it. Phase 1 and /data mutations run in-container
+# while the pipeline wrapper drives lidarr on the host; this reads the host
+# quarantine path (arr_data_root mounts at /data).
 set -euo pipefail
 
 dir="{{ arr_beets_metric_textfile_dir }}"
 quar="{{ arr_data_root }}{{ arr_beets_quarantine_dir | regex_replace('^/data/', '/') }}"
 
-# Count the album dirs the in-container wrapper parks: no-match albums sit directly
+# Count the album dirs the pipeline parks: no-match albums sit directly
 # under quarantine (minus the lidarr-rejected subdir), matched albums lidarr refused
 # sit under lidarr-rejected. A find error is swallowed (|| true) so a fresh host with
 # no dir yet, or a transient NFS read, still yields a count and reaches the publish

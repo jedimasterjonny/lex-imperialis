@@ -36,17 +36,13 @@ match, only deluxe/APE rips) or the operator says to pause.
 
 **Reach Lidarr internally.** This repo is public, so the external hostname must
 never appear in it. Lidarr is at `http://lidarr:8686` (`arr_beets_lidarr_url`) on
-solar's container network, and the `beets` container can reach it and already holds
-the API key as `LIDARR__AUTH__APIKEY` (from the 0600 `/etc/arr/lidarr.env`). Run the
-API helpers there: stage a script under `/data/downloads/` (beets sees the host
-`/nfs/arr-data/downloads/`) and run
-`ansible solar -b --vault-password-file .vault_pass -m shell -a 'set -a; .
-/etc/arr/lidarr.env; podman exec --env LIDARR__AUTH__APIKEY beets /lsiopy/bin/python3
-/data/downloads/<x>.py'`. `/etc/arr/lidarr.env` (a `KEY=value` file) is in scope only
-for the systemd service, not an ad-hoc shell, so source it first — `-b` runs as root,
-which can read the 0600 file — then `--env` copies it into the container; the script
-takes `BASE=http://lidarr:8686` and the key from `os.environ`. `/lsiopy/bin/python3`
-carries `mutagen`. Never write the external FQDN or the key into a repo file.
+solar's container network; the `beets` container does not hold the Lidarr API
+key (the host pipeline wrapper reads it from the 0600 `/etc/arr/lidarr.env`). Run
+ad-hoc API helpers from the host via `/etc/arr/lidarr.env` against `wireguard`'s
+`caddy.network` IP on `:8686` (or, for `mutagen` scripts that need
+`/lsiopy/bin/python3`, stage the script under `/data/downloads/` and keep the API
+call on the host so the key stays out of `beets`). Never write the external FQDN
+or the key into a repo file.
 
 - **Profiles / root**: High Quality = `qualityProfileId 7`, Album Only =
   `metadataProfileId 3` (confirm via `GET /api/v1/metadataprofile` if unsure), root
@@ -101,8 +97,8 @@ poke cap land in `…/quarantine/lidarr-rejected/<album>`.
 **Watch.** Run a background poll that exits — notifying you — when there is work.
 Each tick reads the host metric file
 `/var/lib/node_exporter/textfile_collector/beets-pipeline.prom`
-(`beets_pipeline_quarantine_albums`, `…_lidarr_rejected_albums`) and the in-container
-poke counters (`podman exec beets cat /config/pipeline/pokes/*`) against the cap
+(`beets_pipeline_quarantine_albums`, `…_lidarr_rejected_albums`) and the host
+poke counters (`/var/lib/arr-beets-pokes/*`) against the cap
 `arr_beets_poke_cap`= 6. Exit when quarantine>0 or rejected>0 — **not** on a high poke.
 A staged album Lidarr won't auto-import (edition mismatch) climbs the poke cap and caps
 into `lidarr-rejected` on the pipeline's own timer, where the orchestrator drains it;

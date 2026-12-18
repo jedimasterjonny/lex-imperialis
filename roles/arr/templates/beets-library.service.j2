@@ -6,4 +6,5 @@ After=beets.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=1h
 ExecStart=/usr/local/sbin/beets-library.sh
