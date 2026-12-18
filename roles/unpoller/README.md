@@ -54,15 +54,19 @@ so the `user`/`pass` the shipped config still carries are inert while it is set.
 - `unpoller_interval` — how often the poller refreshes the cache it serves.
   Upstream decouples this from the scrape cadence, so it is what actually drives
   API calls against the controller.
+- `unpoller_uid` — dedicated non-root UID/GID the container runs under (`3012`
+  by default).
 
 ## Contract
 
 - The poller is stateless — no data volume, no bind mount, nothing but the
   environment file.
-- `DropCapability=all` and `NoNewPrivileges`. The distroless image sets no `USER`,
-  so the container runs as root — which is why `verify` asserts `EffectiveCaps` as
-  well as `BoundingCaps`, where a non-root container's effective set is empty
-  regardless of the drop and asserting on it would be a check that cannot fail.
+- Runs under `User=<unpoller_uid>:<unpoller_uid>` (the distroless image sets no
+  `USER`) with `DropCapability=all`, `NoNewPrivileges`, a read-only root
+  filesystem (`Tmpfs=/tmp:rw,noexec,nosuid,nodev`), `PidsLimit=64`,
+  `Ulimit=core=0`, `MemoryMax=128M`, and `CPUQuota=100%`. Because the container
+  is non-root, `EffectiveCaps` is always empty, so `verify` asserts
+  `BoundingCaps` only.
 - **`HealthCmd=none`.** No published image carries a `HEALTHCHECK`, though
   upstream's `Dockerfile` declares one: the release is built by goreleaser to OCI
   media types, and `HEALTHCHECK` is a Docker-only config extension BuildKit drops on

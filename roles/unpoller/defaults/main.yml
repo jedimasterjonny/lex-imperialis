@@ -24,3 +24,7 @@ unpoller_verify_ssl: false
 # unpoller job scrapes at the same 60s, and UnpollerPollOverdue's 5m threshold is
 # sized in multiples of it.
 unpoller_interval: 60s
+
+# Dedicated non-root UID/GID the container runs under (clear of 3004-3011 in
+# arr/homepage, 3013 in blackbox_exporter, and 3014 in alertmanager).
+unpoller_uid: 3012

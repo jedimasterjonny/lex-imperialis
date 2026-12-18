@@ -8,10 +8,15 @@ Image={{ unpoller_image }}
 # bind address comes from the environment file, and is loopback, so only the
 # co-located scraper reaches /metrics — never the LAN.
 Network=host
+User={{ unpoller_uid }}:{{ unpoller_uid }}
 NoNewPrivileges=true
 DropCapability=all
-{# Distroless static image with no USER, so the process runs as root; it opens
-   ordinary sockets and needs no capability back. #}
+{# Distroless static image with no USER; pinned to a dedicated non-root UID/GID.
+   It opens ordinary sockets on an unprivileged port and needs no capability back. #}
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=64
+Ulimit=core=0
 # The controller URL and API key, kept out of this world-readable unit.
 EnvironmentFile=/etc/unpoller/env
 # Upstream's Dockerfile declares a 30s HEALTHCHECK, but no published image carries
@@ -25,6 +30,8 @@ EnvironmentFile=/etc/unpoller/env
 HealthCmd=none
 
 [Service]
+MemoryMax=128M
+CPUQuota=100%
 # unpoller dies on the stop's SIGTERM and exits 143, which systemd would
 # otherwise record as a failed stop.
 SuccessExitStatus=143
