@@ -167,28 +167,30 @@ Two workflows gate and deploy the `jonnyoc-site` Hugo site to Firebase Hosting
 (project `jonnyoc-website`). Both set up Go (for the Hugo Module theme fetch)
 and a pinned Hugo (`hugo-version` is renovate-tracked).
 
-**firebase (merge)** fires on a push to `main` under `jonnyoc-site/**`, builds
-`hugo --minify` (honouring `buildFuture=false`/`expiryDate`), re-checks the CSP
-`script-src` hashes, pre-warms the pinned `firebase-tools` before GCP auth (so
-npm install runs without credentials in the environment), authenticates keylessly
-via Workload Identity Federation (main-branch only — the deploy SA in
-`terraform/`), and deploys the live channel (`firebase-tools` is renovate-tracked).
+**firebase (merge)** fires on a push to `main` under `jonnyoc-site/**` (or this
+workflow), builds `hugo --minify` (honouring `buildFuture=false`/`expiryDate`),
+re-checks the CSP `script-src` hashes, pre-warms the pinned `firebase-tools`
+before GCP auth (so npm install runs without credentials in the environment),
+authenticates keylessly via Workload Identity Federation (main-branch only — the
+deploy SA in `terraform/`), and deploys the live channel (`firebase-tools` is
+renovate-tracked).
 
 **firebase (check)** runs on every PR (no path filter, like molecule) so its
-`site-gate` check is always reported. A `discover` job scopes it to PRs touching
-`jonnyoc-site/`, `bin/check-csp-hashes.py`, or this workflow — `*.md` is kept,
-unlike terraform's discover, since the site's content is markdown. In scope, the
-**build** job builds exactly as the merge deploy does (`hugo --minify`, no
-secret, so it runs for fork PRs too) and checks the CSP `script-src` hashes.
+`site-gate` check is always reported. A `discover` job scopes it to non-draft
+PRs touching `jonnyoc-site/`, `bin/check-csp-hashes.py`, or either
+`firebase-hosting` workflow — `*.md` is kept, unlike terraform's discover, since
+the site's content is markdown. In scope, the **build** job builds exactly as
+the merge deploy does (`hugo --minify`, no secret, so it runs for fork PRs too)
+and checks the CSP `script-src` hashes.
 
 ### site-gate
 
 A fixed-name summary job (`if: always()`, `needs:` `discover` and `build`) that
 fails if either failed or was cancelled and passes when the build skips (a
-non-site PR). It reflects the secret-free build — which runs on every in-scope PR,
-forks included — and gates the exact content the live deploy builds. This is the
-required check the `main` ruleset uses so a build-breaking hugo or theme bump
-can't automerge.
+non-site or draft PR). It reflects the secret-free build — which runs on every
+in-scope PR, forks included — and gates the exact content the live deploy
+builds. This is the required check the `main` ruleset uses so a build-breaking
+hugo or theme bump can't merge.
 
 ## terraform
 
@@ -202,12 +204,14 @@ nothing).
 
 A PR runs `tofu plan` and posts it as a single in-place PR comment; a push to
 `main` applies **the saved plan file**, not a fresh re-plan, so what applies is
-what was logged. The plan is scanned for a delete or replace: finding one fails
-the gate on a PR (blocking an automerge) and halts before the apply on a merge, so
-a destructive plan never applies unattended while a routine in-place bump flows
-through — the coupling that matters, since renovate automerges minor/patch bumps
-with no human reading the plan. The weekly run plans `main` against live infra
-and fails on any drift.
+what was logged. The plan is scanned for a delete or replace: finding one fails the gate on a PR
+and halts before the apply on a merge, so a destructive plan never applies
+unattended (including when drift turns a change destructive between PR plan and
+merge). Renovate holds `terraform-provider` and `opentofu/opentofu` bumps (along
+with `opentofu/setup-opentofu`, `actions/checkout`, and
+`google-github-actions/auth`) with `automerge: false` and the `review` label, so
+minor and patch bumps wait on human review rather than automerging unread. The
+weekly run plans `main` against live infra and fails on any drift.
 
 The Cloudflare/Hetzner provider tokens split by privilege: a PR plans with
 read-only counterparts held as plain repo secrets (a PR that grabbed them still
@@ -230,22 +234,36 @@ gated plan), and passes when a non-infra PR skips the plan.
 
 ## hugo go.sum autofix
 
-Fires on a PR touching `jonnyoc-site/go.{mod,sum}` (gated to non-draft,
-same-repo `renovate[bot]` PRs). Blowfish (the Hugo theme) is an indirect gomod
-require, so Renovate's `go get` records only its `/go.mod` hash and leaves the
-superseded lines behind; only Hugo's own tooling records the content hash, and
-the Mend-hosted Renovate app can't run it. This job regenerates a complete, tidy
-`go.sum` (`hugo mod tidy` plus a build) and amends it into the Renovate commit,
-so each bump stays one clean commit rather than growing a checksum-fixup churn.
+Fires on a PR touching `jonnyoc-site/go.{mod,sum}` (both jobs gated to
+non-draft, same-repo `renovate[bot]` PRs with `contents: read`). Blowfish (the
+Hugo theme) is an indirect gomod require, so Renovate's `go get` records only
+its `/go.mod` hash and leaves the superseded lines behind; only Hugo's own
+tooling records the content hash, and the Mend-hosted Renovate app can't run it.
+The workflow splits into two jobs so Hugo never runs with write credentials:
+
+- **`regen`** (`regenerate go.sum`) holds no secrets, checks out the PR head at
+  depth 1, runs `hugo mod tidy` plus a build, aborts if the theme require or
+  anything else in `go.mod` changed, and emits `orig_sha` and base64-encoded
+  `go.sum` when `go.sum` changed.
+- **`push`** (`commit go.sum`) runs only when `go.sum` changed. Before minting
+  the App token, it verifies `orig_sha` matches `pull_request.head.sha`,
+  validates the decoded `go.sum` is non-empty, within 64 KiB, NUL-free,
+  newline-terminated, and composed solely of strict Go `h1:` checksum lines with
+  no `..` path-traversal segments, checks out `pull_request.head.sha` at full
+  history, re-checks `HEAD` against `orig_sha`, rejects symlinks on
+  `jonnyoc-site` or `jonnyoc-site/go.sum`, writes `jonnyoc-site/go.sum`, and
+  confirms it differs. Only then does it mint the token, stage only
+  `jonnyoc-site/go.sum`, amend Renovate's commit (one clean commit per bump, no
+  checksum-fixup churn), and force-push with `--force-with-lease`.
 
 The amend is force-pushed with a short-lived token from the `lexographer` **GitHub
-App** (`AUTOFIX_APP_ID` / `AUTOFIX_APP_KEY`), not `GITHUB_TOKEN`: a `GITHUB_TOKEN`
-push wouldn't re-trigger the required `site-gate` check and would hang the PR.
-The App token is minted only when `go.sum` actually changed and passed
+App** (`AUTOFIX_APP_ID` / `AUTOFIX_APP_KEY`, pinned to `contents: write`), not
+`GITHUB_TOKEN`: a `GITHUB_TOKEN` push wouldn't re-trigger the required
+`site-gate` check and would hang the PR. The token is masked and passed
 transiently via `GIT_CONFIG_*` environment variables (never persisted in
 `.git/config`). It can't loop — the push only happens when `go.sum` is
-incomplete, which the pushed fix clears. Fork PRs are skipped (read-only token,
-unpushable branch).
+incomplete, which the pushed fix clears. Fork PRs are skipped (unpushable
+branch).
 
 ## claude review
 
@@ -363,13 +381,15 @@ returns `socat not installed`, so no `gh` runs, the review exits clean in
 seconds, and the check is green — #957, the first labelled PR after bubblewrap
 went in. The job installs both, as the action itself does when it sets the
 scrub. Last, `--disallowedTools` is the floor under an upstream widening, and deny
-beats allow. It names families rather than commands — `git`
-entire, so `git -c … push` is covered and not just `git push`, then `gh api`,
-`curl`, `wget`, `WebFetch` and `WebSearch` — plus `gh pr merge` and
-`gh pr review`, the two `gh pr` subcommands that would change what lands or what
-"approved" means. Families are the point: a widening upstream to `Bash(gh:*)`
-would still leave nothing that reaches `main`, which is what matters when
-`arbites` applies `main` to the fleet as root within ~15 minutes.
+beats allow. It names whole families where none of the subcommands are needed —
+`git` (so `git -c … push` is covered, not just `git push`), `gh api`, `gh auth`,
+`gh issue`, `gh repo`, `gh extension`, `curl`, `wget`, `WebFetch` and
+`WebSearch` — plus the mutating subcommands of the two allowed `gh` families:
+`gh pr` (`merge`, `review`, `edit`, `create`, `close`, `ready`) and `gh release`
+(`create`, `delete`, `upload`, `edit`). Families are the point: a widening
+upstream to `Bash(gh:*)` would still leave nothing that reaches `main`, which is
+what matters when `arbites` applies `main` to the fleet as root within ~15
+minutes.
 
 The OIDC-minted App token stays write-scoped (`contents`, `pull_requests` and
 `issues`, per the action's `DEFAULT_PERMISSIONS`) and still reaches the agent.
