@@ -8,10 +8,15 @@ Image={{ blackbox_exporter_image }}
 # the host does. It binds blackbox_exporter_listen_address below, which is
 # loopback, so only the co-located scraper reaches /probe — never the LAN.
 Network=host
+User={{ blackbox_exporter_uid }}:{{ blackbox_exporter_uid }}
 NoNewPrivileges=true
 DropCapability=all
 {# The HTTP prober opens ordinary sockets and needs no capability back. The ICMP
    prober would want CAP_NET_RAW; it is not used. #}
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=64
+Ulimit=core=0
 # The image's default command names a config path this role does not use, so it
 # is replaced wholesale. --log.prober governs only the per-probe logger: the
 # exporter logs a WARN for every redirect a probe meets, followed or not, and the
@@ -30,6 +35,8 @@ Exec=--config.file={{ blackbox_exporter_config_dir }}/blackbox.yml \
 Volume={{ blackbox_exporter_config_dir }}:{{ blackbox_exporter_config_dir }}:ro,Z
 
 [Service]
+MemoryMax=128M
+CPUQuota=100%
 Restart=on-failure
 TimeoutStartSec=900
 

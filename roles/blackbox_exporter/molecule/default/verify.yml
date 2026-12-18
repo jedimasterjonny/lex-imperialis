@@ -212,19 +212,40 @@
       register: blackbox_exporter_inspect
       changed_when: false
 
-    # This image sets no USER, so the container runs as root — which is what makes
-    # EffectiveCaps meaningful here. A non-root container's effective set is empty
-    # whatever the drop says, so asserting on it would be a check that cannot fail;
-    # asserted alongside BoundingCaps, which reflects DropCapability=all directly.
-    - name: Blackbox keeps no capabilities and bars privilege escalation
+    - name: Read blackbox-exporter's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: blackbox-exporter
+      become: true
+      register: blackbox_exporter_unit
+
+    # blackbox-exporter runs non-root (uid 3013), so EffectiveCaps is always empty
+    # — only BoundingCaps reflects DropCapability=all directly.
+    - name: Blackbox enforces its security posture and resource limits
       vars:
         blackbox_exporter: "{{ blackbox_exporter_inspect.stdout | from_json | first }}"
+        blackbox_exporter_core_ulimits: >-
+          {{ blackbox_exporter.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
       ansible.builtin.assert:
         that:
+          - blackbox_exporter.Config.User | default('', true) == '3013:3013'
           - "blackbox_exporter.BoundingCaps | default([], true) | sort == []"
-          - "blackbox_exporter.EffectiveCaps | default([], true) | sort == []"
           - "'no-new-privileges' in (blackbox_exporter.HostConfig.SecurityOpt | default([], true))"
-        fail_msg: "blackbox-exporter's capability or no-new-privileges posture has regressed"
+          - blackbox_exporter.HostConfig.ReadonlyRootfs | default(false, true) is true
+          - blackbox_exporter.HostConfig.PidsLimit | int == 64
+          - blackbox_exporter_core_ulimits | length == 1
+          - blackbox_exporter_core_ulimits[0].Soft | int == 0
+          - blackbox_exporter_core_ulimits[0].Hard | int == 0
+          - blackbox_exporter_unit.status.MemoryMax | int == 134217728
+          - blackbox_exporter_unit.status.CPUQuotaPerSecUSec == '1s'
+        fail_msg: >-
+          blackbox-exporter hardening posture regressed:
+          user={{ blackbox_exporter.Config.User | default('', true) }},
+          readonly={{ blackbox_exporter.HostConfig.ReadonlyRootfs | default(false, true) }},
+          pids={{ blackbox_exporter.HostConfig.PidsLimit | default('unset') }},
+          ulimits={{ blackbox_exporter_core_ulimits }},
+          memory_max={{ blackbox_exporter_unit.status.MemoryMax | default('unset') }},
+          cpu_quota={{ blackbox_exporter_unit.status.CPUQuotaPerSecUSec | default('unset') }}
         quiet: true
 
     # The per-probe log level is a flag on the unit, so the only thing that can
