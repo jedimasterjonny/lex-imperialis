@@ -717,6 +717,27 @@ groups:
         annotations:
           summary: "low disk space on {{ $labels.instance }}:{{ $labels.mountpoint }}"
           description: "{{ $labels.mountpoint }} on {{ $labels.instance }} has under 10% free."
+      - alert: FilesystemSpaceCritical
+        expr: node_filesystem_avail_bytes{fstype!~"tmpfs|squashfs|overlay|ramfs"} / node_filesystem_size_bytes < 0.03
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "critically low disk space on {{ $labels.instance }}:{{ $labels.mountpoint }}"
+          description: "{{ $labels.mountpoint }} on {{ $labels.instance }} has under 3% free."
+      # Guard on files > 0 because filesystems with dynamic inode allocation (such
+      # as btrfs) report node_filesystem_files == 0.
+      - alert: FilesystemInodesLow
+        expr: >-
+          (node_filesystem_files_free{fstype!~"tmpfs|squashfs|overlay|ramfs"}
+          / node_filesystem_files{fstype!~"tmpfs|squashfs|overlay|ramfs"}) < 0.10
+          and node_filesystem_files{fstype!~"tmpfs|squashfs|overlay|ramfs"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "low free inodes on {{ $labels.instance }}:{{ $labels.mountpoint }}"
+          description: "{{ $labels.mountpoint }} on {{ $labels.instance }} has under 10% free inodes."
       # The kernel remounts a filesystem read-only in response to certain I/O errors;
       # the state is durable and never self-clears, so the 5m for: only rides out a
       # scrape artefact. The metric is the ro mount flag, not an error state, so a
@@ -837,6 +858,16 @@ groups:
         annotations:
           summary: "low memory on {{ $labels.instance }}"
           description: "{{ $labels.instance }} has under 10% memory available."
+      # An OOM kill is a discrete fault rather than a threshold crossing, so fire
+      # immediately and clear once 15m pass without another increment.
+      - alert: HostOomKill
+        expr: increase(node_vmstat_oom_kill[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OOM kill occurred on {{ $labels.instance }}"
+          description: "The kernel OOM killer terminated at least one process on {{ $labels.instance }} in the last 15 minutes."
 
   - name: hardware
     rules:
@@ -1533,12 +1564,19 @@ groups:
       # auto-update does), the theme switches or a page is saved — its word that
       # the stored CSS may no longer match the markup, which the two rules above
       # can't see: state stays generated and the timestamp recent. A page save
-      # sets it too, so a short for: would fire on every content edit; a week
+      # sets it too, so a short wait would fire on every content edit; a week
       # makes it the same kind of nudge as the stale rule. No install gate: the
       # check publishes 0 with Boost absent.
+      #
+      # min_over_time rather than for: 7d: auspex reboots weekly for its own
+      # autoupdate, wiping every pending for: timer before it can reach 7d;
+      # reading the range from the TSDB survives the reboot (matching
+      # UnifiFirmwareUpdatePending). present_over_time requires history 7d ago so
+      # a newly-appeared series cannot alert on a handful of samples.
       - alert: WordpressBoostCriticalCssRegenerateSuggested
-        expr: wordpress_boost_critical_css_regenerate_suggested == 1
-        for: 7d
+        expr: |
+          min_over_time(wordpress_boost_critical_css_regenerate_suggested[7d]) == 1
+            and present_over_time(wordpress_boost_critical_css_regenerate_suggested[1d] offset 7d)
         labels:
           severity: warning
         annotations:
@@ -1610,6 +1648,17 @@ groups:
             arbites on {{ $labels.instance }} has deferred {{ $labels.host }} due to
             autoupdate for over 2 hours — last_applied has not advanced and
             {{ $labels.host }} is not receiving commits.
+      # The pause flag makes the timer exit 0 so it never trips ArbitesFailed or
+      # ArbitesStale. 4h covers attended maintenance while surfacing a pause flag
+      # left standing by accident.
+      - alert: ArbitesPaused
+        expr: arbites_paused == 1
+        for: 4h
+        labels:
+          severity: warning
+        annotations:
+          summary: "fleet reconcile paused on {{ $labels.instance }}"
+          description: "arbites on {{ $labels.instance }} has been paused via the pause flag for over 4 hours — commits on main are not being applied."
 
   - name: drift
     rules:
@@ -1638,7 +1687,7 @@ groups:
         expr: inquisition_offender{class="unmanaged"} == 1
         for: 2h
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "{{ $labels.container }} on {{ $labels.instance }} is declared by no quadlet"
           description: >-
@@ -1664,7 +1713,7 @@ groups:
         expr: inquisition_offender{class="unpinned"} == 1
         for: 2h
         labels:
-          severity: warning
+          severity: critical
         annotations:
           summary: "{{ $labels.container }} on {{ $labels.instance }} is not pinned by digest"
           description: >-
