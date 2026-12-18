@@ -11,6 +11,8 @@ DropCapability=all
 {# it with su-exec (SETUID, SETGID); homepage binds :3000, so no #}
 {# NET_BIND_SERVICE. #}
 AddCapability=CHOWN SETGID SETUID
+PidsLimit=128
+Ulimit=core=0
 Environment=PUID={{ homepage_uid }}
 Environment=PGID={{ homepage_uid }}
 Environment=TZ={{ homepage_timezone }}
@@ -44,6 +46,8 @@ HealthRetries=3
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=512M
+CPUQuota=100%
 # node dies on the stop's SIGTERM and exits 143, which systemd would otherwise
 # record as a failed stop.
 SuccessExitStatus=143

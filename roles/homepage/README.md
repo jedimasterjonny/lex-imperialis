@@ -90,7 +90,9 @@ The container runs `NoNewPrivileges` and drops every capability, adding back onl
 `CHOWN` (the entrypoint chowns the config volume to `homepage_uid`) and
 `SETUID`/`SETGID` (its `su-exec` drop to that id). It binds `:3000`, so it needs
 no `NET_BIND_SERVICE`. A renovate image bump that needs a new capability surfaces
-as a failed healthcheck.
+as a failed healthcheck. Core dumps are disabled (`Ulimit=core=0`) and resources
+are capped (`PidsLimit=128`, `MemoryMax=512M`, `CPUQuota=100%`); the root
+filesystem stays writable alongside `homepage-config`.
 
 ## Variables
 
