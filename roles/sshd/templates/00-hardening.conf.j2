@@ -4,14 +4,27 @@
 
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-# prohibit-password, not no: provisioning and the molecule full-VM tiers reach
-# fresh hosts as root with keys; passwords are already refused above.
-PermitRootLogin prohibit-password
+AuthenticationMethods publickey
+GSSAPIAuthentication no
+HostbasedAuthentication no
+PermitEmptyPasswords no
+PermitUserEnvironment no
+PermitRootLogin {{ sshd_permit_root_login }}
+MaxAuthTries {{ sshd_max_auth_tries }}
+LoginGraceTime {{ sshd_login_grace_time }}
+ClientAliveInterval {{ sshd_client_alive_interval }}
+ClientAliveCountMax {{ sshd_client_alive_count_max }}
+{% if sshd_allow_users | length > 0 %}
+AllowUsers {{ sshd_allow_users | join(' ') }}
+{% endif %}
 X11Forwarding no
 AllowAgentForwarding no
 PermitTunnel no
 AllowStreamLocalForwarding no
 AllowTcpForwarding {{ sshd_allow_tcp_forwarding }}
+{% if sshd_permit_open | length > 0 and sshd_allow_tcp_forwarding in ['local', 'yes'] %}
+PermitOpen {{ sshd_permit_open }}
+{% endif %}
 # Logs the key fingerprint used for each login.
 LogLevel VERBOSE
 {% if sshd_pq_kex_only | bool %}

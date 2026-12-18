@@ -3,6 +3,40 @@
   hosts: all
   gather_facts: false
   tasks:
+    - name: Stat the hardening drop-in paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/ssh/sshd_config.d/00-hardening.conf
+        - /etc/ssh/sshd_config.d/40-hardening.conf
+        - /etc/ssh/sshd_config.d/00-bootstrap.conf
+      register: sshd_dropins
+
+    - name: Only the 00-hardening drop-in exists
+      ansible.builtin.assert:
+        that:
+          - sshd_dropins.results[0].stat.exists
+          - not sshd_dropins.results[1].stat.exists
+          - not sshd_dropins.results[2].stat.exists
+        fail_msg: "expected 00-hardening.conf present and legacy/bootstrap drop-ins absent"
+        quiet: true
+
+    - name: Stat root authorized_keys and pre-hardening backup
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /root/.ssh/authorized_keys
+        - /root/.ssh/authorized_keys.pre-hardening
+      register: sshd_root_keys
+
+    - name: Root authorized_keys is removed while pre-hardening backup survives
+      ansible.builtin.assert:
+        that:
+          - not sshd_root_keys.results[0].stat.exists
+          - sshd_root_keys.results[1].stat.exists
+        fail_msg: "expected /root/.ssh/authorized_keys absent and .pre-hardening preserved"
+        quiet: true
+
     - name: Read the effective sshd configuration
       ansible.builtin.command: /usr/sbin/sshd -T
       register: sshd_effective
@@ -18,12 +52,16 @@
         that:
           - "'passwordauthentication no' in sshd_settings"
           - "'kbdinteractiveauthentication no' in sshd_settings"
-          # sshd -T renders this value with either synonym depending on the
-          # OpenSSH build — prohibit-password or the older without-password.
-          # Both mean key-only root login.
-          - >-
-            'permitrootlogin prohibit-password' in sshd_settings or
-            'permitrootlogin without-password' in sshd_settings
+          - "'authenticationmethods publickey' in sshd_settings"
+          - "'gssapiauthentication no' in sshd_settings"
+          - "'hostbasedauthentication no' in sshd_settings"
+          - "'permitemptypasswords no' in sshd_settings"
+          - "'permituserenvironment no' in sshd_settings"
+          - "'permitrootlogin no' in sshd_settings"
+          - "'maxauthtries 3' in sshd_settings"
+          - "'logingracetime 30' in sshd_settings"
+          - "'clientaliveinterval 300' in sshd_settings"
+          - "'clientalivecountmax 2' in sshd_settings"
           - "'x11forwarding no' in sshd_settings"
           - "'allowagentforwarding no' in sshd_settings"
           - "'permittunnel no' in sshd_settings"
@@ -34,6 +72,18 @@
           - "'loglevel verbose' in sshd_settings"
         fail_msg: "the hardening drop-in is not in effect"
         quiet: true
+
+    - name: PermitOpen and AllowUsers overrides are in effect
+      vars:
+        sshd_settings: "{{ sshd_effective.stdout_lines | map('lower') | list }}"
+      ansible.builtin.assert:
+        that:
+          - "'permitopen 127.0.0.1:* localhost:* [::1]:*' in sshd_settings"
+          - "'allowusers probe' in sshd_settings"
+          - "'allowusers ansible' in sshd_settings"
+        fail_msg: "expected PermitOpen and AllowUsers overrides are not in effect"
+        quiet: true
+      when: "'tcp_local' in group_names"
 
     # The whole line, so a pin the distribution's own list outranked fails here.
     # The live probe below covers the unpinned platform.

@@ -7,3 +7,14 @@ sshd_pq_kex_only: false
 # compromised account or key cannot pivot through the host; set `local` where
 # the operator needs `ssh -L` to reach loopback-bound services.
 sshd_allow_tcp_forwarding: "no"
+
+sshd_permit_root_login: "no"
+sshd_allow_users: []
+# Space-separated `host:port` list; rendered only when TCP forwarding is `local` or `yes`.
+sshd_permit_open: ""
+sshd_max_auth_tries: 3
+sshd_login_grace_time: 30
+sshd_client_alive_interval: 300
+sshd_client_alive_count_max: 2
+# Leaves any `/root/.ssh/authorized_keys.pre-hardening` backup untouched.
+sshd_remove_root_authorized_keys: true
