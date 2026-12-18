@@ -4,13 +4,16 @@ Owner account and base tooling for every host: the account mirrors the
 local Tumbleweed install (uid 1000 by default, group `users`, wheel),
 no password managed, plus the distribution's bash dotfiles via the stow role.
 
-The fleet is openSUSE bar `auspex`, which is Raspberry Pi OS, so five defaults
-are derived from `ansible_facts` rather than branched in `tasks/`:
-`common_disabled_repos`, empty on Debian so the four zypper repository tasks loop
-over nothing and skip; `common_selinux_required`; `common_selinux_disabled_booleans`,
-empty on Debian so the boolean tasks skip; `common_chrony_conf_dir`; and
-`common_bash_stow_package`. They are defaults, so a play still overrides any of
-them — which `vars/Debian.yml` would not.
+The fleet is openSUSE bar `auspex`, which is Raspberry Pi OS, so the
+OS-specific defaults are derived from `ansible_facts` rather than branched in
+`tasks/`: `common_disabled_repos`, empty on Debian so the four zypper repository
+tasks loop over nothing and skip; `common_selinux_required`;
+`common_selinux_disabled_booleans`, empty on Debian so the boolean tasks skip;
+`common_chrony_conf_dir`; `common_chrony_service`;
+`common_chrony_masked_dropins`; `common_chrony_strip_pool_files`;
+`common_bash_stow_package`; and `common_packages` (which adds `auditd`,
+`apparmor` and `apparmor-utils` on Debian). They are defaults, so a play still
+overrides any of them — which `vars/Debian.yml` would not.
 
 Packages install through `ansible.builtin.package`. On openSUSE it dispatches to
 the zypper module, whose `disable_recommends` already defaults true, so that is
@@ -102,22 +105,31 @@ molecule instances skip. `common_selinux_disabled_booleans` holds
 steady-state converges stay idempotent and MicroOS needs no `python3-semanage`
 package.
 
-Sets auditd's `max_log_file` to 100 MiB, against the shipped 8, on every host
-carrying the `audit` package: every openSUSE host, MicroOS included, and not
-`auspex`. auditd keeps five files, and the stock 40 MiB had aged the oldest
-record to 4.5 days on solar and rogue-trader (7.9 and 8.8 MiB a day, measured
-2026-10-14), so a sweep looking back three weeks found its AVCs gone. Five 100
-MiB files hold 45 days at the busier rate even just after a rotation. Nearly half
-that volume, and two thirds on rogue-trader, is SERVICE_START/STOP from podman
-healthchecks and the WireGuard refresh timers; excluding them alone would leave
-solar under ten days, so nothing is excluded. The file count stays at five
-because `auditd.conf(5)` warns that more files rotate slower, and these hosts run
-the kernel's default 64-record backlog.
+Sets auditd's `max_log_file` to 100 MiB, against the shipped 8, masks the stock
+`/etc/audit/rules.d/audit.rules` with a comment-only file (its `-D` and
+`-a task,never` sort after `10-*` and suppress watches, and masking keeps future
+package upgrades from restoring it), and writes
+`/etc/audit/rules.d/10-hardening.rules` (`0640 root:root`, `-D`, backlog 8192 plus
+watches on `sudoers`, `sudoers.d`, `ssh`, `passwd`, `shadow` and `group`) on
+every host carrying `audit` (openSUSE, MicroOS included) or `auditd` (installed
+on Debian via `common_packages`). `package_facts` runs after `Install base
+packages` so a freshly installed `auditd` is visible on the first converge.
+auditd keeps five files, and the stock 40 MiB had aged the oldest record to 4.5
+days on solar and rogue-trader (7.9 and 8.8 MiB a day, measured 2026-10-14), so
+a sweep looking back three weeks found its AVCs gone. Five 100 MiB files hold 45
+days at the busier rate even just after a rotation. Nearly half that volume, and
+two thirds on rogue-trader, is SERVICE_START/STOP from podman healthchecks and
+the WireGuard refresh timers; excluding them alone would leave solar under ten
+days, so nothing is excluded. The file count stays at five because
+`auditd.conf(5)` warns that more files rotate slower.
 
-auditd reads the size at start, so the edit bites at the weekly `autoupdate`
-reboot. Nothing signals it: a lag of at most a week, on a change that needs a
-month to pay off. Molecule installs `audit` on the openSUSE platform so the edit
-runs against the shipped file.
+Both audit rules tasks notify a handler that queries `auditd` and runs
+`/usr/sbin/augenrules --load` when active outside containers. `auditd` reads
+`max_log_file` at start/reload rather than through `augenrules`, so the
+`auditd.conf` task notifies nothing and a size change takes effect on the next
+`auditd` reload or weekly reboot. Molecule
+installs `audit` on openSUSE (Debian gets `auditd` from `common_packages`) so
+both platforms exercise the shipped file and the rules drop-in.
 
 `python3-selinux` resolves through a `Provides` of a versioned rpm, so
 `common_packages` is guarded on `zypper` hosts by an
@@ -207,35 +219,27 @@ and apply it deliberately.
 Debian's legacy `/etc/timezone` is not held: `systemd-timedated` neither reads
 nor writes it, so auspex's cloud-init copy is right only by coincidence.
 
-`common_ntp_sources` adds NTP sources through
-`{{ common_chrony_conf_dir }}/common-ntp.conf`, one `pool` line each, alongside
-whatever the install left in the packaged `pool.conf` — `time.cloudflare.com` by
-default.
+`common_ntp_sources` writes authenticated NTS servers (`server <host> iburst
+nts`) and `ntsdumpdir /var/lib/chrony` to
+`{{ common_chrony_conf_dir }}/common-ntp.conf`, defaulting to
+`time.cloudflare.com`, `nts.netnod.se`, and `ptbtime1.ptb.de` (three independent
+operators for falseticker quorum).
 
-It buys availability, not an independent second opinion: chrony votes each
-address behind that name separately, but they are one operator's anycast and can
-be wrong together. A second, unrelated operator in the list is what would add
-one.
+Unsigned distro pools are disabled on both distributions. On openSUSE,
+`/etc/chrony.d/pool.conf` is replaced with a comment-only file
+(`common_chrony_masked_dropins`): under `confdir /etc/chrony.d
+/usr/etc/chrony.d` it shadows `/usr/etc/chrony.d/pool.conf` without touching
+read-only `/usr` on MicroOS, and under `include /etc/chrony.d/*.conf` it
+replaces the packaged file in place. On Debian, `pool` lines in
+`/etc/chrony/chrony.conf` are commented out when the file exists
+(`common_chrony_strip_pool_files`).
 
-The drop-in must not take the packaged file's name: under an `include
-/etc/chrony.d/*.conf` Ansible would overwrite the vendor file, and under a
-`confdir /etc/chrony.d /usr/etc/chrony.d` it would shadow it — either way the
-distro's own source vanishes silently, so molecule asserts it survives. Which
-layout a host has follows its chrony package rather than its distro, and the
-fleet currently spans all three: those two, and Debian's
-`confdir /etc/chrony/conf.d` beside its own `pool 2.debian.pool.ntp.org`. The
-render is unconditional, so emptying the list falls back to that source rather
-than leaving a stale file.
-
-`common_packages` carries `chrony`: its package owns the drop-in directory, and
-the handler restarts `chronyd` — an alias of `chrony.service` on Debian — which
-reads its sources only at start.
-
-That restart is the half no container can exercise, so the handler restarts only
-a `chronyd` already running and molecule proves the drop-in through `chronyd -p`
-instead — see the comments on each. The gap that leaves is a host whose `chronyd`
-is stopped: it takes the file but not the source, until the next start.
-`ClockNotSynchronised` catches that host, in hours rather than minutes.
+`common_packages` carries `chrony`: its package owns the drop-in directory.
+`common_chrony_service` (`chrony` on Debian, `chronyd` on openSUSE — systemd
+refuses to enable by alias) is enabled and started outside containers, and the
+handler restarts it on change only when already active, since containers lack
+`CAP_SYS_TIME`. Molecule proves the rendered config and absence of the distro
+pool through `chronyd -p`.
 
 `common_online_requires_ipv4` makes network-online mean "the IPv4 address is
 configured": `ipv4.may-fail` is turned off on the NetworkManager connection that
@@ -299,10 +303,24 @@ The unload is the untested, unpreviewed half: it is skipped under
 nothing), and it does not reach a module baked into the initramfs, which
 the role does not regenerate.
 
-Renders `/etc/sysctl.d/90-hardening.conf` across both distributions, creating
-`/etc/sysctl.d` first for minimal Debian images, and leaves
-`user.max_user_namespaces` untouched so Incus, libvirt and rootless containers
-continue to work. `common_ptrace_scope` sets `kernel.yama.ptrace_scope` and
-defaults to `2`; plays may override it. A handler applies the drop-in via
-`/usr/lib/systemd/systemd-sysctl` on change, gated off inside containers where
-`/proc/sys/kernel` is read-only.
+Renders `/etc/sysctl.d/90-hardening.conf` across both distributions (kernel and
+network hardening, including loose `rp_filter = 2` so asymmetric/WireGuard
+routing continues to work), creating `/etc/sysctl.d` first for minimal Debian
+images, and leaves `user.max_user_namespaces` untouched so Incus, libvirt and
+rootless containers continue to work. `common_ptrace_scope` sets
+`kernel.yama.ptrace_scope` and defaults to `2`; plays may override it. A handler
+applies the drop-in via `/usr/lib/systemd/systemd-sysctl` on change, gated off
+inside containers where `/proc/sys/kernel` is read-only; `systemd-sysctl`
+tolerates keys absent from the running kernel.
+
+Disables core dumps via `/etc/systemd/coredump.conf.d/10-disable.conf`
+(`Storage=none`, `ProcessSizeMax=0`) and
+`/etc/security/limits.d/10-disable-coredump.conf` (`* hard core 0`), creating
+both parent directories if absent.
+
+`common_apparmor_cmdline` (default `false`) appends `apparmor=1` and
+`security=apparmor` to `/boot/firmware/cmdline.txt` when present, validated to
+remain a single line carrying `root=`. Takes effect on the next reboot.
+
+`common_disabled_services` (default `[]`) probes each unit's `LoadState` on
+systemd hosts and stops and disables every unit where `LoadState != not-found`.

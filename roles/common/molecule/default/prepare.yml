@@ -57,8 +57,8 @@
       become: true
 
     # The fleet's openSUSE hosts run auditd and the image does not ship it, so
-    # the role's edit would skip and go untested. The package's own auditd.conf
-    # is what that edit must match; Debian stays bare, as auspex is.
+    # the role's audit tasks would skip and go untested. Debian receives auditd
+    # from common_packages during converge.
     - name: Install auditd as the openSUSE hosts carry it
       ansible.builtin.package:
         name: audit
@@ -75,3 +75,30 @@
         state: present
       become: true
       when: "'debian' not in group_names"
+
+    - name: Stage a fixture unit for common_disabled_services
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/lex-disabled-fixture.service
+        content: |
+          [Unit]
+          Description=Molecule fixture unit disabled by common
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/true
+          RemainAfterExit=yes
+
+          [Install]
+          WantedBy=multi-user.target
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: Enable and start the fixture unit for common_disabled_services
+      ansible.builtin.systemd_service:
+        name: lex-disabled-fixture.service
+        daemon_reload: true
+        enabled: true
+        state: started
+      become: true

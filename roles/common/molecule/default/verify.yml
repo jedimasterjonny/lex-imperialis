@@ -17,6 +17,11 @@
     common_expected_chrony_dir: "{{ '/etc/chrony/conf.d' if 'debian' in group_names else '/etc/chrony.d' }}"
     common_expected_pool: "{{ 'debian.pool.ntp.org' if 'debian' in group_names else 'opensuse.pool.ntp.org' }}"
     common_expected_bash_package: "{{ 'bash-ubuntu' if 'debian' in group_names else 'bash-suse' }}"
+    common_expected_packages: >-
+      {{ ['vim', 'tmux', 'htop', 'sudo', 'git', 'python3-selinux', 'chrony',
+          'auditd', 'apparmor', 'apparmor-utils']
+         if 'debian' in group_names
+         else ['vim', 'tmux', 'htop', 'sudo', 'git', 'python3-selinux', 'chrony'] }}
     # Converge's zone, spelled out rather than read from the role's defaults:
     # vars_files outranks vars, so the default would win here and the assertion
     # would hold however the task was wired.
@@ -188,6 +193,29 @@
           - "'fs.protected_regular = 2' in common_sysctl_lines"
           - "'fs.suid_dumpable = 0' in common_sysctl_lines"
           - "'vm.mmap_min_addr = 65536' in common_sysctl_lines"
+          - "'kernel.sysrq = 0' in common_sysctl_lines"
+          - "'dev.tty.ldisc_autoload = 0' in common_sysctl_lines"
+          - "'vm.unprivileged_userfaultfd = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.all.accept_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.default.accept_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.all.secure_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.default.secure_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.all.send_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.default.send_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.all.accept_source_route = 0' in common_sysctl_lines"
+          - "'net.ipv4.conf.default.accept_source_route = 0' in common_sysctl_lines"
+          - "'net.ipv6.conf.all.accept_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv6.conf.default.accept_redirects = 0' in common_sysctl_lines"
+          - "'net.ipv6.conf.all.accept_source_route = 0' in common_sysctl_lines"
+          - "'net.ipv6.conf.default.accept_source_route = 0' in common_sysctl_lines"
+          - "'net.ipv4.tcp_syncookies = 1' in common_sysctl_lines"
+          - "'net.ipv4.tcp_rfc1337 = 1' in common_sysctl_lines"
+          - "'net.ipv4.icmp_echo_ignore_broadcasts = 1' in common_sysctl_lines"
+          - "'net.ipv4.icmp_ignore_bogus_error_responses = 1' in common_sysctl_lines"
+          - "'net.ipv4.conf.all.log_martians = 1' in common_sysctl_lines"
+          - "'net.ipv4.conf.default.log_martians = 1' in common_sysctl_lines"
+          - "'net.ipv4.conf.all.rp_filter = 2' in common_sysctl_lines"
+          - "'net.ipv4.conf.default.rp_filter = 2' in common_sysctl_lines"
           - "'user.max_user_namespaces' not in (common_sysctl_hardening_content.content | b64decode)"
         fail_msg: "90-hardening.conf does not match the fleet kernel hardening sysctl set"
         quiet: true
@@ -205,6 +233,45 @@
           - common_systemd_sysctl_bin.stat.exists
           - common_systemd_sysctl_bin.stat.executable
         fail_msg: "/usr/lib/systemd/systemd-sysctl is missing or not executable"
+
+    - name: Stat the systemd-coredump and PAM limits drop-ins
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/coredump.conf.d/10-disable.conf
+        - /etc/security/limits.d/10-disable-coredump.conf
+      register: common_coredump_dropins
+
+    - name: Coredump drop-ins are installed and root-owned
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0644'
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+        fail_msg: "{{ item.item }} is missing or not owned root:root mode 0644"
+        quiet: true
+      loop: "{{ common_coredump_dropins.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the systemd-coredump drop-in
+      ansible.builtin.slurp:
+        src: /etc/systemd/coredump.conf.d/10-disable.conf
+      register: common_coredump_conf
+
+    - name: Read the PAM limits coredump drop-in
+      ansible.builtin.slurp:
+        src: /etc/security/limits.d/10-disable-coredump.conf
+      register: common_limits_conf
+
+    - name: Coredump drop-ins disable core dumps
+      ansible.builtin.assert:
+        that:
+          - "(common_coredump_conf.content | b64decode) == '[Coredump]\\nStorage=none\\nProcessSizeMax=0\\n'"
+          - "(common_limits_conf.content | b64decode) == '* hard core 0\\n'"
+        fail_msg: "coredump drop-ins do not disable core dumps as configured"
+        quiet: true
 
     # Debian has no zypper and common_disabled_repos is empty there, so the whole
     # repository half of the role is a no-op — one block rather than a conditional
@@ -310,7 +377,6 @@
         path: /etc/audit/auditd.conf
       register: common_auditd_conf_content
       become: true
-      when: "'debian' not in group_names"
 
     - name: The audit log is sized once, at 100 MiB, still rotating
       ansible.builtin.assert:
@@ -320,7 +386,70 @@
         fail_msg: "auditd.conf does not carry exactly one max_log_file = 100 with rotation on"
       vars:
         common_auditd_lines: "{{ (common_auditd_conf_content.content | b64decode).splitlines() }}"
-      when: "'debian' not in group_names"
+
+    - name: Stat the auditd hardening rules drop-in
+      ansible.builtin.stat:
+        path: /etc/audit/rules.d/10-hardening.rules
+      register: common_audit_rules_stat
+      become: true
+
+    - name: Auditd hardening rules drop-in is root-owned mode 0640
+      ansible.builtin.assert:
+        that:
+          - common_audit_rules_stat.stat.exists
+          - common_audit_rules_stat.stat.mode == '0640'
+          - common_audit_rules_stat.stat.pw_name == 'root'
+          - common_audit_rules_stat.stat.gr_name == 'root'
+        fail_msg: "/etc/audit/rules.d/10-hardening.rules is missing or not owned root:root mode 0640"
+
+    - name: Read the auditd hardening rules drop-in
+      ansible.builtin.slurp:
+        path: /etc/audit/rules.d/10-hardening.rules
+      register: common_audit_rules_content
+      become: true
+
+    - name: Auditd hardening rules contain every required watch
+      ansible.builtin.assert:
+        that:
+          - "'-D' in common_audit_rules_lines"
+          - "'-b 8192' in common_audit_rules_lines"
+          - "'-w /etc/sudoers -p wa -k sudoers' in common_audit_rules_lines"
+          - "'-w /etc/sudoers.d/ -p wa -k sudoers' in common_audit_rules_lines"
+          - "'-w /etc/ssh/ -p wa -k sshd' in common_audit_rules_lines"
+          - "'-w /etc/passwd -p wa -k identity' in common_audit_rules_lines"
+          - "'-w /etc/shadow -p wa -k identity' in common_audit_rules_lines"
+          - "'-w /etc/group -p wa -k identity' in common_audit_rules_lines"
+        fail_msg: "10-hardening.rules does not carry the expected audit rules"
+        quiet: true
+      vars:
+        common_audit_rules_lines: "{{ (common_audit_rules_content.content | b64decode).splitlines() }}"
+
+    - name: Stat the masked stock audit.rules drop-in
+      ansible.builtin.stat:
+        path: /etc/audit/rules.d/audit.rules
+      register: common_stock_audit_rules_stat
+      become: true
+
+    - name: Read the masked stock audit.rules drop-in
+      ansible.builtin.slurp:
+        path: /etc/audit/rules.d/audit.rules
+      register: common_stock_audit_rules_content
+      become: true
+
+    - name: Stock audit.rules is masked with a comment-only root-owned 0640 file
+      ansible.builtin.assert:
+        that:
+          - common_stock_audit_rules_stat.stat.exists
+          - common_stock_audit_rules_stat.stat.mode == '0640'
+          - common_stock_audit_rules_stat.stat.pw_name == 'root'
+          - common_stock_audit_rules_stat.stat.gr_name == 'root'
+          - common_stock_audit_rules_active | length == 0
+        fail_msg: "/etc/audit/rules.d/audit.rules is not masked cleanly: {{ common_stock_audit_rules_active }}"
+        quiet: true
+      vars:
+        common_stock_audit_rules_active: >-
+          {{ (common_stock_audit_rules_content.content | b64decode).splitlines()
+             | map('trim') | reject('eq', '') | reject('match', '^#') | list }}
 
     - name: Stat sdbootutil's TPM prediction directory
       ansible.builtin.stat:
@@ -342,7 +471,7 @@
     # the whole list; its non-zero exit is the assertion.
     - name: Every base package resolves to an installed provider
       ansible.builtin.command:
-        argv: "{{ ['rpm', '--query', '--whatprovides'] + common_packages }}"
+        argv: "{{ ['rpm', '--query', '--whatprovides'] + common_expected_packages }}"
       changed_when: false
       when: "'debian' not in group_names"
 
@@ -351,7 +480,7 @@
     # for the status too rather than lean on the exit code alone.
     - name: Query dpkg for the base packages
       ansible.builtin.command:
-        argv: "{{ ['dpkg-query', '--show', '--showformat=${Package} ${Status}\n'] + common_packages }}"
+        argv: "{{ ['dpkg-query', '--show', '--showformat=${Package} ${Status}\n'] + common_expected_packages }}"
       register: common_dpkg_query
       changed_when: false
       when: "'debian' in group_names"
@@ -411,15 +540,16 @@
     - name: Chrony carries every configured NTP source
       ansible.builtin.assert:
         that:
-          - "'pool time.cloudflare.com iburst' in common_chrony_config.stdout"
-          - "'pool lex-absent-ntp.invalid iburst' in common_chrony_config.stdout"
-        fail_msg: "chrony does not carry both configured sources"
+          - "'server time.cloudflare.com iburst nts' in common_chrony_config.stdout"
+          - "'server lex-absent-ntp.invalid iburst nts' in common_chrony_config.stdout"
+          - "'ntsdumpdir /var/lib/chrony' in common_chrony_config.stdout"
+        fail_msg: "chrony does not carry both configured NTS sources and ntsdumpdir"
 
-    - name: The distro's own source survives alongside
+    - name: The distro's own unsigned pool source is disabled
       ansible.builtin.assert:
         that:
-          - common_expected_pool in common_chrony_config.stdout
-        fail_msg: "the drop-in displaced the packaged {{ common_expected_pool }} source"
+          - common_expected_pool not in common_chrony_config.stdout
+        fail_msg: "the packaged unsigned {{ common_expected_pool }} source is still active"
 
     - name: Ask timedated which zone /etc/localtime resolves to
       ansible.builtin.command: timedatectl show --property=Timezone --value
@@ -515,6 +645,52 @@
         that:
           - common_hostname_cmd.stdout == common_hostname
         fail_msg: "hostname is {{ common_hostname_cmd.stdout }}, expected {{ common_hostname }}"
+
+    - name: Read the staged Raspberry Pi kernel command line
+      ansible.builtin.slurp:
+        path: /boot/firmware/cmdline.txt
+      register: common_cmdline_content
+      become: true
+      when: "'debian' in group_names"
+
+    - name: AppArmor parameters are appended once on a single line
+      ansible.builtin.assert:
+        that:
+          - common_cmdline_lines | length == 1
+          - common_cmdline_lines[0].split() | select('eq', 'apparmor=1') | list | length == 1
+          - common_cmdline_lines[0].split() | select('eq', 'security=apparmor') | list | length == 1
+          - "'root=PARTUUID=deadbeef-02' in common_cmdline_lines[0].split()"
+        fail_msg: "cmdline.txt does not carry apparmor=1 and security=apparmor once on one line: {{ common_cmdline_lines }}"
+        quiet: true
+      vars:
+        common_cmdline_lines: "{{ (common_cmdline_content.content | b64decode).splitlines() }}"
+      when: "'debian' in group_names"
+
+    - name: Stat Raspberry Pi kernel command line where none exists
+      ansible.builtin.stat:
+        path: /boot/firmware/cmdline.txt
+      register: common_no_cmdline
+      when: "'debian' not in group_names"
+
+    - name: No kernel command line was created on hosts without one
+      ansible.builtin.assert:
+        that:
+          - not common_no_cmdline.stat.exists
+        fail_msg: "the role created /boot/firmware/cmdline.txt where none existed"
+      when: "'debian' not in group_names"
+
+    - name: Read the fixture disabled service state
+      ansible.builtin.systemd_service:
+        name: lex-disabled-fixture.service
+      register: common_disabled_fixture_unit
+      become: true
+
+    - name: The fixture service is stopped and disabled
+      ansible.builtin.assert:
+        that:
+          - common_disabled_fixture_unit.status.ActiveState == 'inactive'
+          - common_disabled_fixture_unit.status.UnitFileState == 'disabled'
+        fail_msg: "lex-disabled-fixture.service is not stopped and disabled"
 
     - name: Read the owner's authorized_keys
       ansible.builtin.slurp:

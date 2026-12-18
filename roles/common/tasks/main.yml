@@ -30,6 +30,31 @@
     mode: "0644"
   become: true
 
+# Stop disabled services before unloading blacklisted modules so a daemon such
+# as bluetooth.service releases its kernel module holders first.
+- name: Check whether services to disable are installed
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+  loop: "{{ common_disabled_services }}"
+  register: common_disabled_service_units
+  when:
+    - common_disabled_services | length > 0
+    - ansible_facts['service_mgr'] | default('') == 'systemd'
+  become: true
+
+- name: Stop and disable retired services
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ common_disabled_service_units.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - not (item.skipped | default(false))
+    - item.status.LoadState | default('not-found') != 'not-found'
+  become: true
+
 # modprobe's own loaded-check reads modules.builtin under the running kernel's
 # /lib/modules, absent from a container rootfs — it fails outright rather than
 # skipping. /sys/module is the kernel's own answer, and it spells a module with
@@ -76,6 +101,46 @@
     mode: "0644"
   become: true
   notify: Apply kernel hardening sysctls for common
+
+- name: Ensure the systemd-coredump drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/coredump.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Disable systemd coredump storage
+  ansible.builtin.copy:
+    dest: /etc/systemd/coredump.conf.d/10-disable.conf
+    content: |
+      [Coredump]
+      Storage=none
+      ProcessSizeMax=0
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
+- name: Ensure the PAM limits drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/security/limits.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Disable core dumps via PAM limits
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/10-disable-coredump.conf
+    content: |
+      * hard core 0
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
 
 # Keep this ahead of the package install below, and so ahead of every later
 # role's, to resolve packages against the declared repository set.
@@ -181,17 +246,6 @@
   become: true
   changed_when: false
 
-# Read the installed set once, so every package task in this play can skip itself
-# when there is nothing to install. The check is the expensive half: on a
-# transactional host the zypper module wraps each invocation in
-# `transactional-update run`, which snapshots the root and drops it again — 5.3s
-# to confirm a package that is already there, against ~1s to read the whole rpm
-# database here, once. Ahead of the install below and so ahead of every later
-# role's in the play, exactly as the apt refresh above is.
-- name: Read the installed package set
-  ansible.builtin.package_facts:
-  become: true
-
 # python3-selinux resolves through a Provides of a versioned rpm, so neither
 # package_facts nor the zypper module's own name prefilter sees it as installed:
 # left unguarded, every zypper converge runs a real zypper install — refreshing
@@ -212,7 +266,7 @@
 
 # package, not zypper: it dispatches to the zypper module on openSUSE, whose
 # disable_recommends already defaults true, so this is behaviour-preserving there
-# and works on Debian besides. Every name in common_packages exists under both.
+# and works on Debian besides. common_packages is derived per OS in defaults/.
 #
 # Exit 106 is zypper's repository metadata refresh failing on a mirror caught
 # mid-publish, retried when the install actually runs. It reaches the module
@@ -228,6 +282,19 @@
   when:
     - common_packages | length > 0
     - common_packages_probe.rc | default(1) != 0
+  become: true
+
+# Read the installed set once, so package-gated tasks below and every later
+# role's package task can skip when there is nothing to install. The check is
+# the expensive half: on a transactional host the zypper module wraps each
+# invocation in `transactional-update run`, which snapshots the root and drops
+# it again — 5.3s to confirm a package that is already there, against ~1s to
+# read the whole rpm database here, once. Kept after Install base packages
+# (which uses the rpm probe above on zypper for virtual Provides) so newly
+# installed packages such as auditd on Debian are visible on the first converge
+# rather than waiting for the next pass.
+- name: Read the installed package set
+  ansible.builtin.package_facts:
   become: true
 
 - name: Assert SELinux is enabled on openSUSE hosts
@@ -286,15 +353,64 @@
   become: true
 
 # auditd keeps five files; 100 MiB each holds 45 days at the busiest host's rate
-# even just after a rotation (README). Guarded on the package, which auspex does
-# not carry, so a file that ever moves fails loudly rather than skipping.
+# even just after a rotation (README). Guarded on the package (audit on openSUSE,
+# auditd on Debian), so a file that ever moves fails loudly rather than skipping.
 - name: Size the audit log to hold a month of AVCs
   ansible.builtin.lineinfile:
     path: /etc/audit/auditd.conf
     regexp: '^\s*max_log_file\s*='
     line: max_log_file = 100
-  when: "'audit' in ansible_facts['packages']"
+  when: "'audit' in ansible_facts['packages'] or 'auditd' in ansible_facts['packages']"
   become: true
+
+- name: Ensure the audit rules drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/audit/rules.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  when: "'audit' in ansible_facts['packages'] or 'auditd' in ansible_facts['packages']"
+  become: true
+
+# Stock audit.rules carries `-D` and `-a task,never`, which sorts after
+# 10-hardening.rules (`1` < `a`) and wipes every earlier watch rule. Mask with
+# a comment-only file rather than deleting so a future package upgrade keeps
+# the local file instead of restoring `-a task,never`.
+- name: Mask stock no-op audit.rules
+  ansible.builtin.copy:
+    dest: /etc/audit/rules.d/audit.rules
+    content: |
+      # Intentionally empty; disables the stock no-op audit rules.
+    owner: root
+    group: root
+    mode: "0640"
+  when: "'audit' in ansible_facts['packages'] or 'auditd' in ansible_facts['packages']"
+  become: true
+  notify:
+    - Query the auditd unit for common
+    - Reload auditd rules for common
+
+- name: Configure auditd hardening rules
+  ansible.builtin.copy:
+    dest: /etc/audit/rules.d/10-hardening.rules
+    content: |
+      -D
+      -b 8192
+      -w /etc/sudoers -p wa -k sudoers
+      -w /etc/sudoers.d/ -p wa -k sudoers
+      -w /etc/ssh/ -p wa -k sshd
+      -w /etc/passwd -p wa -k identity
+      -w /etc/shadow -p wa -k identity
+      -w /etc/group -p wa -k identity
+    owner: root
+    group: root
+    mode: "0640"
+  when: "'audit' in ansible_facts['packages'] or 'auditd' in ansible_facts['packages']"
+  become: true
+  notify:
+    - Query the auditd unit for common
+    - Reload auditd rules for common
 
 # No OS branch because the module dispatches on `timedatectl` rather than on the
 # distribution, and all its systemd arm writes is /etc/localtime — which is why
@@ -310,13 +426,12 @@
     name: "{{ common_timezone }}"
   become: true
 
-# Dropped beside the packaged pool.conf, never over it. Both openSUSE chrony
-# layouts read /etc/chrony.d — as an include glob, where taking that name would
-# overwrite the vendor file, and as the first confdir, where it would shadow it —
-# and Debian's chrony.conf carries `confdir /etc/chrony/conf.d` beside its own
-# pool line, so either way the distro's own source goes with it. Rendered
-# unconditionally, so emptying the list drops back to that source alone, and kept
-# behind the package install above, which owns the directory.
+# Writes the fleet's authenticated NTS servers and ntsdumpdir, then disables the
+# packaged unsigned distro pools: masking /etc/chrony.d/pool.conf on openSUSE
+# (which shadows /usr/etc/chrony.d/pool.conf under confdir and overwrites the
+# packaged file under include, without touching read-only /usr on MicroOS) and
+# commenting out `pool` lines in /etc/chrony/chrony.conf on Debian. Kept behind
+# the package install above, which owns the drop-in directory.
 - name: Add the fleet's NTP sources
   ansible.builtin.template:
     src: ntp.conf.j2
@@ -328,6 +443,51 @@
   notify:
     - Query the chronyd unit for common
     - Restart chronyd for common
+
+- name: Mask packaged unsigned chrony pool drop-ins
+  ansible.builtin.copy:
+    dest: "{{ item }}"
+    content: |
+      # Intentionally empty; disables the packaged unsigned NTP pool.
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ common_chrony_masked_dropins }}"
+  become: true
+  notify:
+    - Query the chronyd unit for common
+    - Restart chronyd for common
+
+- name: Check chrony configuration files for unsigned pool lines
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ common_chrony_strip_pool_files }}"
+  register: common_chrony_pool_files
+  become: true
+
+- name: Comment out unsigned NTP pool lines in chrony configuration
+  ansible.builtin.replace:
+    path: "{{ item.item }}"
+    regexp: '^(\s*pool\s+.*)$'
+    replace: '# \1'
+  loop: "{{ common_chrony_pool_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+  become: true
+  notify:
+    - Query the chronyd unit for common
+    - Restart chronyd for common
+
+# Skipped inside containers, where chronyd lacks CAP_SYS_TIME to discipline the
+# host clock.
+- name: Enable and start chrony
+  ansible.builtin.systemd_service:
+    name: "{{ common_chrony_service }}"
+    enabled: true
+    state: started
+  when: "'container' not in (ansible_facts['virtualization_tech_guest'] | default([]))"
+  become: true
 
 # network-online means the IPv4 address is configured. NetworkManager marks a
 # DHCP connection activated as soon as either family is up, and IPv6 link-local
@@ -422,6 +582,31 @@
   become: true
   when: common_nm_confd.stat.exists
   notify: Reload NetworkManager's configuration for common
+
+# Appended, never templated: the Raspberry Pi firmware reads only the first line
+# of /boot/firmware/cmdline.txt and relies on the imager's root=. Backrefs plus
+# a negative lookahead make each parameter idempotent without ever adding a
+# second line; validate enforces that invariant before replacing the file.
+- name: Check whether the Raspberry Pi firmware command line exists
+  ansible.builtin.stat:
+    path: /boot/firmware/cmdline.txt
+  register: common_pi_cmdline
+  when: common_apparmor_cmdline | bool
+
+- name: Enable AppArmor on the Raspberry Pi kernel command line
+  ansible.builtin.lineinfile:
+    path: /boot/firmware/cmdline.txt
+    regexp: '^(?!.*\b{{ item }}\b)(.*\broot=\S+.*)$'
+    line: '\1 {{ item }}'
+    backrefs: true
+    validate: "awk '/root=/ { found = 1 } END { exit !(NR == 1 && found) }' %s"
+  loop:
+    - apparmor=1
+    - security=apparmor
+  when:
+    - common_apparmor_cmdline | bool
+    - common_pi_cmdline.stat.exists | default(false)
+  become: true
 
 - name: Ensure the owner's supplementary groups exist
   ansible.builtin.group:
