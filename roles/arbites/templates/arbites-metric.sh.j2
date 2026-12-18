@@ -11,6 +11,7 @@
 set -euo pipefail
 
 last_applied="{{ arbites_last_applied_file }}"
+pause_flag="{{ arbites_pause_flag }}"
 metric_file="{{ arbites_metric_file }}"
 full_apply_metric_file="{{ arbites_full_apply_metric_file }}"
 fast_apply_metric_file="{{ arbites_fast_apply_metric_file }}"
@@ -20,6 +21,12 @@ held_hosts_file="{{ arbites_held_hosts_file }}"
 github_repo="{{ arbites_github_repo }}"
 deployment_id_file="{{ arbites_deployment_id_file }}"
 {% raw %}
+
+# This hook runs as root (ExecStopPost=+) while arbites owns arbites_state_dir;
+# refuse symlinks and non-regular files before reading any handoff file.
+is_regular_file() {
+    [ -f "$1" ] && [ ! -L "$1" ]
+}
 
 # Publish atomically: write a temp file the exporter's *.prom glob ignores, then
 # rename it over the target so no scrape reads a half-written file. 0644 so the
@@ -79,7 +86,7 @@ write_full_apply_metrics() {
     # hosts): tracking recap state per prefix keeps another host's lines from
     # closing a host's recap early, and matching the full recap columns keeps
     # --diff lines from emitting bogus samples.
-    if [ "$apply_ok" = 1 ] && [ -n "$log_file" ] && [ -f "$log_file" ]; then
+    if [ "$apply_ok" = 1 ] && [ -n "$log_file" ] && is_regular_file "$log_file"; then
         changed_lines="$(awk '
             {
                 gsub(/\033\[[0-9;]*m/, "")
@@ -113,7 +120,7 @@ write_full_apply_metrics() {
                     print h, changed[h]
                 }
             }
-        ' "$log_file" | sort)" || return 1
+        ' <"$log_file" | sort)" || return 1
         if [ -z "$changed_lines" ]; then
             echo "warning: parsed zero hosts from full apply PLAY RECAP" >&2
         fi
@@ -148,18 +155,30 @@ write_full_apply_metrics() {
 success=0
 case "${SERVICE_RESULT:-}" in success | exec-condition) success=1 ;; esac
 
-# The revision now live on the fleet; absent until the first successful apply.
+# The revision now live on the fleet; absent or malformed yields unknown.
 sha=unknown
-[ -s "$last_applied" ] && sha="$(cut -c1-12 "$last_applied")"
+if is_regular_file "$last_applied"; then
+    raw_sha=""
+    IFS= read -r -n 41 raw_sha <"$last_applied" || true
+    if [[ $raw_sha =~ ^[0-9a-fA-F]{40}$ ]]; then
+        sha="${raw_sha:0:12}"
+    fi
+fi
+
+if [ -e "$pause_flag" ]; then
+    paused=1
+else
+    paused=0
+fi
 
 held=0
 held_hosts=()
 if [ "${SERVICE_RESULT:-}" = "exec-condition" ]; then
     held=1
     held_hosts=("this_host")
-elif [ -s "$held_hosts_file" ]; then
-    while IFS= read -r host; do
-        if [[ $host =~ ^[A-Za-z0-9._-]+$ ]]; then
+elif is_regular_file "$held_hosts_file" && [ -s "$held_hosts_file" ]; then
+    while IFS= read -r host || [ -n "$host" ]; do
+        if [[ $host =~ ^[a-zA-Z0-9._-]+$ ]]; then
             held_hosts+=("$host")
         fi
     done <"$held_hosts_file"
@@ -178,6 +197,9 @@ run_payload="$(
         '# HELP arbites_applied_commit The git SHA last successfully applied to the fleet.' \
         '# TYPE arbites_applied_commit gauge' \
         "arbites_applied_commit{sha=\"$sha\"} 1" \
+        '# HELP arbites_paused Whether the fleet reconcile pause flag is present (1) or absent (0).' \
+        '# TYPE arbites_paused gauge' \
+        "arbites_paused $paused" \
         '# HELP arbites_held Whether the last fleet reconcile deferred one or more hosts due to autoupdate (1) or not (0).' \
         '# TYPE arbites_held gauge' \
         "arbites_held $held" \
@@ -194,11 +216,11 @@ write_prom_file "$metric_file" "$run_payload"
 # handoff could still sit on disk. Best-effort and always after arbites.prom, so
 # apply telemetry can never delay ArbitesFailed or mark a clean reconcile failed.
 if [ "${SERVICE_RESULT:-}" != "exec-condition" ]; then
-    if [ -s "$apply_state_file" ]; then
+    if is_regular_file "$apply_state_file" && [ -s "$apply_state_file" ]; then
         apply_mode=""
         apply_start=""
-        read -r apply_mode apply_start _ <"$apply_state_file" || true
-        if [[ $apply_start =~ ^[0-9]+$ ]]; then
+        read -r -n 128 apply_mode apply_start _ <"$apply_state_file" || true
+        if [[ $apply_start =~ ^[0-9]{1,18}$ ]]; then
             apply_duration=$((now - 10#$apply_start))
             [ "$apply_duration" -ge 0 ] || apply_duration=0
             case "$apply_mode" in
@@ -230,19 +252,30 @@ fi
 # dropped whatever the post did, so a failed close cannot leak this run's outcome
 # onto the next run's record. The token goes in through a header file so it stays
 # off curl's world-readable argv (printf is the builtin, so it execs nothing).
-if [ -n "${ARBITES_GITHUB_TOKEN:-}" ] && [ -s "$deployment_id_file" ]; then
-    state=failure
-    [ "$success" = 1 ] && state=success
-    jq -nc --arg state "$state" --arg sha "$sha" \
-        '{state: $state, description: ("fleet at " + $sha)}' \
-        | curl --silent --show-error --fail --max-time 15 \
-            --header @<(printf 'Authorization: Bearer %s\n' "${ARBITES_GITHUB_TOKEN:-}") \
-            --header "Accept: application/vnd.github+json" \
-            --header "X-GitHub-Api-Version: 2022-11-28" \
-            --data @- \
-            "https://api.github.com/repos/$github_repo/deployments/$(cat "$deployment_id_file")/statuses" \
-            >/dev/null \
-        || echo "warning: could not close the GitHub deployment record"
+if [ -n "${ARBITES_GITHUB_TOKEN:-}" ] && { [ -e "$deployment_id_file" ] || [ -L "$deployment_id_file" ]; }; then
+    deployment_id=""
+    if is_regular_file "$deployment_id_file" && [ -s "$deployment_id_file" ]; then
+        IFS= read -r -n 32 deployment_id <"$deployment_id_file" || true
+    fi
+    case "$deployment_id" in
+        '' | *[!0-9]*)
+            echo "warning: ignoring malformed deployment id in $deployment_id_file" >&2
+            ;;
+        *)
+            state=failure
+            [ "$success" = 1 ] && state=success
+            jq -nc --arg state "$state" --arg sha "$sha" \
+                '{state: $state, description: ("fleet at " + $sha)}' \
+                | curl --silent --show-error --fail --max-time 15 \
+                    --header @<(printf 'Authorization: Bearer %s\n' "${ARBITES_GITHUB_TOKEN:-}") \
+                    --header "Accept: application/vnd.github+json" \
+                    --header "X-GitHub-Api-Version: 2022-11-28" \
+                    --data @- \
+                    "https://api.github.com/repos/$github_repo/deployments/$deployment_id/statuses" \
+                    >/dev/null \
+                || echo "warning: could not close the GitHub deployment record"
+            ;;
+    esac
     rm -f "$deployment_id_file"
 fi
 {% endraw %}

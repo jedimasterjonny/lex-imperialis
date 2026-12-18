@@ -1,4 +1,8 @@
 ---
+# Dedicated system account the reconciler runs under. ExecStopPost stays root
+# via `+` so this user cannot write to node_exporter's shared textfile directory.
+arbites_user: arbites
+
 # Service-owned working state: the git clone the reconciler applies from and the
 # Python venv it runs ansible out of. Under /var/lib, like the node_exporter and
 # prometheus service state.
@@ -24,14 +28,15 @@ arbites_branch: main
 
 # Operator-placed secrets the role asserts but never manages: neither can come
 # from the vault (the reconciler needs the password to read the vault) nor the
-# public repo. 0600 root, placed out-of-band (README).
+# public repo. 0600 arbites_user, placed out-of-band (README).
 arbites_config_dir: /etc/arbites
+arbites_ssh_dir: "{{ arbites_config_dir }}/ssh"
 arbites_vault_pass_file: "{{ arbites_config_dir }}/vault_pass"
-arbites_ssh_key_file: "{{ arbites_config_dir }}/ssh/id_arbites"
+arbites_ssh_key_file: "{{ arbites_ssh_dir }}/id_arbites"
 # The known_hosts pinning each fleet host's key. Consulted only when host-key
 # checking is on (below); it maps topology (host keys + addresses), so it is
 # operator-placed out-of-band like the secrets above, not committed (README).
-arbites_known_hosts_file: "{{ arbites_config_dir }}/ssh/known_hosts"
+arbites_known_hosts_file: "{{ arbites_ssh_dir }}/known_hosts"
 
 # SSH host-key checking for the unattended apply. On by default: a machine-in-the-
 # middle on the LAN/WireGuard path impersonating a fleet host would otherwise
@@ -40,7 +45,7 @@ arbites_known_hosts_file: "{{ arbites_config_dir }}/ssh/known_hosts"
 # present. Set false to skip the check where no known_hosts is placed.
 arbites_host_key_checking: true
 
-# Installed scripts. /usr/local/sbin: root-only, like podman-backup.
+# Installed scripts. /usr/local/sbin: root-owned 0755, like podman-backup.
 arbites_script: /usr/local/sbin/arbites.sh
 arbites_metric_script: /usr/local/sbin/arbites-metric.sh
 

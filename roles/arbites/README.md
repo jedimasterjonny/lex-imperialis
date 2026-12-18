@@ -1,6 +1,7 @@
 # arbites
 
-Closes the apply loop on scholam: a root systemd timer pulls `origin/main` into a
+Closes the apply loop on scholam: a systemd timer (running under the dedicated
+`arbites_user` system account, default `arbites`) pulls `origin/main` into a
 service-owned clone and, when it has advanced, applies the whole fleet — so a
 merged change reaches the hosts without a manual `make apply`. The scheduled
 counterpart of the `unattended-author` skill, and the one standing exception to
@@ -54,15 +55,18 @@ are step 4, asked only once an apply is due, so an idle cycle stays near-free.
 An update that fires mid-apply is `autoupdate`'s to hold: it defers itself, then
 its reboot, for up to 15 minutes each while the apply runs.
 
-An `ExecStopPost` hook writes the outcome to `arbites_metric_file`
-(`arbites_textfile_dir/arbites.prom`): `arbites_success` (1/0 from
-`$SERVICE_RESULT`), `arbites_last_run_timestamp_seconds`,
-`arbites_applied_commit{sha=...}` (the live revision), `arbites_held` (1/0),
-and `arbites_host_held{host=...}` (1 for each host deferred due to
-`autoupdate.service`). The `prometheus` role's `ArbitesFailed`, `ArbitesStale`,
-and `ArbitesHeld` rules surface a failed run, a stopped timer, or a hold
-standing past 2 hours. `arbites.service` enforces `TimeoutStartSec=30m` so a
-hung run is killed and recorded as a failure.
+An `ExecStopPost=+` hook (running as `root` outside the unit sandbox so
+`arbites` cannot write to `arbites_textfile_dir`) writes the outcome to
+`arbites_metric_file` (`arbites_textfile_dir/arbites.prom`): `arbites_success`
+(1/0 from `$SERVICE_RESULT`), `arbites_last_run_timestamp_seconds`,
+`arbites_applied_commit{sha=...}` (the live revision), `arbites_paused` (1/0),
+`arbites_held` (1/0), and `arbites_host_held{host=...}` (1 for each host
+deferred due to `autoupdate.service`). The hook refuses symlinks and strictly
+validates every handoff file it reads back from `arbites_state_dir`. The
+`prometheus` role's `ArbitesFailed`, `ArbitesStale`, `ArbitesPaused`, and
+`ArbitesHeld` rules surface a failed run, a stopped timer, a pause flag standing
+past 4 hours, or a hold standing past 2 hours. `arbites.service` enforces
+`TimeoutStartSec=30m` so a hung run is killed and recorded as a failure.
 
 When an apply runs, the same hook updates one of two separate apply-telemetry
 files under `arbites_textfile_dir` (best-effort, after `arbites.prom`, so
@@ -129,6 +133,10 @@ ssh-keygen -t ed25519 -N '' -C 'arbites@scholam' -f /etc/arbites/ssh/id_arbites
 install -D -m 0600 -o root -g root ~jonny/repos/lex-imperialis/.vault_pass /etc/arbites/vault_pass
 ```
 
+The role creates `arbites_user` and transfers ownership of the existing regular
+files (`id_arbites`, `vault_pass`, `known_hosts`, and state under
+`arbites_state_dir`) to it.
+
 The key is generated here rather than restored: it is the reconciler's own
 identity, so a rebuild wants a new one, and its public half is declared in
 `inventory/group_vars/all/authorized_keys.yml` — add the new one there and apply
@@ -184,7 +192,7 @@ this is the same Deployments API, called by hand because no workflow is involved
 The token is the one secret here that *can* be vaulted — unlike the vault password
 and SSH key it is needed by neither, so there is no bootstrap step: add it to
 `inventory/group_vars/all/vault.yml` under that exact name and the next apply
-renders it to `/etc/arbites/env` (0600 root), which the unit reads as an
+renders it to `/etc/arbites/env` (0600 `arbites_user`), which the unit reads as an
 `EnvironmentFile`. Scope it to nothing but deployments — fine-grained with
 Deployments: read and write on this repo, or classic with `repo_deployment`.
 
@@ -205,8 +213,16 @@ SHA applied and when, which is the apply cadence, and nothing about the fleet.
 
 Scholam already holds `.vault_pass` and fleet-wide NOPASSWD root (control host and
 molecule runner). The new exposure is *temporal*: fleet-apply is now always-armed
-via a root timer rather than operator-gated, and the reconciler's own SSH key and
-a second at-rest copy of the vault password live under `/etc/arbites/` (0600 root).
+via a systemd timer rather than operator-gated, and the reconciler's own SSH key
+and a second at-rest copy of the vault password live under `/etc/arbites/` (0600
+`arbites_user`). `arbites.service` runs as the dedicated `arbites_user` with
+`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`,
+`NoNewPrivileges=yes`, `RestrictNamespaces=yes`, `UMask=0077`, and
+`ReadWritePaths` restricted to `arbites_state_dir` (which stays `0755` so
+existing `last-applied-sha` reads keep working; `apply.log` is `0600`).
+`ExecStopPost=+` runs as `root` strictly to publish textfile metrics and close
+GitHub deployments, rejecting symlinks and malformed fields from
+`arbites_state_dir`.
 A scholam compromise was already game-over for the fleet. `arbites_host_key_checking`
 is on by default: the reconcile pins each host against the seeded `known_hosts`, so
 a machine-in-the-middle on the LAN/WireGuard path impersonating a fleet host aborts
@@ -219,9 +235,10 @@ cannot forge another host's changed count.
 
 ## Kill-switches
 
-- **Soft pause** — `touch /var/lib/arbites/pause`. The timer still fires
-  but the script exits immediately as a success, so it does not alert. For short,
-  attended holds; `rm` the flag to resume.
+- **Soft pause** — `touch /var/lib/arbites/pause`. The timer still fires, the
+  script exits immediately as a success, and the hook emits `arbites_paused 1`.
+  For short, attended holds; `ArbitesPaused` warns after 4 hours, and `rm` the
+  flag to resume.
 - **Hard stop** — `systemctl disable --now arbites.timer`. The service
   stops firing, so `arbites_last_run_timestamp_seconds` freezes and
   `ArbitesStale` warns after the grace window — the safety net for a stop
