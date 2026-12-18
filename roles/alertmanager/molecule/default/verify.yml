@@ -40,10 +40,44 @@
         fail_msg: alertmanager did not render the secret-gated receivers
         quiet: true
 
+    - name: Stat the config directory and file
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - path: /etc/alertmanager
+          mode: "0750"
+          uid: 0
+          gid: 3014
+          isdir: true
+        - path: /etc/alertmanager/alertmanager.yml
+          mode: "0640"
+          uid: 0
+          gid: 3014
+          isdir: false
+      loop_control:
+        label: "{{ item.path }}"
+      become: true
+      register: alertmanager_config_paths
+
+    - name: Config directory and file are restricted to root and the container's gid
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir == item.item.isdir
+          - item.stat.mode == item.item.mode
+          - item.stat.uid == item.item.uid
+          - item.stat.gid == item.item.gid
+        fail_msg: >-
+          {{ item.item.path }} is missing or does not match expected
+          {{ item.item.mode }} {{ item.item.uid }}:{{ item.item.gid }}
+        quiet: true
+      loop: "{{ alertmanager_config_paths.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
     # Both secret files are rendered whatever the vars hold, so clearing one in
     # the vault revokes it rather than leaving the last URL on disk. Prove they
-    # are there and readable only by the image's nobody (65534), the uid the
-    # container's process runs as.
+    # are there and readable only by the container's dedicated uid (3014).
     - name: Stat the secret files
       ansible.builtin.stat:
         path: "/etc/alertmanager/{{ item }}"
@@ -58,8 +92,9 @@
         that:
           - item.stat.exists
           - item.stat.mode == '0600'
-          - item.stat.uid == 65534
-        fail_msg: "/etc/alertmanager/{{ item.item }} is missing or not 0600 uid 65534"
+          - item.stat.uid == 3014
+          - item.stat.gid == 0
+        fail_msg: "/etc/alertmanager/{{ item.item }} is missing or not 0600 3014:0"
         quiet: true
       loop: "{{ alertmanager_secret_files.results }}"
       loop_control:
@@ -160,16 +195,54 @@
       register: alertmanager_inspect
       changed_when: false
 
-    # alertmanager runs non-root (nobody, 65534), so EffectiveCaps is always
-    # empty — only BoundingCaps reflects DropCapability=all. Assert the bounding set.
-    - name: Alertmanager keeps no capabilities and bars privilege escalation
+    - name: Read alertmanager's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: alertmanager
+      become: true
+      register: alertmanager_unit
+
+    - name: Read alertmanager's running UID and GID
       vars:
         alertmanager: "{{ alertmanager_inspect.stdout | from_json | first }}"
+      ansible.builtin.command:
+        argv:
+          - awk
+          - '/^(Uid|Gid):/ {print $1, $2}'
+          - "/proc/{{ alertmanager.State.Pid }}/status"
+      become: true
+      register: alertmanager_proc_ids
+      changed_when: false
+
+    # alertmanager runs non-root (3014:3014), so EffectiveCaps is always empty —
+    # only BoundingCaps reflects DropCapability=all. Assert the bounding set,
+    # user, read-only rootfs, and process/cgroup limits.
+    - name: Alertmanager keeps minimal privileges, read-only rootfs, and resource limits
+      vars:
+        alertmanager: "{{ alertmanager_inspect.stdout | from_json | first }}"
+        alertmanager_core_ulimits: >-
+          {{ alertmanager.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
       ansible.builtin.assert:
         that:
           - "alertmanager.BoundingCaps | default([], true) | sort == []"
           - "'no-new-privileges' in (alertmanager.HostConfig.SecurityOpt | default([], true))"
-        fail_msg: "alertmanager's capability or no-new-privileges posture has regressed"
+          - alertmanager.Config.User | default('', true) == '3014:3014'
+          - "alertmanager_proc_ids.stdout_lines == ['Uid: 3014', 'Gid: 3014']"
+          - alertmanager.HostConfig.ReadonlyRootfs | default(false, true)
+          - alertmanager.HostConfig.PidsLimit | int == 64
+          - alertmanager_core_ulimits | length == 1
+          - alertmanager_core_ulimits[0].Soft | int == 0
+          - alertmanager_core_ulimits[0].Hard | int == 0
+          - alertmanager_unit.status.MemoryMax | int == 134217728
+          - alertmanager_unit.status.CPUQuotaPerSecUSec == '1s'
+        fail_msg: >-
+          alertmanager's hardening posture has regressed:
+          user={{ alertmanager.Config.User | default('') }},
+          proc={{ alertmanager_proc_ids.stdout_lines }},
+          readonly={{ alertmanager.HostConfig.ReadonlyRootfs | default('') }},
+          pids={{ alertmanager.HostConfig.PidsLimit | default('') }},
+          memory_max={{ alertmanager_unit.status.MemoryMax | default('') }},
+          cpu_quota={{ alertmanager_unit.status.CPUQuotaPerSecUSec | default('') }}
         quiet: true
 
     # Alertmanager has no authentication and runs single-node, so it must bind
