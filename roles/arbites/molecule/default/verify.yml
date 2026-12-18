@@ -172,18 +172,49 @@
       register: arbites_env
       become: true
 
-    - name: The environment file is owner-only
+    - name: The environment file is owned by arbites and owner-only
       ansible.builtin.assert:
         that:
           - arbites_env.stat.exists
+          - arbites_env.stat.pw_name == arbites_user
+          - arbites_env.stat.gr_name == arbites_user
           - arbites_env.stat.mode[-2:] == '00'
-        fail_msg: "{{ arbites_env_file }} is missing or readable beyond its owner"
+        fail_msg: "{{ arbites_env_file }} is missing, not owned by {{ arbites_user }}, or readable beyond its owner"
         quiet: true
+
+    - name: Stat the arbites directories and staged credentials
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - "{{ arbites_config_dir }}"
+        - "{{ arbites_ssh_dir }}"
+        - "{{ arbites_vault_pass_file }}"
+        - "{{ arbites_ssh_key_file }}"
+        - "{{ arbites_known_hosts_file }}"
+        - "{{ arbites_state_dir }}"
+      register: arbites_owned_paths
+      become: true
+
+    - name: Directories and credentials are owned by the arbites user
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == arbites_user
+          - item.stat.gr_name == arbites_user
+        fail_msg: "{{ item.item }} is missing or not owned by {{ arbites_user }}"
+        quiet: true
+      loop: "{{ arbites_owned_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: The runtime venv runs ansible-playbook
       ansible.builtin.command: "{{ arbites_venv_dir }}/bin/ansible-playbook --version"
       changed_when: false
       become: true
+      become_user: "{{ arbites_user }}"
+      environment:
+        HOME: "{{ arbites_state_dir }}"
 
     # daemon_reload is a no-op read here: it makes the module gather and return the
     # timer's systemctl-show properties to assert against; it reads, not mutates.
@@ -210,14 +241,36 @@
       register: arbites_service
       become: true
 
-    - name: The service runs the reconcile script and the metric hook with a start timeout
+    - name: Read the rendered reconcile service unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/arbites.service
+      register: arbites_service_unit
+      become: true
+
+    # NoNewPrivileges is asserted against the rendered unit file rather than
+    # systemctl show: distrobuilder's /etc/systemd/system-generators/lxc writes
+    # /run/systemd/system/service.d/zzz-lxc-service.conf with NoNewPrivileges=no
+    # inside Incus containers (exiting early on bare-metal/VM hosts).
+    - name: The service runs sandboxed as arbites with a privileged metric hook and start timeout
+      vars:
+        unit: "{{ arbites_service_unit.content | b64decode }}"
       ansible.builtin.assert:
         that:
+          - arbites_service.status.User == arbites_user
+          - arbites_service.status.Group == arbites_user
+          - arbites_service.status.ProtectSystem == 'strict'
+          - arbites_service.status.ProtectHome == 'yes'
+          - arbites_service.status.PrivateTmp == 'yes'
+          - "'NoNewPrivileges=yes' in unit.splitlines()"
+          - arbites_service.status.UMask == '0077'
+          - arbites_state_dir in arbites_service.status.ReadWritePaths
+          - "'RestrictNamespaces=yes' in unit.splitlines()"
+          - "('ExecStopPost=+' ~ arbites_metric_script) in unit.splitlines()"
           - "'arbites.sh' in arbites_service.status.ExecStart"
           - "'arbites-metric.sh' in arbites_service.status.ExecStopPost"
           - arbites_env_file in arbites_service.status.EnvironmentFiles
           - arbites_service.status.TimeoutStartUSec == '30min'
-        fail_msg: "the service is not wired to the reconcile script, metric hook, environment file, and 30m timeout"
+        fail_msg: "the service lost its arbites user, sandboxing, privileged metric hook, environment file, or 30m timeout"
         quiet: true
 
     - name: Run the metric hook as a successful run would
@@ -239,6 +292,7 @@
           - "'arbites_success 1' in (arbites_metric_ok.content | b64decode)"
           - "'arbites_last_run_timestamp_seconds ' in (arbites_metric_ok.content | b64decode)"
           - "'arbites_applied_commit{' in (arbites_metric_ok.content | b64decode)"
+          - "'arbites_paused 0' in (arbites_metric_ok.content | b64decode)"
           - "'arbites_held 0' in (arbites_metric_ok.content | b64decode)"
         fail_msg: "the outcome metric did not report a successful run"
         quiet: true
@@ -275,13 +329,16 @@
         version: "{{ arbites_branch }}"
       register: arbites_head
       become: true
+      become_user: "{{ arbites_user }}"
+      environment:
+        HOME: "{{ arbites_state_dir }}"
 
     - name: Seed the last-applied SHA to the current HEAD
       ansible.builtin.copy:
         content: "{{ arbites_head.after }}\n"
         dest: "{{ arbites_last_applied_file }}"
-        owner: root
-        group: root
+        owner: "{{ arbites_user }}"
+        group: "{{ arbites_user }}"
         mode: "0644"
       become: true
 
@@ -293,8 +350,8 @@
       ansible.builtin.copy:
         content: "planted\n"
         dest: "{{ arbites_repo_dir }}/{{ item }}"
-        owner: root
-        group: root
+        owner: "{{ arbites_user }}"
+        group: "{{ arbites_user }}"
         mode: "0644"
       loop:
         - inventory/zz_planted.yml
@@ -321,6 +378,9 @@
       register: arbites_unchanged
       changed_when: false
       become: true
+      become_user: "{{ arbites_user }}"
+      environment:
+        HOME: "{{ arbites_state_dir }}"
 
     # Mirror ExecStopPost right after the idle run (before the paused run's
     # startup cleanup could clear an accidental handoff).
@@ -376,6 +436,9 @@
       register: arbites_paused
       changed_when: false
       become: true
+      become_user: "{{ arbites_user }}"
+      environment:
+        HOME: "{{ arbites_state_dir }}"
 
     # The unit's own ExecCondition, driven through systemd: a running oneshot is
     # activating, which is-active denies, so a sleeping stand-in is the test. The
@@ -388,6 +451,7 @@
         systemctl show --property=Result --value arbites.service
         systemctl show --property=ActiveState --value autoupdate.service
         grep '^arbites_success ' {{ arbites_metric_file }}
+        grep '^arbites_paused ' {{ arbites_metric_file }}
       loop:
         - systemd-run --unit=autoupdate --collect --service-type=oneshot --no-block sleep 300
         - systemctl stop autoupdate.service
@@ -433,8 +497,8 @@
     - name: The cycle is skipped, as a success, only while autoupdate is running
       ansible.builtin.assert:
         that:
-          - arbites_condition.results[0].stdout_lines == ['exec-condition', 'activating', 'arbites_success 1']
-          - arbites_condition.results[1].stdout_lines == ['success', 'inactive', 'arbites_success 1']
+          - arbites_condition.results[0].stdout_lines == ['exec-condition', 'activating', 'arbites_success 1', 'arbites_paused 1']
+          - arbites_condition.results[1].stdout_lines == ['success', 'inactive', 'arbites_success 1', 'arbites_paused 1']
         fail_msg: >-
           the ExecCondition does not skip, as a success, just while autoupdate runs:
           {{ arbites_condition.results | map(attribute='stdout_lines') | to_json }}
@@ -793,6 +857,45 @@
           [ "$(git -C "$tmp/state/repo" rev-parse HEAD)" = "$prev_head" ]
           [ "$(cat "$tmp/state/last-applied-sha")" = "$c4" ]
           grep -qx 'arbites_success 0' "$run_prom"
+
+          # 12. Metric hook refuses symlinks and malformed handoff values read
+          # from arbites_state_dir (ExecStopPost=+ runs as root).
+          echo "secret-target" >"$tmp/secret"
+          ln -s "$tmp/secret" "$tmp/state/last-applied-sha.sym"
+          mv -f "$tmp/state/last-applied-sha.sym" "$tmp/state/last-applied-sha"
+          echo "solar" >"$tmp/secret-hosts"
+          ln -sf "$tmp/secret-hosts" "$tmp/state/held-hosts"
+          printf 'full %s\n' "$(date +%s)" >"$tmp/secret-state"
+          ln -sf "$tmp/secret-state" "$tmp/state/apply-state"
+          echo "[solar] PLAY RECAP *****" >"$tmp/secret-log"
+          echo "[solar] solar : ok=1 changed=99 unreachable=0 failed=0" >>"$tmp/secret-log"
+          ln -sf "$tmp/secret-log" "$tmp/state/apply.log"
+          mkdir -p "$tmp/curl-stub"
+          cat >"$tmp/curl-stub/curl" <<EOF
+          #!/bin/bash
+          touch "$tmp/curl-called"
+          exit 0
+          EOF
+          chmod +x "$tmp/curl-stub/curl"
+          echo "123/../evil" >"$tmp/state/deployment-id"
+          cp "$full_prom" "$tmp/before-sym.prom"
+          PATH="$tmp/curl-stub:$PATH" ARBITES_GITHUB_TOKEN=fake SERVICE_RESULT=success "$tmp/arbites-metric.sh" 2>/dev/null
+          grep -qx 'arbites_applied_commit{sha="unknown"} 1' "$run_prom"
+          grep -qx 'arbites_held 0' "$run_prom"
+          grep -qx 'arbites_paused 0' "$run_prom"
+          cmp -s "$tmp/before-sym.prom" "$full_prom"
+          [ ! -e "$tmp/curl-called" ]
+          [ ! -e "$tmp/state/deployment-id" ] && [ ! -L "$tmp/state/deployment-id" ]
+          rm -f "$tmp/state/last-applied-sha"
+          echo "not-a-sha" >"$tmp/state/last-applied-sha"
+          echo "42" >"$tmp/secret-id"
+          ln -sf "$tmp/secret-id" "$tmp/state/deployment-id"
+          touch "$tmp/state/pause"
+          PATH="$tmp/curl-stub:$PATH" ARBITES_GITHUB_TOKEN=fake SERVICE_RESULT=success "$tmp/arbites-metric.sh" 2>/dev/null
+          grep -qx 'arbites_applied_commit{sha="unknown"} 1' "$run_prom"
+          grep -qx 'arbites_paused 1' "$run_prom"
+          [ ! -e "$tmp/curl-called" ]
+          [ ! -e "$tmp/state/deployment-id" ] && [ ! -L "$tmp/state/deployment-id" ]
         executable: /bin/bash
       changed_when: false
       become: true

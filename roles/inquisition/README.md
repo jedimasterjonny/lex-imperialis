@@ -60,6 +60,13 @@ indistinguishable from clean), and the `InquisitionFailed` (90m) /
 from an outage republishes its stale `.prom` before the next `:37` refreshes it —
 every window above clears that gap.
 
+`inquisition.service` stays `root` for rootful `podman` access, confined with
+`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`,
+`PrivateNetwork=yes`, `NoNewPrivileges=yes`, and `UMask=0077`; `ReadWritePaths`
+is limited to `inquisition_textfile_dir` (created `0755 root:root` by the role)
+and `-/var/lib/containers`, `-/run/containers`, `-/run/libpod`, and `-/run/lock`
+(`podman` opens `/run/lock/netavark.lock` on init).
+
 Wired onto `solar`, `rogue-trader` and `auspex` after the `podman` role (owns the
 quadlet dir). scholam is excluded despite running a quadlet of its own: its
 podman use is interactive dev work, which an unmanaged check would flag as drift.

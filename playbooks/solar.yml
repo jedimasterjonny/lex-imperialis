@@ -8,14 +8,23 @@
     - vars/solar-homepage.yml
   vars:
     common_hostname: solar
-    # Wired box: the Intel wifi radio is dead weight. iwlmvm holds iwlwifi, so
-    # it unloads first.
+    # Headless wired media box: Intel wifi and Bluetooth radios are dead weight.
+    # iwlmvm holds iwlwifi and btusb holds bluetooth, so each unloads first.
     common_blacklisted_modules:
       - iwlmvm
       - iwlwifi
+      - btusb
+      - btmtk
+      - btrtl
+      - btbcm
+      - btintel
+      - bluetooth
     # Every login this host has logged came from the control host or the
     # personal MacBook, and both clients offer the hybrids.
     sshd_pq_kex_only: true
+    sshd_allow_users:
+      - ansible
+      - jonny
     # NFS exports from the NAS (administratum), each mounted at /nfs/<name>.
     # Media sits on its own arr-data export (exported to solar alone), keeping
     # scriptorum (photos) unmounted here so a compromise on solar cannot reach

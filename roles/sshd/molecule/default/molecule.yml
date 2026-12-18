@@ -7,7 +7,7 @@
 # are worth a platform. Both take the key exchange pin and the default
 # tcp-forwarding deny, which rest on that same ground: each distribution reading
 # the drop-in ahead of its own list. The second Tumbleweed asserts the unpinned
-# drop-in and the `local` tcp-forwarding override.
+# drop-in and the `local` tcp-forwarding, `PermitOpen`, and `AllowUsers` overrides.
 platforms:
   - name: "lex-sshd-incus-${MOLECULE_RUN_ID:-local}"
     image: images:opensuse/tumbleweed/cloud
@@ -31,3 +31,7 @@ provisioner:
         sshd_pq_kex_only: true
       tcp_local:
         sshd_allow_tcp_forwarding: local
+        sshd_permit_open: "127.0.0.1:* localhost:* [::1]:*"
+        sshd_allow_users:
+          - probe
+          - ansible

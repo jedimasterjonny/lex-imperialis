@@ -57,12 +57,36 @@ common_disabled_repos: >-
      else ['download.opensuse.org-non-oss', 'repo-non-oss', 'repo-openh264'] }}
 
 # Where chrony reads drop-ins from. Distro-derived: openSUSE's chrony.conf takes
-# /etc/chrony.d, Debian's carries `confdir /etc/chrony/conf.d`. The role's
-# contract — drop in beside the packaged pool, never over it — holds at either.
+# /etc/chrony.d, Debian's carries `confdir /etc/chrony/conf.d`.
 common_chrony_conf_dir: >-
   {{ '/etc/chrony/conf.d'
      if ansible_facts['os_family'] == 'Debian'
      else '/etc/chrony.d' }}
+
+# chrony's systemd unit name. Distro-derived: Debian ships chrony.service with
+# chronyd.service only as an alias, which systemd refuses to enable by alias.
+common_chrony_service: >-
+  {{ 'chrony'
+     if ansible_facts['os_family'] == 'Debian'
+     else 'chronyd' }}
+
+# Packaged chrony pool drop-ins masked with a comment-only file so unsigned
+# distro pools are not loaded. On newer openSUSE chrony reads
+# `confdir /etc/chrony.d /usr/etc/chrony.d`, so an absent file in /etc would
+# still load /usr/etc/chrony.d/pool.conf; on older `include /etc/chrony.d/*.conf`
+# layouts this replaces the pool line in place. Empty on Debian, whose packaged
+# pool lives in /etc/chrony/chrony.conf itself.
+common_chrony_masked_dropins: >-
+  {{ []
+     if ansible_facts['os_family'] == 'Debian'
+     else ['/etc/chrony.d/pool.conf'] }}
+
+# Chrony config files whose unsigned `pool` lines are commented out in place.
+# Empty on openSUSE, where the packaged pool lives in pool.conf above.
+common_chrony_strip_pool_files: >-
+  {{ ['/etc/chrony/chrony.conf']
+     if ansible_facts['os_family'] == 'Debian'
+     else [] }}
 
 # The dots package stowed for the owner's bash configuration. Distro-derived:
 # the dots repo ships one per distribution, and each shadows the skel .bashrc it
@@ -80,10 +104,20 @@ common_bash_stow_package: >-
 # container's TZ= is its own role's var and is not this.
 common_timezone: Europe/London
 
-# NTP sources added as chrony pool lines alongside whichever the distro
-# installed. See the README for what a second source does and does not buy.
+# Authenticated NTS servers written to common-ntp.conf as
+# `server <host> iburst nts`. Three independent operators replace the unsigned
+# distro pools and preserve falseticker quorum.
 common_ntp_sources:
   - time.cloudflare.com
+  - nts.netnod.se
+  - ptbtime1.ptb.de
+
+# Append apparmor=1 security=apparmor to /boot/firmware/cmdline.txt when present
+# (Raspberry Pi OS). Takes effect on the next reboot.
+common_apparmor_cmdline: false
+
+# Systemd units to stop and disable whenever installed (LoadState != not-found).
+common_disabled_services: []
 
 # Whether network-online.target waits for the IPv4 address on the connection
 # that carries the default route (ipv4.may-fail off), rather than for whichever
@@ -93,12 +127,10 @@ common_ntp_sources:
 common_online_requires_ipv4: true
 
 # Base tools, plus python3-selinux — the binding ansible.posix.selinux imports —
-# and chrony, whose sources the role configures.
-common_packages:
-  - vim
-  - tmux
-  - htop
-  - sudo
-  - git
-  - python3-selinux
-  - chrony
+# and chrony, whose sources the role configures. Debian also receives auditd and
+# AppArmor userspace tooling (openSUSE hosts already carry audit and SELinux).
+common_packages: >-
+  {{ ['vim', 'tmux', 'htop', 'sudo', 'git', 'python3-selinux', 'chrony']
+     + (['auditd', 'apparmor', 'apparmor-utils']
+        if ansible_facts['os_family'] == 'Debian'
+        else []) }}

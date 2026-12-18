@@ -6,6 +6,21 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+User={{ arbites_user }}
+Group={{ arbites_user }}
+# Keep git, pip, and ansible scratch writes inside PrivateTmp rather than /root
+# or arbites_state_dir; remote temp stays on each target's ansible account.
+Environment=HOME={{ arbites_state_dir }}
+Environment=XDG_CACHE_HOME=/tmp/.cache
+Environment=ANSIBLE_HOME=/tmp/.ansible
+Environment=ANSIBLE_LOCAL_TEMP=/tmp/.ansible-tmp
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+UMask=0077
+ReadWritePaths={{ arbites_state_dir }}
 # Hard ceiling on a single reconcile tick: a full sharded fleet apply completes
 # in ~5-10m, so anything still running at 30m is hung and must be killed so
 # ExecStopPost records failure and the next timer tick can fire.
@@ -22,6 +37,7 @@ EnvironmentFile=-{{ arbites_env_file }}
 # activating, which is-active denies.
 ExecCondition=/bin/sh -c '! systemctl show --property=ActiveState --value autoupdate.service | grep -qxE "active|activating|reloading|deactivating"'
 ExecStart={{ arbites_script }}
-# Runs whether ExecStart succeeded or failed, reading $SERVICE_RESULT to record
-# the outcome as a node_exporter metric.
-ExecStopPost={{ arbites_metric_script }}
+# Runs as root (+) outside the unit sandbox so it can write node_exporter's
+# textfile collector without granting arbites write access to that directory.
+# Every file read back from arbites_state_dir is validated in the script.
+ExecStopPost=+{{ arbites_metric_script }}

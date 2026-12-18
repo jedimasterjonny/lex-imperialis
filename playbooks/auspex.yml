@@ -3,6 +3,22 @@
   hosts: auspex
   vars:
     common_hostname: auspex
+    common_apparmor_cmdline: true
+    # Headless wired box: Bluetooth and mDNS services and wireless radios are
+    # unused. btusb and hci_uart hold bluetooth, so they unload first.
+    common_disabled_services:
+      - bluetooth.service
+      - avahi-daemon.socket
+      - avahi-daemon.service
+    common_blacklisted_modules:
+      - brcmfmac_cyw
+      - brcmfmac
+      - rfcomm
+      - bnep
+      - hci_uart
+      - btusb
+      - btbcm
+      - bluetooth
     # The NVMe, by label so a controller renaming the device cannot silently
     # point this at the SD card. It carries podman's whole store — images and
     # every named volume — and on this host that store holds the fleet's entire
@@ -17,6 +33,9 @@
     # Every login this host has logged came from the control host, whose client
     # offers the hybrids.
     sshd_pq_kex_only: true
+    sshd_allow_users:
+      - ansible
+      - jonny
     # Staggered autoupdate: after solar's Monday canary and before rogue-trader's
     # Wednesday, so one bad update can't take the fleet in a night. This is the
     # fleet's one Debian host, so autoupdate takes its apt arm and masks both of

@@ -47,6 +47,40 @@
         fail_msg: "the drift check timer is not enabled on the hourly cadence"
         quiet: true
 
+    - name: Read the drift check service's definition
+      ansible.builtin.systemd_service:
+        name: inquisition.service
+        daemon_reload: true
+      register: inquisition_service
+      become: true
+
+    - name: Read the rendered drift check service unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/inquisition.service
+      register: inquisition_service_unit
+      become: true
+
+    # PrivateNetwork and NoNewPrivileges are asserted against the rendered unit
+    # file rather than systemctl show: distrobuilder's
+    # /etc/systemd/system-generators/lxc drops both to `no` via
+    # /run/systemd/system/service.d/zzz-lxc-service.conf inside Incus containers
+    # (exiting early on bare-metal/VM hosts).
+    - name: The service runs root under systemd sandboxing scoped to podman and textfile paths
+      vars:
+        unit: "{{ inquisition_service_unit.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - inquisition_service.status.User | default('') in ['', 'root']
+          - inquisition_service.status.ProtectSystem == 'strict'
+          - inquisition_service.status.ProtectHome == 'yes'
+          - inquisition_service.status.PrivateTmp == 'yes'
+          - "'PrivateNetwork=yes' in unit.splitlines()"
+          - "'NoNewPrivileges=yes' in unit.splitlines()"
+          - inquisition_service.status.UMask == '0077'
+          - inquisition_textfile_dir in inquisition_service.status.ReadWritePaths
+        fail_msg: "inquisition.service lost its systemd sandboxing posture"
+        quiet: true
+
     # Started by the role, so a :37 tick could land mid-verify and rewrite the
     # outcome file under the arms below. The unit stays; only the schedule goes.
     - name: Stop the timer for the duration of the checks

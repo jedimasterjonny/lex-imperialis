@@ -696,7 +696,9 @@ gh api --method POST \
         "allowed_merge_methods": ["merge"] } },
     { "type": "required_status_checks",
       "parameters": { "strict_required_status_checks_policy": false, "required_status_checks": [
-        { "context": "pre-commit" }, { "context": "secret-scan" }, { "context": "molecule-gate" },
+        { "context": "pre-commit", "integration_id": 15368 },
+        { "context": "secret-scan", "integration_id": 15368 },
+        { "context": "molecule-gate", "integration_id": 15368 },
         { "context": "terraform-gate", "integration_id": 15368 },
         { "context": "site-gate", "integration_id": 15368 }
       ] } }

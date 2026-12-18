@@ -1,4 +1,16 @@
 ---
+# Ensure the collector directory exists before the unit runs: ProtectSystem=strict
+# requires every mandatory ReadWritePaths entry to be present at mount setup.
+# Matches node_exporter_textfile_directory's 0755 root:root mode.
+- name: Create the textfile collector directory
+  ansible.builtin.file:
+    path: "{{ inquisition_textfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
 - name: Install the drift check and metric scripts
   ansible.builtin.template:
     src: "{{ item.src }}"

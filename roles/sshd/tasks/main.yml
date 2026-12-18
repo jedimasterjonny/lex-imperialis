@@ -1,14 +1,31 @@
 ---
 # sshd keeps the first value it reads for each keyword, and the shipped config
-# includes /etc/ssh/sshd_config.d ahead of its own settings, so the drop-in
-# overrides the defaults.
+# includes /etc/ssh/sshd_config.d ahead of its own settings, so 00- sorts first
+# and overrides vendor and later drop-ins as well as the defaults.
 - name: Deploy the sshd hardening drop-in
   ansible.builtin.template:
-    src: 40-hardening.conf.j2
-    dest: /etc/ssh/sshd_config.d/40-hardening.conf
+    src: 00-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/00-hardening.conf
     owner: root
     group: root
     mode: "0644"
     validate: /usr/sbin/sshd -t -f %s
   become: true
   notify: Reload sshd
+
+- name: Remove legacy and bootstrap sshd drop-ins
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/ssh/sshd_config.d/40-hardening.conf
+    - /etc/ssh/sshd_config.d/00-bootstrap.conf
+  become: true
+  notify: Reload sshd
+
+- name: Remove root authorized_keys
+  ansible.builtin.file:
+    path: /root/.ssh/authorized_keys
+    state: absent
+  become: true
+  when: sshd_remove_root_authorized_keys | bool

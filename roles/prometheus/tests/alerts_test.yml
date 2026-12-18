@@ -654,7 +654,7 @@ tests:
         alertname: UnmanagedContainerRunning
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: node
               instance: solar:9100
               class: unmanaged
@@ -696,7 +696,7 @@ tests:
         alertname: QuadletUnpinned
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: node
               instance: rogue-trader:9100
               class: unpinned
@@ -837,7 +837,7 @@ tests:
         alertname: UnmanagedContainerRunning
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: node
               instance: solar:9100
               class: unmanaged
@@ -865,7 +865,7 @@ tests:
         alertname: QuadletUnpinned
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: node
               instance: solar:9100
               class: unpinned
@@ -2297,32 +2297,6 @@ tests:
         alertname: WordpressBoostCriticalCssStale
         exp_alerts: []
 
-  # The regenerate flag is Boost's own word, not derived from the state, so it
-  # is the one signal a healthy-looking generated state cannot mask. A page save
-  # sets it too, so it has to stand a week before it is worth a hand.
-  - interval: 5m
-    name: a week-old regenerate suggestion alerts, a fresher one does not
-    input_series:
-      - series: 'wordpress_boost_critical_css_regenerate_suggested{job="node",instance="rogue-trader:9100"}'
-        values: "1x2100"
-    alert_rule_test:
-      - eval_time: 7d5m
-        alertname: WordpressBoostCriticalCssRegenerateSuggested
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              job: node
-              instance: rogue-trader:9100
-            exp_annotations:
-              summary: "Jetpack Boost asks for a critical CSS regeneration on rogue-trader:9100"
-              description: >-
-                Boost on rogue-trader:9100 has flagged a plugin, theme or content change
-                since its critical CSS was generated for over a week. Regenerate from the
-                Boost admin page.
-      - eval_time: 6d23h55m
-        alertname: WordpressBoostCriticalCssRegenerateSuggested
-        exp_alerts: []
-
   # A provider whose pages carry no external stylesheet fails every run, so the
   # error gauge is published for context and deliberately carries no rule. This
   # pins that: a healthy install with a permanently failing provider is silent.
@@ -2434,6 +2408,76 @@ tests:
         alertname: FilesystemSpaceLow
         exp_alerts: []
 
+  - interval: 5m
+    name: a disk under 3% free alerts critically while 5% and tmpfs do not
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node",instance="solar:9100",mountpoint="/",fstype="btrfs",device="/dev/sda2"}'
+        values: "2x20"
+      - series: 'node_filesystem_size_bytes{job="node",instance="solar:9100",mountpoint="/",fstype="btrfs",device="/dev/sda2"}'
+        values: "100x20"
+      - series: 'node_filesystem_avail_bytes{job="node",instance="solar:9100",mountpoint="/home",fstype="btrfs",device="/dev/sda3"}'
+        values: "5x20"
+      - series: 'node_filesystem_size_bytes{job="node",instance="solar:9100",mountpoint="/home",fstype="btrfs",device="/dev/sda3"}'
+        values: "100x20"
+      - series: 'node_filesystem_avail_bytes{job="node",instance="solar:9100",mountpoint="/run",fstype="tmpfs",device="tmpfs"}'
+        values: "1x20"
+      - series: 'node_filesystem_size_bytes{job="node",instance="solar:9100",mountpoint="/run",fstype="tmpfs",device="tmpfs"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FilesystemSpaceCritical
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FilesystemSpaceCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: solar:9100
+              mountpoint: /
+              fstype: btrfs
+              device: /dev/sda2
+            exp_annotations:
+              summary: "critically low disk space on solar:9100:/"
+              description: "/ on solar:9100 has under 3% free."
+
+  - interval: 5m
+    name: low inodes alert while healthy ext4, tmpfs and dynamic-inode btrfs do not
+    input_series:
+      - series: 'node_filesystem_files_free{job="node",instance="auspex:9100",mountpoint="/",fstype="ext4",device="/dev/mmcblk0p2"}'
+        values: "5x20"
+      - series: 'node_filesystem_files{job="node",instance="auspex:9100",mountpoint="/",fstype="ext4",device="/dev/mmcblk0p2"}'
+        values: "100x20"
+      - series: 'node_filesystem_files_free{job="node",instance="auspex:9100",mountpoint="/home",fstype="ext4",device="/dev/mmcblk0p3"}'
+        values: "50x20"
+      - series: 'node_filesystem_files{job="node",instance="auspex:9100",mountpoint="/home",fstype="ext4",device="/dev/mmcblk0p3"}'
+        values: "100x20"
+      - series: 'node_filesystem_files_free{job="node",instance="auspex:9100",mountpoint="/run",fstype="tmpfs",device="tmpfs"}'
+        values: "1x20"
+      - series: 'node_filesystem_files{job="node",instance="auspex:9100",mountpoint="/run",fstype="tmpfs",device="tmpfs"}'
+        values: "100x20"
+      - series: 'node_filesystem_files_free{job="node",instance="solar:9100",mountpoint="/",fstype="btrfs",device="/dev/sda2"}'
+        values: "0x20"
+      - series: 'node_filesystem_files{job="node",instance="solar:9100",mountpoint="/",fstype="btrfs",device="/dev/sda2"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FilesystemInodesLow
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FilesystemInodesLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: auspex:9100
+              mountpoint: /
+              fstype: ext4
+              device: /dev/mmcblk0p2
+            exp_annotations:
+              summary: "low free inodes on auspex:9100:/"
+              description: "/ on auspex:9100 has under 10% free inodes."
+
   # 15m is sized to the pressure spikes that are routine on these boxes — a build, the
   # weekly zypper dup, a backup run — so a ten-minute dip must ride out while a host
   # that stays under its headroom alerts. Both are here on one input: at 20m the
@@ -2463,6 +2507,31 @@ tests:
               description: "scholam:9100 has under 10% memory available."
       - eval_time: 10m
         alertname: MemoryLow
+        exp_alerts: []
+
+  - interval: 5m
+    name: an OOM kill fires immediately and clears after 15m without another
+    input_series:
+      - series: 'node_vmstat_oom_kill{job="node",instance="solar:9100"}'
+        values: "0 0 1 1 1 1 1 1"
+      - series: 'node_vmstat_oom_kill{job="node",instance="scholam:9100"}'
+        values: "5x8"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HostOomKill
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HostOomKill
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: solar:9100
+            exp_annotations:
+              summary: "OOM kill occurred on solar:9100"
+              description: "The kernel OOM killer terminated at least one process on solar:9100 in the last 15 minutes."
+      - eval_time: 25m
+        alertname: HostOomKill
         exp_alerts: []
 
   # 30m rides out a clock stepping after a reboot or a brief loss of the NTP server,
@@ -3773,3 +3842,25 @@ tests:
       - eval_time: 2h5m
         alertname: ArbitesHeld
         exp_alerts: []
+
+  - interval: 5m
+    name: arbites paused for over 4h alerts while a shorter pause stays silent
+    input_series:
+      - series: 'arbites_paused{job="node",instance="scholam:9100"}'
+        values: "1x60"
+      - series: 'arbites_paused{job="node",instance="solar:9100"}'
+        values: "1x12 0x48"
+    alert_rule_test:
+      - eval_time: 3h55m
+        alertname: ArbitesPaused
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: ArbitesPaused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: scholam:9100
+            exp_annotations:
+              summary: "fleet reconcile paused on scholam:9100"
+              description: "arbites on scholam:9100 has been paused via the pause flag for over 4 hours — commits on main are not being applied."

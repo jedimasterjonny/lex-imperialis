@@ -4,6 +4,10 @@ firewalld_packages:
   - firewalld
   - python3-firewall
 
+# Packets logged before being denied (all, unicast, broadcast, multicast, off).
+# Empty string leaves the firewalld setting untouched.
+firewalld_log_denied: "unicast"
+
 # Services and ports opened in the default zone (the system default, public).
 # ssh is the baseline so a host that sets nothing more stays reachable; a play
 # needing more overrides the list — and must keep ssh in it (solar opens caddy

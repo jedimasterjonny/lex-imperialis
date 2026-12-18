@@ -28,6 +28,22 @@
         fail_msg: "firewalld is not enabled and active"
         quiet: true
 
+    - name: Read the firewalld log-denied setting
+      ansible.builtin.command:
+        argv:
+          - firewall-cmd
+          - --get-log-denied
+      changed_when: false
+      become: true
+      register: firewalld_log_denied_out
+
+    - name: Firewalld logs denied unicast packets
+      ansible.builtin.assert:
+        that:
+          - firewalld_log_denied_out.stdout | trim == 'unicast'
+        fail_msg: "firewalld log-denied is {{ firewalld_log_denied_out.stdout | trim }}, expected unicast"
+        quiet: true
+
     # --query-* exits non-zero when the opening is absent, so its rc is the
     # assertion. --permanent is the durable guarantee: it survives a reload.
     # dhcpv6-client is stock in the public zone on both distributions and proves

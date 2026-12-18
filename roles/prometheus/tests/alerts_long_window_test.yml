@@ -128,3 +128,36 @@ tests:
       - eval_time: 260h
         alertname: AutoupdateSnapshotsUntagged
         exp_alerts: []
+
+  # WordpressBoostCriticalCssRegenerateSuggested's 7d TSDB window on the hourly grid
+  # (moved from alerts_test.yml when for: 7d became min_over_time + present_over_time
+  # so it survives auspex's weekly reboot).
+  - interval: 5m
+    name: a week-old Boost regenerate suggestion survives a reboot gap, newer or cleared ones stay silent
+    input_series:
+      # Present from t=0, stays 1 across 7d with a 15m reboot gap at ~83h20m.
+      - series: 'wordpress_boost_critical_css_regenerate_suggested{job="node",instance="rogue-trader:9100"}'
+        values: "1x1000 _ _ _ 1x1600"
+      # Absent until 50h in: no history at offset 7d yet at 192h.
+      - series: 'wordpress_boost_critical_css_regenerate_suggested{job="node",instance="new-host:9100"}'
+        values: "_x600 1x2000"
+      # Cleared once inside the 7d window (at ~83h20m): min_over_time drops to 0.
+      - series: 'wordpress_boost_critical_css_regenerate_suggested{job="node",instance="cleared-host:9100"}'
+        values: "1x1000 0 1x1600"
+    alert_rule_test:
+      - eval_time: 100h
+        alertname: WordpressBoostCriticalCssRegenerateSuggested
+        exp_alerts: []
+      - eval_time: 192h
+        alertname: WordpressBoostCriticalCssRegenerateSuggested
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: rogue-trader:9100
+            exp_annotations:
+              summary: "Jetpack Boost asks for a critical CSS regeneration on rogue-trader:9100"
+              description: >-
+                Boost on rogue-trader:9100 has flagged a plugin, theme or content change
+                since its critical CSS was generated for over a week. Regenerate from the
+                Boost admin page.

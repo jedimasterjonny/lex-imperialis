@@ -3,6 +3,11 @@
   hosts: this_host
   vars:
     common_hostname: scholam
+    # Narrower than the fleet list: keep corp-mb (employer-controlled) off the
+    # control host. Replaces the group_vars list rather than extending it.
+    common_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBisd2MYLbDmcgdaIUEpGK90EV29GRj4MJmLCkSoPSEH jonny@Jonnys-MacBook-Pro.local
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDHpcn9yrjN0+bAFrmfGo7X4qMdklxvJ3bqdSiyJf5ju jonny@scholam
     # Workstation debugging: allow ptrace of descendant processes instead of
     # restricting it to CAP_SYS_PTRACE.
     common_ptrace_scope: 1
@@ -11,12 +16,16 @@
     common_blacklisted_modules:
       - iwlmvm
       - iwlwifi
-    # Every login this host has logged came from itself or the two MacBooks,
+    # Every login this host has logged came from itself or the personal MacBook,
     # and each client offers the hybrids.
     sshd_pq_kex_only: true
+    sshd_allow_users:
+      - ansible
+      - jonny
     # Allow ssh -L so ad-hoc dev servers can bind 127.0.0.1 instead of opening
-    # ports on the LAN.
+    # ports on the LAN; PermitOpen restricts forwards to loopback.
     sshd_allow_tcp_forwarding: local
+    sshd_permit_open: "127.0.0.1:* localhost:* [::1]:*"
     # Staggered autoupdate: the control host updates last, after the other hosts
     # have taken the week's snapshots, so a brick surfaces before scholam reboots.
     autoupdate_oncalendar: "Fri *-*-* 03:00:00"

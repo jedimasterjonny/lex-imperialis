@@ -34,9 +34,39 @@
     # second finds nothing left to do — the idempotence check still passes.
     common_authorized_keys_exclusive: false
     common_ansible_authorized_keys_exclusive: true
+    # Appends only where /boot/firmware/cmdline.txt exists (staged on Debian below).
+    common_apparmor_cmdline: true
+    # One unit staged and started by prepare, one absent (tests LoadState guard).
+    common_disabled_services:
+      - lex-disabled-fixture.service
+      - lex-absent-fixture.service
   vars_files:
     - fixtures.yml
   tasks:
+    # force: false keeps the idempotence pass from rewriting the fixture and
+    # undoing the parameters the first converge appended.
+    - name: Stage the Raspberry Pi firmware boot directory
+      ansible.builtin.file:
+        path: /boot/firmware
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+      when: "'debian' in group_names"
+
+    - name: Stage a Raspberry Pi firmware kernel command line
+      ansible.builtin.copy:
+        dest: /boot/firmware/cmdline.txt
+        content: |
+          console=serial0,115200 console=tty1 root=PARTUUID=deadbeef-02 rootfstype=ext4 fsck.repair=yes rootwait
+        owner: root
+        group: root
+        mode: "0755"
+        force: false
+      become: true
+      when: "'debian' in group_names"
+
     - name: Apply the common role
       ansible.builtin.include_role:
         name: common

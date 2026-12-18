@@ -15,28 +15,77 @@
     state: present
   become: true
 
+- name: Create the arbites system group
+  ansible.builtin.group:
+    name: "{{ arbites_user }}"
+    system: true
+  become: true
+
+- name: Create the arbites system user
+  ansible.builtin.user:
+    name: "{{ arbites_user }}"
+    group: "{{ arbites_user }}"
+    shell: /usr/sbin/nologin
+    home: "{{ arbites_state_dir }}"
+    create_home: false
+    system: true
+  register: arbites_user_account
+  become: true
+
 - name: Create the service state and secret directories
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
-    owner: root
-    group: root
+    owner: "{{ arbites_user }}"
+    group: "{{ arbites_user }}"
     mode: "{{ item.mode }}"
+    follow: false
   loop:
     - path: "{{ arbites_state_dir }}"
       mode: "0755"
     - path: "{{ arbites_config_dir }}"
       mode: "0700"
-    - path: "{{ arbites_config_dir }}/ssh"
+    - path: "{{ arbites_ssh_dir }}"
       mode: "0700"
+  when: not (ansible_check_mode and arbites_user_account.changed)
   become: true
 
 # The vault password and fleet SSH key come from neither the vault (circular) nor
-# the public repo, so the operator places them out-of-band (README). Fail loudly
-# here rather than enable a timer that can't decrypt or authenticate.
+# the public repo, so the operator places them out-of-band (README). Transfer any
+# existing regular-file secrets to arbites_user (without following symlinks) for
+# hosts upgraded from root-owned state, then fail loudly if either is missing or
+# readable beyond its owner.
+- name: Stat the operator-placed secrets before ownership migration
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ arbites_vault_pass_file }}"
+    - "{{ arbites_ssh_key_file }}"
+  register: arbites_secrets_pre
+  become: true
+
+- name: Hand existing operator-placed secrets to the arbites user
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    owner: "{{ arbites_user }}"
+    group: "{{ arbites_user }}"
+    state: file
+    follow: false
+  loop: "{{ arbites_secrets_pre.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - item.stat.exists
+    - item.stat.isreg
+    - not (ansible_check_mode and arbites_user_account.changed)
+  become: true
+  no_log: true
+
 - name: Stat the operator-placed secrets
   ansible.builtin.stat:
     path: "{{ item }}"
+    follow: false
   loop:
     - "{{ arbites_vault_pass_file }}"
     - "{{ arbites_ssh_key_file }}"
@@ -44,14 +93,17 @@
   become: true
 
 # mode[-2:] == '00' is owner-only: 0600 and a stricter 0400 both pass, a
-# group/world-readable secret fails. uid == 0 requires root ownership.
-- name: The vault password and SSH key are present, root-owned, and private
+# group/world-readable secret fails.
+- name: The vault password and SSH key are present, owned by arbites, and private
   ansible.builtin.assert:
     that:
       - item.stat.exists
-      - item.stat.uid == 0
+      - item.stat.isreg
+      - item.stat.pw_name == arbites_user or ansible_check_mode
       - item.stat.mode[-2:] == '00'
-    fail_msg: "{{ item.item }} is missing, not owned by root, or readable beyond its owner — place it 0600 root (README)"
+    fail_msg: >-
+      {{ item.item }} is missing, not a regular file, not owned by {{ arbites_user }},
+      or readable beyond its owner — place it 0600 {{ arbites_user }} (README)
     quiet: true
   loop: "{{ arbites_secrets.results }}"
   loop_control:
@@ -64,20 +116,94 @@
 - name: Stat the operator-placed known_hosts
   ansible.builtin.stat:
     path: "{{ arbites_known_hosts_file }}"
+    follow: false
   register: arbites_known_hosts
   become: true
   when: arbites_host_key_checking | bool
+
+- name: Hand existing known_hosts to the arbites user
+  ansible.builtin.file:
+    path: "{{ arbites_known_hosts_file }}"
+    owner: "{{ arbites_user }}"
+    group: "{{ arbites_user }}"
+    state: file
+    follow: false
+  when:
+    - arbites_host_key_checking | bool
+    - arbites_known_hosts.stat.exists
+    - arbites_known_hosts.stat.isreg
+    - not (ansible_check_mode and arbites_user_account.changed)
+  become: true
 
 - name: The known_hosts is present and non-empty when host-key checking is on
   ansible.builtin.assert:
     that:
       - arbites_known_hosts.stat.exists
+      - arbites_known_hosts.stat.isreg
       - arbites_known_hosts.stat.size > 0
     fail_msg: >-
       {{ arbites_known_hosts_file }} is missing or empty — seed it from the
       fleet before enabling host-key checking (README)
     quiet: true
   when: arbites_host_key_checking | bool
+
+# Migrate existing root-owned repo, venv, and state files before git/pip run as
+# arbites_user. find + chown -h avoids both ansible's slow Python walk over venv
+# and following symlinks (e.g. venv/bin/python3 or a planted symlink).
+- name: Find state entries not owned by the arbites user
+  ansible.builtin.command:
+    argv:
+      - find
+      - "{{ arbites_state_dir }}"
+      - -xdev
+      - -mindepth
+      - "1"
+      - "("
+      - "!"
+      - -user
+      - "{{ arbites_user }}"
+      - -o
+      - "!"
+      - -group
+      - "{{ arbites_user }}"
+      - ")"
+      - -print
+      - -quit
+  register: arbites_state_unowned
+  changed_when: false
+  check_mode: false
+  failed_when:
+    - arbites_state_unowned.rc != 0
+    - not (ansible_check_mode and 'No such file or directory' in arbites_state_unowned.stderr)
+  when: not (ansible_check_mode and arbites_user_account.changed)
+  become: true
+
+- name: Hand existing state directory contents to the arbites user
+  ansible.builtin.command:
+    argv:
+      - find
+      - "{{ arbites_state_dir }}"
+      - -xdev
+      - -mindepth
+      - "1"
+      - "("
+      - "!"
+      - -user
+      - "{{ arbites_user }}"
+      - -o
+      - "!"
+      - -group
+      - "{{ arbites_user }}"
+      - ")"
+      - -exec
+      - chown
+      - -h
+      - "{{ arbites_user }}:{{ arbites_user }}"
+      - "{}"
+      - "+"
+  when: arbites_state_unowned.stdout | default('') | length > 0
+  changed_when: true
+  become: true
 
 # Seed only: arbites.sh owns moving the clone. An update here would move the tree
 # under the apply that is running this play, and the venv task below would then
@@ -89,6 +215,10 @@
     version: "{{ arbites_branch }}"
     update: false
   become: true
+  become_user: "{{ arbites_user }}"
+  environment:
+    HOME: "{{ arbites_state_dir }}"
+  when: not (ansible_check_mode and arbites_user_account.changed)
 
 - name: Build the ansible runtime venv from the repo's requirements
   ansible.builtin.pip:
@@ -96,6 +226,11 @@
     virtualenv: "{{ arbites_venv_dir }}"
     virtualenv_command: python3 -m venv
   become: true
+  become_user: "{{ arbites_user }}"
+  environment:
+    HOME: "{{ arbites_state_dir }}"
+    PIP_NO_CACHE_DIR: "1"
+  when: not (ansible_check_mode and arbites_user_account.changed)
 
 # The deployment token reaches both scripts through a 0600 EnvironmentFile rather
 # than the world-readable unit or the 0755 scripts. Rendered even when the token is
@@ -105,9 +240,11 @@
   ansible.builtin.template:
     src: env.j2
     dest: "{{ arbites_env_file }}"
-    owner: root
-    group: root
+    owner: "{{ arbites_user }}"
+    group: "{{ arbites_user }}"
     mode: "0600"
+    follow: false
+  when: not (ansible_check_mode and arbites_user_account.changed)
   become: true
   no_log: true
 

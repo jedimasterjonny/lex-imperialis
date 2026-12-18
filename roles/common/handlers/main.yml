@@ -7,16 +7,33 @@
 # change nothing; handlers run in definition order, so it still lands first.
 - name: Query the chronyd unit for common
   ansible.builtin.systemd_service:
-    name: chronyd
+    name: "{{ common_chrony_service }}"
   register: common_chronyd
   become: true
 
 # chrony has no reload — sources are read at start.
 - name: Restart chronyd for common
   ansible.builtin.systemd_service:
-    name: chronyd
+    name: "{{ common_chrony_service }}"
     state: restarted
   when: common_chronyd.status.ActiveState | default('') == 'active'
+  become: true
+
+- name: Query the auditd unit for common
+  ansible.builtin.systemd_service:
+    name: auditd
+  register: common_auditd
+  become: true
+
+- name: Reload auditd rules for common
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/augenrules
+      - --load
+  changed_when: true
+  when:
+    - "'container' not in (ansible_facts['virtualization_tech_guest'] | default([]))"
+    - common_auditd.status.ActiveState | default('') == 'active'
   become: true
 
 # conf alone: a restart can bounce the tunnel rogue-trader's SSH rides, and the

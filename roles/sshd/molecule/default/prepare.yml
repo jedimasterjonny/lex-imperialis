@@ -23,3 +23,36 @@
       ansible.builtin.systemd_service:
         name: sshd
         state: started
+
+    # Seed legacy and bootstrap drop-ins plus root authorized_keys (and a
+    # .pre-hardening backup) so verify proves the role removes the former and
+    # leaves the backup untouched.
+    - name: Seed legacy and bootstrap sshd drop-ins
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "# molecule fixture\n"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - /etc/ssh/sshd_config.d/40-hardening.conf
+        - /etc/ssh/sshd_config.d/00-bootstrap.conf
+
+    - name: Ensure /root/.ssh exists for authorized_keys fixtures
+      ansible.builtin.file:
+        path: /root/.ssh
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Seed root authorized_keys and pre-hardening backup
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeFixtureKey00000000000000000000000000 fixture\n"
+        owner: root
+        group: root
+        mode: "0600"
+      loop:
+        - /root/.ssh/authorized_keys
+        - /root/.ssh/authorized_keys.pre-hardening
