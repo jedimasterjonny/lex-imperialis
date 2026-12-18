@@ -20,7 +20,11 @@ this role neither enables nor disables it.
 
 It drops every Linux capability (`DropCapability=all`) and bars privilege
 escalation (`NoNewPrivileges=true`). Reading cgroup and machine stats through the
-world-readable `/sys` and `/rootfs` binds as root needs no capability back.
+world-readable `/sys` and `/rootfs` binds as root needs no capability back. The
+root filesystem is mounted read-only (`ReadOnly=true`) with a
+`noexec,nosuid,nodev` tmpfs on `/tmp`, core dumps are disabled
+(`Ulimit=core=0`), and resources are capped (`PidsLimit=128`, `MemoryMax=256M`,
+`CPUQuota=100%`).
 
 `--security-opt=label=disable` lifts SELinux `container_t` confinement. On an
 enforcing host it otherwise denies the inotify watch on `/sys/fs/cgroup`, which

@@ -122,3 +122,33 @@
           Binds={{ cadvisor.HostConfig.Binds | default([], true) }}
           DMI readable={{ cadvisor_dmi_readable }}
         quiet: true
+
+    - name: Read cadvisor's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: cadvisor
+      become: true
+      register: cadvisor_unit
+
+    - name: The cAdvisor container enforces a read-only rootfs and resource limits
+      vars:
+        cadvisor: "{{ cadvisor_inspect.stdout | from_json | first }}"
+        cadvisor_core_ulimits: >-
+          {{ cadvisor.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - cadvisor.HostConfig.ReadonlyRootfs | default(false, true) | bool
+          - cadvisor.HostConfig.PidsLimit | int == 128
+          - cadvisor_core_ulimits | length == 1
+          - cadvisor_core_ulimits[0].Soft | int == 0
+          - cadvisor_core_ulimits[0].Hard | int == 0
+          - cadvisor_unit.status.MemoryMax | int == 268435456
+          - cadvisor_unit.status.CPUQuotaPerSecUSec == '1s'
+        fail_msg: >-
+          cadvisor rootfs/resource limits drifted:
+          ro={{ cadvisor.HostConfig.ReadonlyRootfs | default('') }},
+          pids={{ cadvisor.HostConfig.PidsLimit | default('') }},
+          ulimits={{ cadvisor_core_ulimits }},
+          mem={{ cadvisor_unit.status.MemoryMax | default('') }},
+          cpu={{ cadvisor_unit.status.CPUQuotaPerSecUSec | default('') }}
+        quiet: true
