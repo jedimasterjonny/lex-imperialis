@@ -96,7 +96,11 @@ fallback, which cannot be restored without a ZeroSSL credential.
 ## Hardening
 
 The container runs `NoNewPrivileges` and drops every capability except
-`NET_BIND_SERVICE`, which it needs to bind `:80`/`:443`.
+`NET_BIND_SERVICE`, which it needs to bind `:80`/`:443`. Its root filesystem is
+read-only (`ReadOnly=true`) with a `noexec,nosuid,nodev` tmpfs on `/tmp`
+(leaving `caddy-data` and `caddy-config` writable), core dumps are disabled
+(`Ulimit=core=0`), and resources are capped (`PidsLimit=128`, `MemoryMax=256M`,
+`CPUQuota=200%`).
 
 `caddy_publish_ports` lists the quadlet `PublishPort=` mappings (default
 `["80:80", "443:443", "443:443/udp"]`). Because `PublishPort` forwards via

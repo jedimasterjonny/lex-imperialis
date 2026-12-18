@@ -203,6 +203,36 @@
         fail_msg: "caddy's capability or no-new-privileges posture has regressed"
         quiet: true
 
+    - name: Read caddy's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: caddy
+      become: true
+      register: caddy_unit
+
+    - name: Caddy enforces a read-only rootfs and resource limits
+      vars:
+        caddy: "{{ caddy_inspect.stdout | from_json | first }}"
+        caddy_core_ulimits: >-
+          {{ caddy.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - caddy.HostConfig.ReadonlyRootfs | default(false, true) | bool
+          - caddy.HostConfig.PidsLimit | int == 128
+          - caddy_core_ulimits | length == 1
+          - caddy_core_ulimits[0].Soft | int == 0
+          - caddy_core_ulimits[0].Hard | int == 0
+          - caddy_unit.status.MemoryMax | int == 268435456
+          - caddy_unit.status.CPUQuotaPerSecUSec == '2s'
+        fail_msg: >-
+          caddy rootfs/resource limits drifted:
+          ro={{ caddy.HostConfig.ReadonlyRootfs | default('') }},
+          pids={{ caddy.HostConfig.PidsLimit | default('') }},
+          ulimits={{ caddy_core_ulimits }},
+          mem={{ caddy_unit.status.MemoryMax | default('') }},
+          cpu={{ caddy_unit.status.CPUQuotaPerSecUSec | default('') }}
+        quiet: true
+
     - name: Inspect the caddy podman network
       ansible.builtin.command: podman network inspect caddy
       become: true
