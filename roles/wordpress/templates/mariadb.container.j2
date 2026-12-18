@@ -10,6 +10,8 @@ DropCapability=all
 {# The root entrypoint fixes the datadir's ownership (CHOWN, DAC_OVERRIDE) then #}
 {# drops to the mysql user (SETUID, SETGID) before exec'ing mariadbd. #}
 AddCapability=CHOWN DAC_OVERRIDE SETGID SETUID
+PidsLimit=128
+Ulimit=core=0
 EnvironmentFile=/etc/wordpress/db.env
 Volume=wordpress-db:/var/lib/mysql
 {# The image's healthcheck.sh: accepts connections and InnoDB is up. #}
@@ -21,6 +23,8 @@ HealthStartPeriod=120s
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=1G
+CPUQuota=200%
 Restart=on-failure
 TimeoutStartSec=900
 

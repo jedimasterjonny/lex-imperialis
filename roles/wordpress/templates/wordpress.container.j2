@@ -19,6 +19,8 @@ DropCapability=all
 {# DAC_OVERRIDE), then apache binds :80 (NET_BIND_SERVICE) and drops its #}
 {# workers to www-data (SETUID, SETGID). #}
 AddCapability=CHOWN DAC_OVERRIDE FOWNER NET_BIND_SERVICE SETGID SETUID
+PidsLimit=128
+Ulimit=core=0
 EnvironmentFile=/etc/wordpress/app.env
 Volume=wordpress-html:/var/www/html
 {# Read-only must-use plugin, mounted as a single file so it never shadows the #}
@@ -42,6 +44,8 @@ HealthStartPeriod=120s
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=1G
+CPUQuota=200%
 Restart=on-failure
 TimeoutStartSec=900
 

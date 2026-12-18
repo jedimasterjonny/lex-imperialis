@@ -799,6 +799,38 @@
       loop_control:
         label: "{{ item.item.name }}"
 
+    - name: Each container enforces its resource limits and disables core dumps
+      vars:
+        wordpress_ctr: >-
+          {{ (wordpress_posture.results | selectattr('item.name', 'equalto', item.name)
+          | first).stdout | from_json | first }}
+        wordpress_unit: >-
+          {{ wordpress_units.results | selectattr('item', 'equalto', item.name) | first }}
+        wordpress_core_ulimits: >-
+          {{ wordpress_ctr.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - wordpress_ctr.HostConfig.PidsLimit | int == item.pids_limit
+          - wordpress_core_ulimits | length == 1
+          - wordpress_core_ulimits[0].Soft | int == 0
+          - wordpress_core_ulimits[0].Hard | int == 0
+          - wordpress_unit.status.MemoryMax | int == item.memory_max
+          - wordpress_unit.status.CPUQuotaPerSecUSec == item.cpu_quota
+        fail_msg: >-
+          {{ item.name }} resource limits regressed:
+          pids={{ wordpress_ctr.HostConfig.PidsLimit | default('unset') }},
+          ulimits={{ wordpress_core_ulimits }},
+          memory_max={{ wordpress_unit.status.MemoryMax | default('unset') }},
+          cpu_quota={{ wordpress_unit.status.CPUQuotaPerSecUSec | default('unset') }}
+        quiet: true
+      loop:
+        - {name: wordpress-valkey, pids_limit: 64, memory_max: 536870912, cpu_quota: 1s}
+        - {name: wordpress-db, pids_limit: 128, memory_max: 1073741824, cpu_quota: 2s}
+        - {name: wordpress, pids_limit: 128, memory_max: 1073741824, cpu_quota: 2s}
+      loop_control:
+        label: "{{ item.name }}"
+
     # --- Enumeration and pingback hardening ---
     # This block installs the site, so it stays last: every task above asserts
     # against the uninstalled molecule instance.

@@ -10,6 +10,8 @@ Network=caddy.network
 User=valkey
 NoNewPrivileges=true
 DropCapability=all
+PidsLimit=64
+Ulimit=core=0
 {# Pure object cache: cap memory with LRU eviction and disable RDB/AOF, so it #}
 {# needs no volume and never persists to disk. #}
 Exec=valkey-server --maxmemory {{ wordpress_valkey_maxmemory }} --maxmemory-policy allkeys-lru --save ""
@@ -21,6 +23,10 @@ HealthStartPeriod=30s
 HealthOnFailure=kill
 
 [Service]
+{# Headroom above the 256mb wordpress_valkey_maxmemory default so LRU evicts #}
+{# before the cgroup OOM-kills valkey. #}
+MemoryMax=512M
+CPUQuota=100%
 Restart=on-failure
 TimeoutStartSec=900
 
