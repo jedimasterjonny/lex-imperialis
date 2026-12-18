@@ -14,6 +14,9 @@ skips the probe and runs apt directly.
 
 ## Variables
 
+- `firewalld_log_denied` (`"unicast"`): sets firewalld's `LogDenied` value via
+  `firewall-cmd --set-log-denied` (runtime and permanent) when it differs from
+  `--get-log-denied`. Empty string leaves it untouched.
 - `firewalld_services` and `firewalld_ports`: openings in the default zone
   (`ssh` is the baseline; override the list when opening more).
 - `firewalld_rich_rules`: full rich-rule strings in the default zone, chiefly
