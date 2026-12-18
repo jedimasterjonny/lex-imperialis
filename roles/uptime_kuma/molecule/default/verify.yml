@@ -101,6 +101,36 @@
           ports={{ uptime_kuma_bindings }}
         quiet: true
 
+    - name: Read uptime-kuma's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: uptime-kuma
+      become: true
+      register: uptime_kuma_unit
+
+    - name: Uptime Kuma enforces a read-only rootfs and resource limits
+      vars:
+        uptime_kuma: "{{ uptime_kuma_inspect.stdout | from_json | first }}"
+        uptime_kuma_core_ulimits: >-
+          {{ uptime_kuma.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - uptime_kuma.HostConfig.ReadonlyRootfs | default(false, true) | bool
+          - uptime_kuma.HostConfig.PidsLimit | int == 128
+          - uptime_kuma_core_ulimits | length == 1
+          - uptime_kuma_core_ulimits[0].Soft | int == 0
+          - uptime_kuma_core_ulimits[0].Hard | int == 0
+          - uptime_kuma_unit.status.MemoryMax | int == 536870912
+          - uptime_kuma_unit.status.CPUQuotaPerSecUSec == '1s'
+        fail_msg: >-
+          uptime-kuma rootfs/resource limits drifted:
+          ro={{ uptime_kuma.HostConfig.ReadonlyRootfs | default('') }},
+          pids={{ uptime_kuma.HostConfig.PidsLimit | default('') }},
+          ulimits={{ uptime_kuma_core_ulimits }},
+          mem={{ uptime_kuma_unit.status.MemoryMax | default('') }},
+          cpu={{ uptime_kuma_unit.status.CPUQuotaPerSecUSec | default('') }}
+        quiet: true
+
     # Bind a throwaway listener on the host's loopback and probe it from inside
     # the container via node: under Network=host this would connect, whereas an
     # isolated network namespace refuses it.
