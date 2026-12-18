@@ -10,7 +10,10 @@ The container runs with `--pid=host` and a read-only bind of `/` at `/host`
 It drops every Linux capability (`DropCapability=all`) and bars privilege
 escalation (`NoNewPrivileges=true`). Host introspection reads world-readable
 `/proc`, `/sys`, and the `/host` bind and needs nothing back; the sole exception
-is `CAP_SYS_TIME`, re-added for the timex collector (see below).
+is `CAP_SYS_TIME`, re-added for the timex collector (see below). The root
+filesystem is mounted read-only (`ReadOnly=true`) with a `noexec,nosuid,nodev`
+tmpfs on `/tmp`, core dumps are disabled (`Ulimit=core=0`), and resources are
+capped (`PidsLimit=64`, `MemoryMax=128M`, `CPUQuota=100%`).
 
 It also runs as a **non-root** user, pinned to `65534:65534` (`nobody`) via
 `User=` in the quadlet unit rather than relying on the upstream image's
