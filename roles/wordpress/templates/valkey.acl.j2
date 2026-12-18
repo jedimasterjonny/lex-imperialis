@@ -1,0 +1,8 @@
+{# Managed by Ansible (wordpress role). Valkey aclfile does not allow `#` #}
+{# comments (every line must start with `user` or `role`), so keep notes in #}
+{# Jinja comments. `reset` clears the built-in `default` user's initial #}
+{# `nopass` flag and rules before setting the password and ACL. +info and #}
+{# +flushdb are needed by redis-cache for status checks and cache flushes; #}
+{# CONFIG, ACL, MODULE, DEBUG, SAVE, BGSAVE, SHUTDOWN, REPLICAOF, EVAL/SCRIPT, #}
+{# KEYS, and FLUSHALL stay blocked. #}
+user default reset on >{{ wordpress_valkey_password }} ~* &* +@all -@dangerous -@admin -@scripting +info +flushdb

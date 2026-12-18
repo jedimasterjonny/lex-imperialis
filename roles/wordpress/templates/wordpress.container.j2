@@ -12,28 +12,36 @@ After=wordpress-valkey.service
 [Container]
 ContainerName=wordpress
 Image={{ wordpress_image }}
+{# Dual-homed: caddy.network faces the proxy and outbound internet; #}
+{# wordpress-backend.network is internal-only for the database and cache. #}
 Network=caddy.network
+Network=wordpress-backend.network
 NoNewPrivileges=true
 DropCapability=all
 {# The root entrypoint unpacks core into the volume (CHOWN, FOWNER, #}
 {# DAC_OVERRIDE), then apache binds :80 (NET_BIND_SERVICE) and drops its #}
 {# workers to www-data (SETUID, SETGID). #}
 AddCapability=CHOWN DAC_OVERRIDE FOWNER NET_BIND_SERVICE SETGID SETUID
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+Tmpfs=/run/apache2:rw,noexec,nosuid,nodev
+Tmpfs=/var/lock/apache2:rw,noexec,nosuid,nodev
 PidsLimit=128
 Ulimit=core=0
 EnvironmentFile=/etc/wordpress/app.env
 Volume=wordpress-html:/var/www/html
 {# Read-only must-use plugin, mounted as a single file so it never shadows the #}
-{# site's own mu-plugins already in the volume. Both file binds are z, not Z: #}
-{# the wp wrapper's --volumes-from inherits them, and Z stamps the host file #}
-{# with the private MCS pair of whichever container mounted last, so every #}
-{# cron run left apache unable to read either file. #}
+{# site's own mu-plugins already in the volume. Shared with wp, so z not Z: Z #}
+{# stamps the host file with the private MCS pair of whichever container #}
+{# mounted last, so every cron run left apache unable to read it. #}
 Volume=/etc/wordpress/mu-plugins/wordpress-hardening.php:/var/www/html/wp-content/mu-plugins/wordpress-hardening.php:ro,z
-{# Read-only apache drop-ins: PHP disabled under wp-content/uploads and denied #}
-{# under wp-includes, so a webshell written into either writable tree can't #}
-{# execute. #}
-Volume=/etc/wordpress/uploads-no-exec.conf:/etc/apache2/conf-enabled/uploads-no-exec.conf:ro,z
-Volume=/etc/wordpress/wp-includes-no-exec.conf:/etc/apache2/conf-enabled/wp-includes-no-exec.conf:ro,z
+{# Read-only apache and PHP drop-ins (web container only, so private :ro,Z): #}
+{# PHP denied under wp-content/uploads, wp-includes, and the cache/upgrade #}
+{# trees; 99-hardening.ini hardens PHP. #}
+Volume=/etc/wordpress/uploads-no-exec.conf:/etc/apache2/conf-enabled/uploads-no-exec.conf:ro,Z
+Volume=/etc/wordpress/wp-includes-no-exec.conf:/etc/apache2/conf-enabled/wp-includes-no-exec.conf:ro,Z
+Volume=/etc/wordpress/wp-content-cache-no-exec.conf:/etc/apache2/conf-enabled/wp-content-cache-no-exec.conf:ro,Z
+Volume=/etc/wordpress/99-hardening.ini:/usr/local/etc/php/conf.d/99-hardening.ini:ro,Z
 {# DB-independent liveness — a static asset, so a database blip never #}
 {# restart-loops apache; HealthOnFailure=kill + Restart=on-failure self-heals. #}
 HealthCmd=curl -fsS http://127.0.0.1/wp-includes/images/blank.gif -o /dev/null

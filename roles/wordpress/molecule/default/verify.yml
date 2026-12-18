@@ -31,12 +31,38 @@
         fail_msg: "a security header is missing from the proxied response"
         quiet: true
 
-    # The upstream PHP tacks on its version; caddy strips it before the edge.
-    - name: The PHP version banner is stripped
+    # The upstream PHP and proxy banners are stripped before leaving the edge.
+    - name: The PHP and Server banners are stripped
       ansible.builtin.assert:
         that:
           - wordpress_proxied.x_powered_by is not defined
-        fail_msg: "X-Powered-By leaked through the proxy"
+          - wordpress_proxied.server is not defined
+        fail_msg: "X-Powered-By or Server header leaked through the proxy"
+        quiet: true
+
+    - name: Read the rendered caddy site block for wordpress
+      ansible.builtin.slurp:
+        src: /etc/caddy/sites-public/wordpress.caddy
+      register: wordpress_caddy_config
+      become: true
+
+    # HSTS (with ; preload) is gated on wordpress_tls, which molecule sets false.
+    - name: The rendered caddy block sets -Server, request_body limit, and expanded internal_files
+      vars:
+        wordpress_caddy_text: "{{ wordpress_caddy_config.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'-Server' in wordpress_caddy_text"
+          - "'request_body' in wordpress_caddy_text"
+          - "'max_size 68MiB' in wordpress_caddy_text"
+          - "'/wp-config.php*' in wordpress_caddy_text"
+          - "'/.env*' in wordpress_caddy_text"
+          - "'/.git' in wordpress_caddy_text"
+          - "'/.git/*' in wordpress_caddy_text"
+          - "'/.htaccess*' in wordpress_caddy_text"
+          - "'/wp-load.php*' in wordpress_caddy_text"
+          - "'@no_exec_php path_regexp' in wordpress_caddy_text"
+        fail_msg: "the rendered wordpress.caddy block is missing a hardening directive"
         quiet: true
 
     # readme.html and license.txt exist in core but caddy 404s them, so a
@@ -51,12 +77,15 @@
         - /readme.html
         - /license.txt
 
-    # Plant a dummy debug.log so the 404 below proves caddy blocked it rather
-    # than apache reporting a missing file.
-    - name: Plant a dummy debug.log under wp-content
+    # Plant dummy debug.log, .env, and .git/config files so the 404s below prove
+    # caddy blocked them rather than apache reporting missing files.
+    - name: Plant dummy sensitive files in the docroot
       ansible.builtin.command: >-
-        podman exec wordpress sh -c
-        'printf "secret-trace\n" > /var/www/html/wp-content/debug.log'
+        podman exec wordpress sh -ec
+        'mkdir -p /var/www/html/.git;
+        printf "secret-trace\n" > /var/www/html/wp-content/debug.log;
+        printf "secret-trace\n" > /var/www/html/.env;
+        printf "secret-trace\n" > /var/www/html/.git/config'
       become: true
       changed_when: true
 
@@ -73,7 +102,9 @@
         status_code: [404]
       register: wordpress_blocked_files
       loop:
+        - /wp-config.php
         - /wp-config-sample.php
+        - /wp-load.php
         - /wp-settings.php
         - /wp-settings.php/x
         - /wp-cron.php
@@ -88,33 +119,107 @@
         - /wp-login.php/x
         - /xmlrpc.php/
         - /xmlrpc.php/x
+        - /.env
+        - /.git
+        - /.git/config
+        - /.htaccess
 
-    - name: The planted debug.log body did not leak
+    - name: No planted sensitive file leaked its body
       ansible.builtin.assert:
         that:
           - "'secret-trace' not in (item.content | default(''))"
-        fail_msg: "wp-content/debug.log leaked its content"
+        fail_msg: "{{ item.item }} leaked its content"
         quiet: true
       loop: "{{ wordpress_blocked_files.results }}"
       loop_control:
         label: "{{ item.item }}"
 
-    # Prove PHP never executes under uploads, across every vector the drop-in must
-    # cover: a dropped .php, the evil.php/x.jpg PATH_INFO form, and an attacker
-    # .htaccess AddType trick on a .png. The marker (42*42 = 1764) must never
-    # return. The nested subpath is arbitrary — the Directory match is recursive.
-    - name: Plant webshells and a legitimate media file under uploads
+    - name: Remove planted sensitive files from the docroot
       ansible.builtin.command: >-
-        podman exec wordpress sh -c 'd=/var/www/html/wp-content/uploads/2026/07;
+        podman exec wordpress sh -ec
+        'rm -rf /var/www/html/wp-content/debug.log /var/www/html/.env /var/www/html/.git'
+      become: true
+      changed_when: true
+
+    # Prove PHP never executes under uploads, wp-includes, or the cache/upgrade
+    # trees, and stays writable under uploads for www-data (uid 33) despite the
+    # read-only rootfs. The marker (42*42 = 1764) must never return.
+    - name: Plant webshells and a legitimate media file under uploads as www-data
+      ansible.builtin.command: >-
+        podman exec --user 33:33 wordpress sh -ec
+        'd=/var/www/html/wp-content/uploads/2026/07;
         mkdir -p "$d";
-        printf "<?php echo 42*42; ?>" > "$d/evil.php";
+        for ext in php PHP phtml phar; do printf "<?php echo 42*42; ?>" > "$d/evil.$ext"; done;
         printf "AddType application/x-httpd-php .png\n" > "$d/.htaccess";
         printf "<?php echo 42*42; ?>" > "$d/shell.png";
         printf "genuine-media" > "$d/photo.png"'
       become: true
       changed_when: true
 
-    - name: Fetch the planted webshells through the proxy
+    - name: Plant webshells under wp-includes and the cache and upgrade trees
+      ansible.builtin.command: >-
+        podman exec wordpress sh -ec
+        'for d in /var/www/html/wp-includes
+        /var/www/html/wp-content/cache/verify-probe
+        /var/www/html/wp-content/boost-cache/verify-probe
+        /var/www/html/wp-content/upgrade/verify-probe; do
+        mkdir -p "$d";
+        for ext in php PHP phtml phar; do printf "<?php echo 42*42; ?>" > "$d/evil.$ext"; done;
+        done'
+      become: true
+      changed_when: true
+
+    # Test directly against apache inside wordpress (caddy's @no_exec_php also
+    # 404s these at the proxy, so going through caddy would mask an apache
+    # regression).
+    - name: Probe PHP variants directly against apache
+      ansible.builtin.command: >-
+        podman exec wordpress curl -sS -o /dev/null -w '%{http_code}'
+        http://127.0.0.1{{ item[0] }}/evil.{{ item[1] }}
+      register: wordpress_apache_php_variants
+      changed_when: false
+      become: true
+      loop: >-
+        {{ [
+          '/wp-content/uploads/2026/07',
+          '/wp-includes',
+          '/wp-content/cache/verify-probe',
+          '/wp-content/boost-cache/verify-probe',
+          '/wp-content/upgrade/verify-probe',
+        ] | product(['php', 'PHP', 'phtml', 'phar']) | list }}
+      loop_control:
+        label: "{{ item[0] }}/evil.{{ item[1] }}"
+
+    - name: Apache denies .php, .PHP, .phtml, and .phar under uploads, wp-includes, cache, boost-cache, and upgrade
+      ansible.builtin.assert:
+        that:
+          - item.stdout == '403'
+        fail_msg: "apache returned {{ item.stdout }} for {{ item.item[0] }}/evil.{{ item.item[1] }}, expected 403"
+        quiet: true
+      loop: "{{ wordpress_apache_php_variants.results }}"
+      loop_control:
+        label: "{{ item.item[0] }}/evil.{{ item.item[1] }}"
+
+    - name: Proxy blocks PHP-family variants under those trees at any depth with 404
+      ansible.builtin.uri:
+        url: "http://127.0.0.1{{ item }}"
+        headers:
+          Host: "{{ wordpress_domains[0] }}"
+        follow_redirects: none
+        status_code: [404]
+      loop:
+        - /wp-content/uploads/2026/07/evil.php
+        - /wp-content/uploads/2026/07/evil.PHP
+        - /wp-content/uploads/2026/07/evil.phtml
+        - /wp-content/uploads/2026/07/evil.phar
+        - /wp-content/cache/verify-probe/evil.php
+        - /wp-content/boost-cache/verify-probe/evil.php
+        - /wp-content/upgrade/verify-probe/evil.php
+        - /wp-includes/evil.php
+        - /wp-includes/evil.php/x.jpg
+        - /wp-includes/version.php
+
+    - name: Fetch PATH_INFO and .htaccess AddType probes under uploads
       ansible.builtin.uri:
         url: "http://127.0.0.1{{ item }}"
         headers:
@@ -123,11 +228,10 @@
         status_code: [200, 403, 404]
       register: wordpress_uploads_exec
       loop:
-        - /wp-content/uploads/2026/07/evil.php
         - /wp-content/uploads/2026/07/evil.php/x.jpg
         - /wp-content/uploads/2026/07/shell.png
 
-    - name: No planted webshell executed
+    - name: No planted uploads webshell executed
       ansible.builtin.assert:
         that:
           - "'1764' not in (item.content | default(''))"
@@ -154,27 +258,44 @@
         fail_msg: "a legitimate uploads media file did not serve"
         quiet: true
 
-    # The same contract under wp-includes, which core loads by include and never
-    # by URL: a planted .php (the tree is as writable as uploads) and core's own
-    # version.php are denied outright, PATH_INFO form included. The over-block
-    # half is the blank.gif fetch below — a static asset in the same tree.
-    - name: Plant a webshell under wp-includes
+    - name: Probe PATH_INFO and version.php under wp-includes directly against apache
       ansible.builtin.command: >-
-        podman exec wordpress sh -c
-        'printf "<?php echo 42*42; ?>" > /var/www/html/wp-includes/evil.php'
+        podman exec wordpress curl -sS -o /dev/null -w '%{http_code}'
+        http://127.0.0.1{{ item }}
+      register: wordpress_apache_includes
+      changed_when: false
       become: true
-      changed_when: true
-
-    - name: PHP under wp-includes is denied
-      ansible.builtin.uri:
-        url: "http://127.0.0.1{{ item }}"
-        headers:
-          Host: "{{ wordpress_domains[0] }}"
-        status_code: [403]
       loop:
-        - /wp-includes/evil.php
         - /wp-includes/evil.php/x.jpg
         - /wp-includes/version.php
+
+    - name: Apache denies PATH_INFO and version.php under wp-includes
+      ansible.builtin.assert:
+        that:
+          - item.stdout == '403'
+        fail_msg: "apache returned {{ item.stdout }} for {{ item.item }}, expected 403"
+        quiet: true
+      loop: "{{ wordpress_apache_includes.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Remove planted PHP probe files from the docroot
+      ansible.builtin.command: >-
+        podman exec wordpress sh -ec
+        'rm -rf /var/www/html/wp-content/uploads/2026/07
+        /var/www/html/wp-content/cache/verify-probe
+        /var/www/html/wp-content/boost-cache/verify-probe
+        /var/www/html/wp-content/upgrade/verify-probe
+        /var/www/html/wp-includes/evil.php
+        /var/www/html/wp-includes/evil.PHP
+        /var/www/html/wp-includes/evil.phtml
+        /var/www/html/wp-includes/evil.phar;
+        rmdir /var/www/html/wp-content/uploads/2026
+        /var/www/html/wp-content/cache
+        /var/www/html/wp-content/boost-cache
+        /var/www/html/wp-content/upgrade 2>/dev/null || true'
+      become: true
+      changed_when: true
 
     # blank.gif is core's healthcheck target, so it is present; caddy stamps the
     # one-year immutable cache header on it as a static asset.
@@ -205,6 +326,50 @@
         /var/www/html/wp-content/mu-plugins/wordpress-hardening.php
       become: true
       changed_when: false
+
+    - name: Read hardened PHP ini settings from the wordpress container
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - wordpress
+          - php
+          - -r
+          - >-
+            echo json_encode([
+              'expose_php' => filter_var(ini_get('expose_php'), FILTER_VALIDATE_BOOLEAN),
+              'allow_url_include' => filter_var(ini_get('allow_url_include'), FILTER_VALIDATE_BOOLEAN),
+              'display_errors' => filter_var(ini_get('display_errors'), FILTER_VALIDATE_BOOLEAN),
+              'upload_max_filesize' => ini_get('upload_max_filesize'),
+              'post_max_size' => ini_get('post_max_size'),
+              'disable_functions' => array_values(array_filter(array_map('trim', explode(',', (string) ini_get('disable_functions'))))),
+              'session_httponly' => filter_var(ini_get('session.cookie_httponly'), FILTER_VALIDATE_BOOLEAN),
+              'session_secure' => filter_var(ini_get('session.cookie_secure'), FILTER_VALIDATE_BOOLEAN),
+              'session_samesite' => ini_get('session.cookie_samesite'),
+            ]);
+      register: wordpress_php_ini
+      changed_when: false
+      become: true
+
+    - name: PHP loads the 99-hardening.ini drop-in
+      vars:
+        wordpress_php_settings: "{{ wordpress_php_ini.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - not (wordpress_php_settings.expose_php | bool)
+          - not (wordpress_php_settings.allow_url_include | bool)
+          - not (wordpress_php_settings.display_errors | bool)
+          - wordpress_php_settings.upload_max_filesize == '64M'
+          - wordpress_php_settings.post_max_size == '68M'
+          - "'exec' in wordpress_php_settings.disable_functions"
+          - "'shell_exec' in wordpress_php_settings.disable_functions"
+          - "'system' in wordpress_php_settings.disable_functions"
+          - "'proc_open' in wordpress_php_settings.disable_functions"
+          - wordpress_php_settings.session_httponly | bool
+          - wordpress_php_settings.session_secure | bool
+          - wordpress_php_settings.session_samesite == 'Lax'
+        fail_msg: "PHP hardening settings drifted: {{ wordpress_php_ini.stdout }}"
+        quiet: true
 
     # The install page rendering proves wordpress serves PHP (so
     # wordpress_config_extra is valid) and reached the database — a failed
@@ -295,27 +460,154 @@
       loop_control:
         label: "{{ item.item.name }}"
 
-    # quadlet drops the empty argument of `--save ""`, so valkey receives a bare
-    # trailing --save and must still read it as "no save points". An empty value
-    # prints as no value, so stripped stdout is the bare key name. These reach
-    # the cache over the network, so they also stand in for a ping.
-    - name: The cache holds no save points
-      ansible.builtin.command: podman exec wordpress-valkey valkey-cli config get save
-      become: true
-      register: wordpress_valkey_save
+    - name: Query MariaDB root account hosts
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - wordpress-db
+          - sh
+          - -ec
+          - MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -N -s -u root -e "SELECT Host FROM mysql.user WHERE User='root' ORDER BY Host;"
+      register: wordpress_db_root_hosts
       changed_when: false
-      failed_when: wordpress_valkey_save.stdout != 'save'
+      become: true
 
-    # human_to_bytes wants the unit upper-cased; valkey took it as 256mb.
-    - name: The cache applied its memory cap and eviction policy
-      ansible.builtin.command: podman exec wordpress-valkey valkey-cli config get maxmemory maxmemory-policy
+    - name: MariaDB root is restricted to localhost
+      ansible.builtin.assert:
+        that:
+          - "'%' not in wordpress_db_root_hosts.stdout_lines"
+          - wordpress_db_root_hosts.stdout_lines == ['localhost']
+        fail_msg: "MariaDB root hosts are {{ wordpress_db_root_hosts.stdout_lines }}, expected ['localhost']"
+        quiet: true
+
+    - name: Stat the valkey auth files
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - {path: /etc/wordpress/valkey.acl, mode: "0600", uid: 999, gid: 1000}
+        - {path: /etc/wordpress/valkey.env, mode: "0600", uid: 0, gid: 0}
+      register: wordpress_valkey_auth_stats
       become: true
-      register: wordpress_valkey_limits
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: The valkey auth files carry strict mode and ownership
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == item.item.mode
+          - item.stat.uid == item.item.uid
+          - item.stat.gid == item.item.gid
+        fail_msg: >-
+          {{ item.item.path }} permissions drifted: exists={{ item.stat.exists }},
+          mode={{ item.stat.mode | default('unset') }},
+          owner={{ item.stat.uid | default('?') }}:{{ item.stat.gid | default('?') }}
+        quiet: true
+      loop: "{{ wordpress_valkey_auth_stats.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: WORDPRESS_VALKEY_PASSWORD is set in app.env
+      ansible.builtin.command: grep -q '^WORDPRESS_VALKEY_PASSWORD=.\+' /etc/wordpress/app.env
       changed_when: false
-      failed_when: >-
-        'allkeys-lru' not in wordpress_valkey_limits.stdout_lines
-        or (wordpress_valkey_maxmemory | upper | human_to_bytes | string)
-           not in wordpress_valkey_limits.stdout_lines
+      no_log: true
+      become: true
+
+    - name: WORDPRESS_VALKEY_PASSWORD is present in the wordpress container environment
+      ansible.builtin.command: podman exec wordpress printenv WORDPRESS_VALKEY_PASSWORD
+      register: wordpress_valkey_pw_env
+      changed_when: false
+      no_log: true
+      become: true
+
+    - name: WORDPRESS_VALKEY_PASSWORD is non-empty in wordpress
+      ansible.builtin.assert:
+        that:
+          - wordpress_valkey_pw_env.stdout | length > 0
+        fail_msg: "WORDPRESS_VALKEY_PASSWORD is empty inside wordpress"
+        quiet: true
+
+    # Clearing and unsetting VALKEYCLI_AUTH forces an unauthenticated PING; the
+    # ACL-enabled server must reject it with NOAUTH.
+    - name: Probe Valkey without authentication
+      ansible.builtin.command: >-
+        podman exec -e VALKEYCLI_AUTH= wordpress-valkey
+        sh -c 'unset VALKEYCLI_AUTH && exec valkey-cli ping'
+      register: wordpress_valkey_noauth
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: Valkey rejects unauthenticated PING with NOAUTH
+      ansible.builtin.assert:
+        that:
+          - "'NOAUTH' in (wordpress_valkey_noauth.stdout ~ wordpress_valkey_noauth.stderr)"
+        fail_msg: >-
+          unauthenticated valkey PING did not return NOAUTH
+          (rc={{ wordpress_valkey_noauth.rc }}, out={{ wordpress_valkey_noauth.stdout }},
+          err={{ wordpress_valkey_noauth.stderr }})
+        quiet: true
+
+    # Inside the container, VALKEYCLI_AUTH comes from EnvironmentFile=valkey.env.
+    - name: Ping Valkey with VALKEYCLI_AUTH
+      ansible.builtin.command: podman exec wordpress-valkey valkey-cli ping
+      register: wordpress_valkey_ping
+      changed_when: false
+      become: true
+      failed_when: wordpress_valkey_ping.stdout | trim != 'PONG'
+
+    # CONFIG is blocked by the ACL (-@admin -@dangerous), so read runtime server,
+    # memory cap, eviction policy, and persistence state via INFO (+info).
+    - name: Read Valkey INFO sections with VALKEYCLI_AUTH
+      ansible.builtin.command: "podman exec wordpress-valkey valkey-cli info {{ item }}"
+      loop:
+        - server
+        - memory
+        - persistence
+      register: wordpress_valkey_info
+      changed_when: false
+      become: true
+
+    - name: Valkey INFO confirms version, memory cap, eviction policy, and no AOF
+      vars:
+        wordpress_valkey_server: "{{ wordpress_valkey_info.results[0].stdout }}"
+        wordpress_valkey_memory_lines: "{{ wordpress_valkey_info.results[1].stdout_lines | map('trim') | list }}"
+        wordpress_valkey_persist_lines: "{{ wordpress_valkey_info.results[2].stdout_lines | map('trim') | list }}"
+      ansible.builtin.assert:
+        that:
+          - "'valkey_version:' in wordpress_valkey_server"
+          - "('maxmemory:' ~ (wordpress_valkey_maxmemory | upper | human_to_bytes | string)) in wordpress_valkey_memory_lines"
+          - "'maxmemory_policy:allkeys-lru' in wordpress_valkey_memory_lines"
+          - "'aof_enabled:0' in wordpress_valkey_persist_lines"
+        fail_msg: "valkey INFO did not report the expected server, memory cap, eviction policy, or persistence state"
+        quiet: true
+
+    - name: Probe Valkey commands denied by the ACL
+      ansible.builtin.command:
+        argv: "{{ ['podman', 'exec', 'wordpress-valkey', 'valkey-cli'] + item }}"
+      loop:
+        - [config, get, "*"]
+        - [eval, "return 1", "0"]
+        - [acl, list]
+      register: wordpress_valkey_denied
+      changed_when: false
+      failed_when: false
+      become: true
+      loop_control:
+        label: "{{ item | join(' ') }}"
+
+    - name: Valkey rejects dangerous, admin, and scripting commands
+      ansible.builtin.assert:
+        that:
+          - "'NOPERM' in (item.stdout ~ item.stderr)"
+        fail_msg: >-
+          valkey command '{{ item.item | join(' ') }}' was not rejected with NOPERM
+          (rc={{ item.rc }}, out={{ item.stdout }}, err={{ item.stderr }})
+        quiet: true
+      loop: "{{ wordpress_valkey_denied.results }}"
+      loop_control:
+        label: "{{ item.item | join(' ') }}"
 
     - name: Read the WordPress extra config
       ansible.builtin.command: podman exec wordpress printenv WORDPRESS_CONFIG_EXTRA
@@ -331,7 +623,10 @@
           - "'WP_REDIS_HOST' in wordpress_extra_config.stdout"
           - "'wordpress-valkey' in wordpress_extra_config.stdout"
           - "'WP_REDIS_GRACEFUL' in wordpress_extra_config.stdout"
-        fail_msg: "the cache host or graceful fallback is not wired into WORDPRESS_CONFIG_EXTRA"
+          - "'WP_REDIS_PASSWORD' in wordpress_extra_config.stdout"
+          - "'WORDPRESS_VALKEY_PASSWORD' in wordpress_extra_config.stdout"
+          - "'WP_REDIS_DISABLE_GROUP_FLUSH' in wordpress_extra_config.stdout"
+        fail_msg: "the cache host, password hook, group-flush disable, or graceful fallback is not wired into WORDPRESS_CONFIG_EXTRA"
         quiet: true
 
     - name: WP-cron is disabled in the generated config
@@ -495,6 +790,52 @@
       become: true
       changed_when: false
       failed_when: wordpress_dump_mode.stdout != '600'
+
+    - name: The logical dump is owned by UID 999
+      ansible.builtin.command: >-
+        podman run --rm --volume wordpress-db-dump:/dump:ro
+        {{ wordpress_db_image }}
+        stat -c %u /dump/wordpress.sql
+      register: wordpress_dump_uid
+      become: true
+      changed_when: false
+      failed_when: wordpress_dump_uid.stdout != '999'
+
+    - name: Read the wp and wp-db-dump wrapper scripts
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /usr/local/bin/wp
+        - /usr/local/bin/wp-db-dump
+      register: wordpress_wrappers
+      become: true
+
+    - name: The wp and wp-db-dump wrappers apply container hardening and network placement
+      vars:
+        wordpress_wp_script: "{{ wordpress_wrappers.results[0].content | b64decode }}"
+        wordpress_dump_script: "{{ wordpress_wrappers.results[1].content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'--cap-drop=ALL' in wordpress_wp_script"
+          - "'--security-opt=no-new-privileges' in wordpress_wp_script"
+          - "'--pids-limit=128' in wordpress_wp_script"
+          - "'--memory=512m' in wordpress_wp_script"
+          - wordpress_wp_script is not search('^[ \t]*--volumes-from', multiline=True)
+          - "'--volume wordpress-html:/var/www/html' in wordpress_wp_script"
+          - "'wordpress-hardening.php:ro,z' in wordpress_wp_script"
+          - "'--network caddy' in wordpress_wp_script"
+          - "'--network wordpress-backend' in wordpress_wp_script"
+          - wordpress_wp_script.index('--network caddy') < wordpress_wp_script.index('--network wordpress-backend')
+          - "'--cap-drop=ALL' in wordpress_dump_script"
+          - "'--security-opt=no-new-privileges' in wordpress_dump_script"
+          - "'--pids-limit=128' in wordpress_dump_script"
+          - "'--memory=512m' in wordpress_dump_script"
+          - "'--network wordpress-backend' in wordpress_dump_script"
+          - "'--network caddy' not in wordpress_dump_script"
+          - "'--user 999:999' in wordpress_dump_script"
+          - "'--volume wordpress-db-dump:/dump:U' in wordpress_dump_script"
+        fail_msg: "wp or wp-db-dump wrapper is missing required hardening or network flags"
+        quiet: true
 
     # The successful run above fired ExecStopPost, which records the outcome
     # metric node_exporter scrapes.
@@ -831,6 +1172,90 @@
       loop_control:
         label: "{{ item.name }}"
 
+    - name: Inspect the wordpress-backend podman network
+      ansible.builtin.command: podman network inspect wordpress-backend
+      become: true
+      register: wordpress_backend_net_inspect
+      changed_when: false
+
+    - name: The wordpress-backend network is internal and pinned to 10.89.1.0/24
+      vars:
+        wordpress_backend_net: "{{ wordpress_backend_net_inspect.stdout | from_json | first }}"
+      ansible.builtin.assert:
+        that:
+          - wordpress_backend_net.internal | default(false, true) | bool
+          - wordpress_backend_net.subnets[0].subnet == '10.89.1.0/24'
+        fail_msg: >-
+          wordpress-backend network drifted:
+          internal={{ wordpress_backend_net.internal | default('unset') }},
+          subnet={{ wordpress_backend_net.subnets[0].subnet | default('unset') }}
+        quiet: true
+
+    - name: Each container enforces its rootfs mode and network attachments
+      vars:
+        wordpress_ctr: >-
+          {{ (wordpress_posture.results | selectattr('item.name', 'equalto', item.name)
+          | first).stdout | from_json | first }}
+      ansible.builtin.assert:
+        that:
+          - (wordpress_ctr.HostConfig.ReadonlyRootfs | default(false, true) | bool) == item.readonly
+          - wordpress_ctr.NetworkSettings.Networks.keys() | list | sort == item.networks
+        fail_msg: >-
+          {{ item.name }} rootfs or network drifted:
+          ro={{ wordpress_ctr.HostConfig.ReadonlyRootfs | default('unset') }},
+          networks={{ wordpress_ctr.NetworkSettings.Networks.keys() | list | sort }}
+        quiet: true
+      loop:
+        - {name: wordpress-valkey, readonly: true, networks: [wordpress-backend]}
+        - {name: wordpress-db, readonly: false, networks: [wordpress-backend]}
+        - {name: wordpress, readonly: true, networks: [caddy, wordpress-backend]}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Valkey command disables RDB saves and loads the ACL file
+      vars:
+        wordpress_valkey_ctr: >-
+          {{ (wordpress_posture.results | selectattr('item.name', 'equalto', 'wordpress-valkey')
+          | first).stdout | from_json | first }}
+      ansible.builtin.assert:
+        that:
+          - "'--save' in (wordpress_valkey_ctr.Config.Cmd | default([], true))"
+          - "'--aclfile' in (wordpress_valkey_ctr.Config.Cmd | default([], true))"
+          - "'/etc/valkey/users.acl' in (wordpress_valkey_ctr.Config.Cmd | default([], true))"
+        fail_msg: "valkey cmd drifted: {{ wordpress_valkey_ctr.Config.Cmd | default([]) }}"
+        quiet: true
+
+    # Probe both DNS names and backend IPs from inside caddy: curl rc 6 (DNS),
+    # 7 (connect failed), and 28 (timeout) mean no TCP connection was made.
+    - name: Probe wordpress-db and wordpress-valkey from inside caddy
+      vars:
+        wordpress_db_ip: >-
+          {{ ((wordpress_posture.results | selectattr('item.name', 'equalto', 'wordpress-db')
+          | first).stdout | from_json | first).NetworkSettings.Networks['wordpress-backend'].IPAddress }}
+        wordpress_valkey_ip: >-
+          {{ ((wordpress_posture.results | selectattr('item.name', 'equalto', 'wordpress-valkey')
+          | first).stdout | from_json | first).NetworkSettings.Networks['wordpress-backend'].IPAddress }}
+      ansible.builtin.command: "podman exec caddy curl --max-time 3 --connect-timeout 3 -sS http://{{ item }}/"
+      loop:
+        - "wordpress-db:3306"
+        - "wordpress-valkey:6379"
+        - "{{ wordpress_db_ip }}:3306"
+        - "{{ wordpress_valkey_ip }}:6379"
+      register: wordpress_caddy_backend_probe
+      changed_when: false
+      failed_when: false
+      become: true
+
+    - name: Caddy cannot reach wordpress-db or wordpress-valkey
+      ansible.builtin.assert:
+        that:
+          - item.rc in [6, 7, 28]
+        fail_msg: "caddy reached {{ item.item }} unexpectedly (rc={{ item.rc }})"
+        quiet: true
+      loop: "{{ wordpress_caddy_backend_probe.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
     # --- Enumeration and pingback hardening ---
     # This block installs the site, so it stays last: every task above asserts
     # against the uninstalled molecule instance.
@@ -1019,10 +1444,15 @@
 
     # DISALLOW_FILE_EDIT and map_meta_cap in the mu-plugin strip edit_files,
     # edit_plugins, and edit_themes even for the administrator account.
-    - name: Check DISALLOW_FILE_EDIT and file-edit capabilities via wp-cli
+    - name: Check DISALLOW_FILE_EDIT, WP_REDIS_PASSWORD, WP_REDIS_DISABLE_GROUP_FLUSH, and file-edit capabilities via wp-cli
       ansible.builtin.command: >-
         /usr/local/bin/wp eval
         'echo json_encode(["disallow" => defined("DISALLOW_FILE_EDIT") && DISALLOW_FILE_EDIT,
+        "redis_pw_defined" => defined("WP_REDIS_PASSWORD")
+        && WP_REDIS_PASSWORD === getenv("WORDPRESS_VALKEY_PASSWORD")
+        && WP_REDIS_PASSWORD !== "",
+        "redis_disable_group_flush" => defined("WP_REDIS_DISABLE_GROUP_FLUSH")
+        && WP_REDIS_DISABLE_GROUP_FLUSH === true,
         "edit_files" => user_can(1, "edit_files"),
         "edit_plugins" => user_can(1, "edit_plugins"),
         "edit_themes" => user_can(1, "edit_themes")]);'
@@ -1030,16 +1460,18 @@
       changed_when: false
       become: true
 
-    - name: The dashboard file editor is disabled for administrators
+    - name: The dashboard file editor is disabled and Valkey constants are defined
       vars:
         caps: "{{ wordpress_file_edit.stdout | from_json }}"
       ansible.builtin.assert:
         that:
           - caps.disallow | bool
+          - caps.redis_pw_defined | bool
+          - caps.redis_disable_group_flush | bool
           - not (caps.edit_files | bool)
           - not (caps.edit_plugins | bool)
           - not (caps.edit_themes | bool)
-        fail_msg: "DISALLOW_FILE_EDIT did not disable edit_files/edit_plugins/edit_themes: {{ wordpress_file_edit.stdout }}"
+        fail_msg: "DISALLOW_FILE_EDIT or WP_REDIS_* check failed: {{ wordpress_file_edit.stdout }}"
         quiet: true
 
     # Exact /xmlrpc.php stays reachable for Jetpack (demo.sayHello and

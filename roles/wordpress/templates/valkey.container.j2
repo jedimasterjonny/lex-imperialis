@@ -4,17 +4,26 @@ Description=WordPress Valkey cache
 [Container]
 ContainerName=wordpress-valkey
 Image={{ wordpress_valkey_image }}
-Network=caddy.network
+Network=wordpress-backend.network
 {# The entrypoint setpriv's from root down to valkey, which needs CAP_SETUID; #}
 {# start as valkey so it skips that drop and the server needs no capability. #}
 User=valkey
 NoNewPrivileges=true
 DropCapability=all
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
 PidsLimit=64
 Ulimit=core=0
+{% if wordpress_valkey_password | length > 0 %}
+EnvironmentFile=/etc/wordpress/valkey.env
+Volume=/etc/wordpress/valkey.acl:/etc/valkey/users.acl:ro,Z
+{% endif %}
 {# Pure object cache: cap memory with LRU eviction and disable RDB/AOF, so it #}
-{# needs no volume and never persists to disk. #}
-Exec=valkey-server --maxmemory {{ wordpress_valkey_maxmemory }} --maxmemory-policy allkeys-lru --save ""
+{# needs no volume and never persists to disk. Keep --save last without empty #}
+{# quotes: Podman quadlet's Exec= parser stops at an empty quoted string ("") #}
+{# and silently drops every flag after it, while bare --save at EOF sets #}
+{# Valkey's save directive to "". #}
+Exec=valkey-server --maxmemory {{ wordpress_valkey_maxmemory }} --maxmemory-policy allkeys-lru{{ ' --aclfile /etc/valkey/users.acl' if wordpress_valkey_password | length > 0 else '' }} --save
 HealthCmd=valkey-cli ping
 HealthInterval=30s
 HealthTimeout=5s

@@ -29,9 +29,9 @@
   become: true
   notify: Restart wordpress
 
-# The apache drop-ins that disable PHP under wp-content/uploads and deny it under
-# wp-includes (each file explains why); container.j2 mounts them into apache's
-# conf-enabled.
+# The apache drop-ins that disable or deny PHP under wp-content/uploads,
+# wp-includes, and the cache/upgrade trees (each file explains why);
+# container.j2 mounts them into apache's conf-enabled.
 - name: Deploy the no-exec apache configs
   ansible.builtin.copy:
     src: "{{ item }}"
@@ -43,6 +43,17 @@
   loop:
     - uploads-no-exec.conf
     - wp-includes-no-exec.conf
+    - wp-content-cache-no-exec.conf
+  notify: Restart wordpress
+
+- name: Deploy the PHP hardening drop-in
+  ansible.builtin.copy:
+    src: 99-hardening.ini
+    dest: /etc/wordpress/99-hardening.ini
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
   notify: Restart wordpress
 
 # Split into two EnvironmentFiles so the database root password reaches only the
@@ -73,6 +84,167 @@
   become: true
   no_log: true
   notify: Restart wordpress
+
+# Valkey runs as uid=999(valkey) gid=1000(valkey) without dropping privileges,
+# so the ACL file is owned by that pair to stay 0600 and readable in-container.
+# valkey.env supplies VALKEYCLI_AUTH for the healthcheck and exec probes.
+- name: Deploy the valkey ACL file
+  ansible.builtin.template:
+    src: valkey.acl.j2
+    dest: /etc/wordpress/valkey.acl
+    owner: "999"
+    group: "1000"
+    mode: "0600"
+  become: true
+  no_log: true
+  when: wordpress_valkey_password | length > 0
+  notify: Restart the wordpress cache
+
+- name: Deploy the valkey environment file
+  ansible.builtin.template:
+    src: valkey.env.j2
+    dest: /etc/wordpress/valkey.env
+    owner: root
+    group: root
+    mode: "0600"
+  become: true
+  no_log: true
+  when: wordpress_valkey_password | length > 0
+  notify: Restart the wordpress cache
+
+- name: Remove the valkey auth files when unauthenticated
+  ansible.builtin.file:
+    path: "/etc/wordpress/{{ item }}"
+    state: absent
+  become: true
+  loop:
+    - valkey.acl
+    - valkey.env
+  when: wordpress_valkey_password | length == 0
+  notify: Restart the wordpress cache
+
+# Migrated wp-config.php files do not evaluate WORDPRESS_CONFIG_EXTRA; wire
+# WP_REDIS_PASSWORD from the container environment and disable Lua-based group
+# flushes (blocked by Valkey's -@scripting ACL) without writing any secret into
+# the docroot.
+- name: Locate the wordpress-html volume mountpoint
+  ansible.builtin.command:
+    argv:
+      - podman
+      - volume
+      - inspect
+      - wordpress-html
+      - --format
+      - "{{ '{{' }}.Mountpoint{{ '}}' }}"
+  become: true
+  register: wordpress_html_volume
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: wordpress_valkey_password | length > 0
+
+- name: Check for an existing wp-config.php in wordpress-html
+  ansible.builtin.stat:
+    path: "{{ wordpress_html_volume.stdout | trim }}/wp-config.php"
+    follow: false
+  become: true
+  register: wordpress_wp_config_stat
+  when:
+    - wordpress_valkey_password | length > 0
+    - wordpress_html_volume.rc == 0
+    - wordpress_html_volume.stdout | trim | length > 0
+
+- name: Check whether migrated wp-config.php needs Valkey constants
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -qE
+      - "{{ item.pattern }}"
+      - "{{ wordpress_html_volume.stdout | trim }}/wp-config.php"
+  become: true
+  register: wordpress_wp_config_checks
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  loop:
+    - name: WP_REDIS_PASSWORD
+      pattern: WORDPRESS_CONFIG_EXTRA|WORDPRESS_VALKEY_PASSWORD|WP_REDIS_PASSWORD
+      line: >-
+        if ( ! defined( 'WP_REDIS_PASSWORD' ) && getenv( 'WORDPRESS_VALKEY_PASSWORD' ) )
+        { define( 'WP_REDIS_PASSWORD', getenv( 'WORDPRESS_VALKEY_PASSWORD' ) ); }
+    - name: WP_REDIS_DISABLE_GROUP_FLUSH
+      pattern: WORDPRESS_CONFIG_EXTRA|WP_REDIS_DISABLE_GROUP_FLUSH
+      line: >-
+        if ( ! defined( 'WP_REDIS_DISABLE_GROUP_FLUSH' ) )
+        { define( 'WP_REDIS_DISABLE_GROUP_FLUSH', true ); }
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - wordpress_valkey_password | length > 0
+    - wordpress_wp_config_stat.stat is defined
+    - wordpress_wp_config_stat.stat.exists
+    - wordpress_wp_config_stat.stat.isreg
+
+- name: Check that migrated wp-config.php carries the wp-settings.php anchor
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -qE
+      - "^require_once[[:space:](]+ABSPATH[[:space:]]*\\.[[:space:]]*['\"]wp-settings\\.php['\"]"
+      - "{{ wordpress_html_volume.stdout | trim }}/wp-config.php"
+  become: true
+  register: wordpress_wp_config_anchor
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - wordpress_valkey_password | length > 0
+    - wordpress_wp_config_checks.results is defined
+    - (wordpress_wp_config_checks.results | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 1) | list | length) > 0
+
+- name: Assert migrated wp-config.php carries the wp-settings.php anchor before editing
+  ansible.builtin.assert:
+    that:
+      - wordpress_wp_config_anchor.rc == 0
+    fail_msg: >-
+      {{ wordpress_html_volume.stdout | trim }}/wp-config.php is missing a
+      require_once ABSPATH . 'wp-settings.php' anchor; refusing to append
+      WP_REDIS_* constants after wp-settings.php
+    quiet: true
+  when:
+    - wordpress_valkey_password | length > 0
+    - wordpress_wp_config_anchor.rc is defined
+
+- name: Wire Valkey constants into migrated wp-config.php
+  ansible.builtin.lineinfile:
+    path: "{{ wordpress_html_volume.stdout | trim }}/wp-config.php"
+    insertbefore: "^require_once[ \\t(]+ABSPATH[ \\t]*\\.[ \\t]*['\"]wp-settings\\.php['\"]"
+    firstmatch: true
+    line: "{{ item.item.line }}"
+    owner: "33"
+    group: "33"
+  become: true
+  loop: "{{ wordpress_wp_config_checks.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when:
+    - wordpress_valkey_password | length > 0
+    - item.rc is defined
+    - item.rc == 1
+  notify: Restart wordpress
+
+- name: Install the internal backend container network
+  ansible.builtin.copy:
+    src: wordpress-backend.network
+    dest: /etc/containers/systemd/wordpress-backend.network
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify:
+    - Restart the wordpress database
+    - Restart the wordpress cache
+    - Restart wordpress
 
 - name: Install the database container unit
   ansible.builtin.template:

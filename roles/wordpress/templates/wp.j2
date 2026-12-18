@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
-# wp-cli against the live stack: the web container's volumes, the database
-# credentials, and the network. Rootful podman, so run it as root.
+# wp-cli against the live stack: the docroot volume, the hardening mu-plugin,
+# the database credentials, caddy (for outbound wordpress.org update checks and
+# plugin installs), and wordpress-backend (for MariaDB and Valkey). Rootful
+# podman, so run it as root.
+# Mount only the docroot and mu-plugin rather than --volumes-from wordpress so
+# wp-cli does not inherit the web container's 99-hardening.ini (which disables
+# proc_open) or Apache configs.
 # The cli image is Alpine (www-data is uid 82) but the wordpress image is
 # Debian and owns /var/www/html as uid 33, so run as 33 — otherwise wp-cli
 # cannot read a 0600 wp-config and would write files with the wrong owner.
 flags=(
     --rm
     --user 33:33
-    --volumes-from wordpress
+    --cap-drop=ALL
+    --security-opt=no-new-privileges
+    --pids-limit=128
+    --memory=512m
+    --volume wordpress-html:/var/www/html
+    --volume "/etc/wordpress/mu-plugins/wordpress-hardening.php:/var/www/html/wp-content/mu-plugins/wordpress-hardening.php:ro,z"
     --env-file /etc/wordpress/app.env
     --network caddy
+    --network wordpress-backend
 )
 if [ -t 0 ]; then
     flags+=(--interactive)
