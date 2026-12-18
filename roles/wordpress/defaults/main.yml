@@ -47,3 +47,7 @@ wordpress_update_check_retry_delay: 90
 # throwaway values; the fleet sources them from the vault.
 wordpress_db_password: ""
 wordpress_db_root_password: ""
+
+# Valkey cache password (vault-sourced). Empty leaves Valkey unauthenticated
+# for the keyless default; molecule sets a throwaway value.
+wordpress_valkey_password: ""

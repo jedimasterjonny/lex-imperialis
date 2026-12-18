@@ -4,7 +4,7 @@ Description=WordPress database
 [Container]
 ContainerName=wordpress-db
 Image={{ wordpress_db_image }}
-Network=caddy.network
+Network=wordpress-backend.network
 NoNewPrivileges=true
 DropCapability=all
 {# The root entrypoint fixes the datadir's ownership (CHOWN, DAC_OVERRIDE) then #}

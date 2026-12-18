@@ -2,9 +2,10 @@
 - name: Converge
   hosts: all
   vars:
-    # Throwaway credentials for the ephemeral molecule database.
+    # Throwaway credentials for the ephemeral molecule stack.
     wordpress_db_password: molecule
     wordpress_db_root_password: molecule-root
+    wordpress_valkey_password: molecule-valkey
     # No real domain or ACME in the container: serve the test host over plain
     # HTTP, and drop caddy's wildcard vhost so only the wordpress block renders.
     wordpress_tls: false

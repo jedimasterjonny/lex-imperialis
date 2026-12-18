@@ -1,0 +1,4 @@
+[Network]
+NetworkName=wordpress-backend
+Subnet=10.89.1.0/24
+Internal=true

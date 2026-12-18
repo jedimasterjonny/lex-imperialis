@@ -16,7 +16,7 @@
 {% endif %}
 {% if wordpress_tls %}
 	# HSTS only applies over HTTPS.
-	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
 {% endif %}
 	# Defer so Caddy replaces headers WordPress itself emits on wp-login.php and
 	# wp-admin/ (X-Frame-Options, Content-Security-Policy, Referrer-Policy,
@@ -27,9 +27,15 @@
 		Content-Security-Policy "frame-ancestors 'self'"
 		Referrer-Policy strict-origin-when-cross-origin
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), browsing-topics=()"
-		# Don't advertise the PHP version the upstream tacks on.
+		# Don't advertise the PHP version or server banner.
 		-X-Powered-By
+		-Server
 		defer
+	}
+
+	# Match PHP post_max_size (68M) so 64 MiB uploads plus multipart overhead fit.
+	request_body {
+		max_size 68MiB
 	}
 
 	# readme.html and license.txt just broadcast the exact core version.
@@ -42,8 +48,14 @@
 	# executed out of context they fatal — setup-config.php reaching for the
 	# object cache at its 127.0.0.1 default on the way. Prefixes, so the
 	# /file.php/x PATH_INFO form that mod_php also runs is caught too.
-	@internal_files path /wp-config-sample.php* /wp-settings.php* /wp-cron.php* /wp-content/debug.log /wp-admin/install.php* /wp-admin/setup-config.php* /wp-admin/includes/* /wp-content/advanced-cache.php* /wp-content/object-cache.php*
+	@internal_files path /wp-config-sample.php* /wp-settings.php* /wp-cron.php* /wp-content/debug.log /wp-admin/install.php* /wp-admin/setup-config.php* /wp-admin/includes/* /wp-content/advanced-cache.php* /wp-content/object-cache.php* /wp-config.php* /wp-config.bak* /wp-config.old* /wp-config.save* /wp-config.swp* /wp-config.txt* /.htaccess* /.htpasswd* /.user.ini* /.env* /.git /.git/* /wp-load.php* /wp-blog-header.php* /wp-links-opml.php* /wp-mail.php* /wp-signup.php* /wp-activate.php* /wp-trackback.php* /install.php*
 	respond @internal_files 404
+
+	# Block PHP-family scripts (any depth, case-insensitive, including PATH_INFO)
+	# under the writable and core-include trees at the proxy, backing up Apache's
+	# drop-ins. Caddy's `path` wildcard `*` does not cross `/` inside a pattern.
+	@no_exec_php path_regexp (?i)^/(wp-content/(uploads|cache|boost-cache|upgrade)|wp-includes)/.*\.(php[0-9]?|phtml|phar)(/|$)
+	respond @no_exec_php 404
 
 	# Trailing slash so exact /wp-login.php and /xmlrpc.php stay reachable while
 	# their Apache PATH_INFO forms (/file.php/x) 404 at the proxy.
