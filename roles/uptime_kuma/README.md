@@ -39,6 +39,9 @@ page and notification — and on `auspex` nothing copies it: the host runs no
   still green.
 - `DropCapability=all` and `NoNewPrivileges`. No `NET_RAW`, so ping monitors
   cannot work; HTTP, TCP and DNS ones can.
+- Read-only root filesystem (`ReadOnly=true`) with a `noexec,nosuid,nodev`
+  tmpfs on `/tmp` (leaving `/app/data` writable on `uptime-kuma-data`),
+  `Ulimit=core=0`, `PidsLimit=128`, `MemoryMax=512M` and `CPUQuota=100%`.
 - The healthcheck is the image's own `extra/healthcheck` binary — shipped, but
   not declared as a `HEALTHCHECK` the OCI export keeps — named in the unit at
   the 5m backstop cadence with `HealthOnFailure=kill`. It reads the same bind

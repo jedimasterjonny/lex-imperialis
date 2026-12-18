@@ -4,13 +4,20 @@ Description=Alertmanager
 [Container]
 ContainerName=alertmanager
 Image={{ alertmanager_image }}
+# Dedicated non-root UID/GID; keeps Alertmanager off nobody (65534), which
+# node_exporter shares while holding the host D-Bus socket and CAP_SYS_TIME.
+User={{ alertmanager_uid }}:{{ alertmanager_uid }}
 # Host network so the Prometheus beside it reaches the API over loopback. The
 # web endpoint binds alertmanager_listen_address, not every interface, and
 # cluster gossip (:9094) is disabled explicitly.
 Network=host
 NoNewPrivileges=true
 DropCapability=all
-{# alertmanager runs non-root as nobody (65534), so it needs no capability back. #}
+{# alertmanager runs non-root as alertmanager_uid, so it needs no capability back. #}
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=64
+Ulimit=core=0
 # The image's default command names its own config and storage paths, so it is
 # replaced wholesale rather than appended to. Empty --cluster.listen-address
 # disables gossip on 0.0.0.0:9094 for this single-node deployment.
@@ -21,9 +28,9 @@ Exec=--config.file=/etc/alertmanager/alertmanager.yml \
 # :Z relabels the mount container_file_t on each start, so it never depends on the
 # host's ambient label surviving an SELinux relabel (as /etc/caddy's did not).
 Volume=/etc/alertmanager:/etc/alertmanager:ro,Z
-# :U hands the named volume to the image's nobody user (65534), which owns the
-# silences and notification log under /alertmanager; rootful podman would
-# otherwise create it root-owned.
+# :U hands the named volume to alertmanager_uid, which owns the silences and
+# notification log under /alertmanager; rootful podman would otherwise create
+# it root-owned.
 Volume=alertmanager-data:/alertmanager:U
 # Restart backstop, not the monitor — see the health convention in roles/CLAUDE.md.
 HealthCmd=wget -q -O /dev/null http://{{ alertmanager_listen_address }}/-/healthy
@@ -34,6 +41,8 @@ HealthRetries=3
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=128M
+CPUQuota=100%
 Restart=on-failure
 TimeoutStartSec=900
 

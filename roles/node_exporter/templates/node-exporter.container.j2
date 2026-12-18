@@ -25,6 +25,10 @@ DropCapability=all
 # node_timex_sync_status is exported (feeds the ClockNotSynchronised alert).
 # node_exporter only reads the clock — the cap does also permit setting it.
 AddCapability=CAP_SYS_TIME
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=64
+Ulimit=core=0
 Volume=/:/host:ro,rslave
 # Read-only host D-Bus system bus, mounted at the path the bus library dials
 # (/var/run, not /run — the image has no /var/run symlink). No :Z — relabelling
@@ -47,6 +51,8 @@ Volume=/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket:ro
 Exec=--path.rootfs=/host --web.listen-address={{ node_exporter_listen_address }} --collector.textfile.directory=/host{{ node_exporter_textfile_directory }} --collector.systemd --collector.systemd.enable-restarts-metrics --collector.systemd.unit-include=.+[.]service|nfs-.+[.]mount --collector.systemd.unit-exclude=[0-9a-f]{64}-[0-9a-f]+[.]service
 
 [Service]
+MemoryMax=128M
+CPUQuota=100%
 # node_exporter dies on the stop's SIGTERM and exits 143, which systemd would
 # otherwise record as a failed stop.
 SuccessExitStatus=143

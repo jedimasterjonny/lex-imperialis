@@ -12,3 +12,7 @@ grafana_admin_password: ""
 # Domain the reverse proxy routes on: Grafana answers at grafana.<domain>.
 # Follows caddy_domain wherever the vault sets it.
 grafana_domain: "{{ caddy_domain | default('home.arpa') }}"
+
+# Mark session cookies Secure so browsers send them only over HTTPS (caddy
+# terminates TLS). Override to false only for plain-HTTP browser logins.
+grafana_cookie_secure: true

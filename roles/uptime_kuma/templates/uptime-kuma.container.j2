@@ -13,6 +13,10 @@ DropCapability=all
 {# The rootless image runs as node and opens ordinary sockets on a port above
    1024, so it needs no capability back. Without NET_RAW its ping monitors
    cannot work; HTTP, TCP and DNS ones can. #}
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=128
+Ulimit=core=0
 {# Bind all interfaces inside the container namespace so published port
    forwarding reaches the server; host exposure stays restricted by PublishPort. #}
 Environment=UPTIME_KUMA_HOST=0.0.0.0
@@ -39,6 +43,8 @@ HealthRetries=3
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=512M
+CPUQuota=100%
 Restart=on-failure
 TimeoutStartSec=900
 

@@ -91,17 +91,39 @@
       changed_when: false
       failed_when: unpoller_healthcmd.rc != 0
 
-    # This image sets no USER, so the container runs as root — which is what makes
-    # EffectiveCaps meaningful here. A non-root container's effective set is empty
-    # whatever the drop says, so asserting on it alone would be a check that cannot
-    # fail; asserted alongside BoundingCaps, which reflects DropCapability=all.
-    - name: Unpoller keeps no capabilities and bars privilege escalation
+    - name: Read unpoller's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: unpoller
+      become: true
+      register: unpoller_unit
+
+    # unpoller runs non-root (uid 3012), so EffectiveCaps is always empty — only
+    # BoundingCaps reflects DropCapability=all.
+    - name: Unpoller enforces its security posture and resource limits
+      vars:
+        unpoller_core_ulimits: >-
+          {{ unpoller_inspected.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
       ansible.builtin.assert:
         that:
+          - unpoller_inspected.Config.User | default('', true) == '3012:3012'
           - unpoller_inspected.BoundingCaps | default([], true) | sort == []
-          - unpoller_inspected.EffectiveCaps | default([], true) | sort == []
           - "'no-new-privileges' in (unpoller_inspected.HostConfig.SecurityOpt | default([], true))"
-        fail_msg: "unpoller's capability or no-new-privileges posture has regressed"
+          - unpoller_inspected.HostConfig.ReadonlyRootfs | default(false, true) is true
+          - unpoller_inspected.HostConfig.PidsLimit | int == 64
+          - unpoller_core_ulimits | length == 1
+          - unpoller_core_ulimits[0].Soft | int == 0
+          - unpoller_core_ulimits[0].Hard | int == 0
+          - unpoller_unit.status.MemoryMax | int == 134217728
+          - unpoller_unit.status.CPUQuotaPerSecUSec == '1s'
+        fail_msg: >-
+          unpoller hardening posture regressed:
+          user={{ unpoller_inspected.Config.User | default('', true) }},
+          readonly={{ unpoller_inspected.HostConfig.ReadonlyRootfs | default(false, true) }},
+          pids={{ unpoller_inspected.HostConfig.PidsLimit | default('unset') }},
+          ulimits={{ unpoller_core_ulimits }},
+          memory_max={{ unpoller_unit.status.MemoryMax | default('unset') }},
+          cpu_quota={{ unpoller_unit.status.CPUQuotaPerSecUSec | default('unset') }}
         quiet: true
 
     # The inquisition's `unpinned` class reads exactly this, and a quadlet whose

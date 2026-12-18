@@ -243,6 +243,87 @@
         fail_msg: "the capability posture list is out of sync with arr_apps — add the new app to it"
         quiet: true
 
+    - name: Read each app's systemd unit properties for resource-limit checks
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}"
+      become: true
+      loop:
+        - {name: radarr, pids: 256, memory_max: 1073741824, cpu_quota: 2s, read_only: false}
+        - {name: sonarr, pids: 256, memory_max: 1073741824, cpu_quota: 2s, read_only: false}
+        - {name: lidarr, pids: 256, memory_max: 1073741824, cpu_quota: 2s, read_only: false}
+        - {name: prowlarr, pids: 256, memory_max: 536870912, cpu_quota: 1s, read_only: false}
+        - {name: flaresolverr, pids: 256, memory_max: 2147483648, cpu_quota: 2s, read_only: false}
+        - {name: beets, pids: 128, memory_max: 1073741824, cpu_quota: 2s, read_only: false}
+        - {name: plex, pids: 512, memory_max: 6442450944, cpu_quota: 3s, read_only: false}
+        - {name: tautulli, pids: 128, memory_max: 536870912, cpu_quota: 1s, read_only: false}
+        - {name: recyclarr, pids: 128, memory_max: 536870912, cpu_quota: 1s, read_only: true}
+        - {name: transmission, pids: 128, memory_max: 3221225472, cpu_quota: 2s, read_only: false}
+        - {name: wireguard, pids: 128, memory_max: 268435456, cpu_quota: 1s, read_only: false}
+      loop_control:
+        label: "{{ item.name }}"
+      register: arr_resource_units
+
+    - name: The resource-limit check covers every app
+      ansible.builtin.assert:
+        that:
+          - "(arr_resource_units.results | map(attribute='item.name') | sort) == (arr_apps.keys() | sort)"
+        fail_msg: "the resource-limit list is out of sync with arr_apps — add the new app to it"
+        quiet: true
+
+    - name: Each app enforces its resource limits and root-filesystem read-only setting
+      vars:
+        arr_ctr: >-
+          {{ (arr_posture.results | selectattr('item.name', 'equalto', item.item.name) | first).stdout
+          | from_json | first }}
+        arr_core_ulimits: >-
+          {{ arr_ctr.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - arr_ctr.HostConfig.PidsLimit | int == item.item.pids
+          - arr_core_ulimits | length == 1
+          - arr_core_ulimits[0].Soft | int == 0
+          - arr_core_ulimits[0].Hard | int == 0
+          - item.status.MemoryMax | int == item.item.memory_max
+          - item.status.CPUQuotaPerSecUSec == item.item.cpu_quota
+          - (arr_ctr.HostConfig.ReadonlyRootfs | default(false) | bool) == item.item.read_only
+        fail_msg: >-
+          {{ item.item.name }} resource limits regressed: pids={{ arr_ctr.HostConfig.PidsLimit | default('') }},
+          mem={{ item.status.MemoryMax | default('') }}, cpu={{ item.status.CPUQuotaPerSecUSec | default('') }},
+          ro={{ arr_ctr.HostConfig.ReadonlyRootfs | default('') }}
+        quiet: true
+      loop: "{{ arr_resource_units.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Read recyclarr's /tmp mount options
+      ansible.builtin.command:
+        argv:
+          - podman
+          - exec
+          - recyclarr
+          - awk
+          - '$2 == "/tmp" {print $3, $4}'
+          - /proc/self/mounts
+      become: true
+      register: arr_recyclarr_tmp
+      changed_when: false
+
+    - name: Recyclarr mounts /tmp as a hardened tmpfs
+      vars:
+        arr_recyclarr_tmp_fields: "{{ arr_recyclarr_tmp.stdout.split() }}"
+        arr_recyclarr_tmp_opts: "{{ (arr_recyclarr_tmp_fields[1] | default('')).split(',') }}"
+      ansible.builtin.assert:
+        that:
+          - arr_recyclarr_tmp.stdout_lines | length == 1
+          - arr_recyclarr_tmp_fields[0] == 'tmpfs'
+          - "'rw' in arr_recyclarr_tmp_opts"
+          - "'noexec' in arr_recyclarr_tmp_opts"
+          - "'nosuid' in arr_recyclarr_tmp_opts"
+          - "'nodev' in arr_recyclarr_tmp_opts"
+        fail_msg: "recyclarr /tmp mount unexpected: {{ arr_recyclarr_tmp.stdout }}"
+        quiet: true
+
     # Recyclarr's config renders to the host and bind-mounts read-only into the
     # container. cat from inside proves the bind resolves and the User=3007 process
     # can read each file; a missing or unreadable file fails the task.
@@ -1096,6 +1177,19 @@
           - arr_beets_timer.status.ActiveState == 'active'
         quiet: true
 
+    - name: Read the beets library catalog service unit properties
+      ansible.builtin.systemd_service:
+        name: beets-library.service
+      become: true
+      register: arr_beets_library_service
+
+    - name: The beets library catalog service bounds its runtime
+      ansible.builtin.assert:
+        that:
+          - arr_beets_library_service.status.TimeoutStartUSec == '1h'
+        fail_msg: "beets-library.service TimeoutStartUSec={{ arr_beets_library_service.status.TimeoutStartUSec | default('') }}"
+        quiet: true
+
     - name: Stat the beets library catalog script
       ansible.builtin.stat:
         path: /usr/local/sbin/beets-library.sh
@@ -1218,6 +1312,69 @@
           - arr_beets_pipeline_script.stat.mode == '0755'
         quiet: true
 
+    - name: Read the beets pipeline service unit properties
+      ansible.builtin.systemd_service:
+        name: beets-pipeline.service
+      become: true
+      register: arr_beets_pipeline_service
+
+    - name: The beets pipeline service bounds its runtime
+      ansible.builtin.assert:
+        that:
+          - arr_beets_pipeline_service.status.TimeoutStartUSec == '30min'
+        fail_msg: "beets-pipeline.service TimeoutStartUSec={{ arr_beets_pipeline_service.status.TimeoutStartUSec | default('') }}"
+        quiet: true
+
+    - name: Stat the host-owned beets poke-counter directory
+      ansible.builtin.stat:
+        path: "{{ arr_beets_poke_dir }}"
+      become: true
+      register: arr_beets_poke_dir_stat
+
+    - name: The poke-counter directory is host-owned 0750 root:root
+      ansible.builtin.assert:
+        that:
+          - arr_beets_poke_dir_stat.stat.exists
+          - arr_beets_poke_dir_stat.stat.isdir
+          - arr_beets_poke_dir_stat.stat.mode == '0750'
+          - arr_beets_poke_dir_stat.stat.pw_name == 'root'
+          - arr_beets_poke_dir_stat.stat.gr_name == 'root'
+        fail_msg: "{{ arr_beets_poke_dir }} is missing or not 0750 root:root"
+        quiet: true
+
+    - name: Read the rendered beets pipeline wrapper and inner script
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /usr/local/sbin/beets-pipeline.sh
+        - "{{ arr_beets_pipeline_inner_script }}"
+      become: true
+      register: arr_beets_pipeline_files
+
+    - name: The pipeline keeps lidarr credentials on the host and hardens copies
+      vars:
+        arr_wrapper_text: "{{ arr_beets_pipeline_files.results[0].content | b64decode }}"
+        arr_inner_text: "{{ arr_beets_pipeline_files.results[1].content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'trigger_lidarr' in arr_wrapper_text"
+          - >-
+            arr_wrapper_text.splitlines()
+            | select('search', 'podman exec')
+            | select('search', 'LIDARR__AUTH__APIKEY|--env')
+            | list | length == 0
+          - "'LIDARR__AUTH__APIKEY' not in arr_inner_text"
+          - "'trigger_lidarr' not in arr_inner_text"
+          - "'cp -RP --' in arr_inner_text"
+          - "(arr_data_root ~ '/') not in arr_wrapper_text"
+          - "arr_wrapper_text is not search((arr_data_root | regex_escape) ~ '(?![A-Za-z0-9_-])')"
+          - "'HOST_STAGING' not in arr_wrapper_text"
+          - "'HOST_QUAR' not in arr_wrapper_text"
+          - "'run_inner list-staged' in arr_wrapper_text"
+          - "'run_inner drop-staged' in arr_wrapper_text"
+          - "'run_inner reject-staged' in arr_wrapper_text"
+        quiet: true
+
     - name: Read the rendered pipeline config from inside the container
       ansible.builtin.command: podman exec beets cat /config/managed/pipeline-config.yaml
       become: true
@@ -1259,25 +1416,42 @@
       become: true
       changed_when: false
 
-    # The empty tree never reaches lidarr, so stage an album and poke the real app
-    # through a curl that reports its argv: a poke rather than a rejection proves
-    # the key arrived, and the report proves it stayed off the command line. The
-    # track stops a timer tick landing here from reading the album as imported.
-    - name: Poke lidarr with a staged album through an argv-recording curl
+    # The empty tree never reaches lidarr, so stage an album and run the real
+    # host wrapper through curl and podman shims that report their argv: a poke
+    # rather than a rejection proves the host reached lidarr over caddy.network
+    # with the container path and key, and the shims prove the key stayed off
+    # curl's command line and out of podman exec. The track stops a timer tick
+    # landing here from reading the album as imported.
+    - name: Poke lidarr from the host wrapper through argv-recording shims
       ansible.builtin.shell:
         cmd: |
-          set -eu
+          set -euo pipefail
           album="{{ arr_beets_staging_dir }}/Some Staged Album"
-          trap 'podman exec --user abc beets rm -rf /tmp/argv-shim "$album" "/config/pipeline/pokes/Some Staged Album"' EXIT
-          podman exec --user abc beets mkdir -p /tmp/argv-shim "$album"
-          podman exec --user abc beets touch "$album/track.flac"
-          podman exec -i --user abc beets sh -c 'cat >/tmp/argv-shim/curl; chmod +x /tmp/argv-shim/curl' <<'EOF'
+          pokefile="{{ arr_beets_poke_dir }}/Some Staged Album"
+          real_curl="$(command -v curl)"
+          real_podman="$(command -v podman)"
+          shim="$(mktemp -d)"
+          trap 'rm -rf -- "$shim" "$pokefile"; "$real_podman" exec --user abc beets rm -rf -- "$album"' EXIT
+          "$real_podman" exec --user abc beets mkdir -p -- "$album"
+          "$real_podman" exec --user abc beets touch -- "$album/track.flac"
+          cat >"$shim/curl" <<EOF
           #!/bin/sh
-          echo "argv: $*" >&2
-          exec /usr/bin/curl "$@"
+          echo "argv: \$*" >&2
+          exec "$real_curl" "\$@"
           EOF
-          podman exec -i --user abc --env LIDARR__AUTH__APIKEY beets \
-            sh -c 'PATH=/tmp/argv-shim:$PATH exec sh -s' <{{ arr_beets_pipeline_inner_script }}
+          cat >"$shim/podman" <<EOF
+          #!/bin/sh
+          if [ "\${1:-}" = "exec" ]; then
+            echo "podman-exec: \$*" >&2
+          fi
+          exec "$real_podman" "\$@"
+          EOF
+          chmod +x "$shim/curl" "$shim/podman"
+          PATH="$shim:$PATH" /usr/local/sbin/beets-pipeline.sh
+          printf 'pokefile: %s\n' "$(cat -- "$pokefile")"
+          if ! "$real_podman" exec beets test -e /config/pipeline/pokes; then
+            echo "container-pokes: absent"
+          fi
         executable: /bin/bash
       environment:
         LIDARR__AUTH__APIKEY: "{{ arr_api_keys.lidarr }}"
@@ -1285,15 +1459,69 @@
       changed_when: false
       become: true
 
-    - name: The key reaches lidarr, and not through curl's argv
+    - name: The key reaches lidarr from the host, off curl's argv and out of podman exec
       ansible.builtin.assert:
         that:
           - "'poked ' in arr_beets_lidarr_poke.stdout"
           - "'rejected' not in arr_beets_lidarr_poke.stdout"
+          - "arr_beets_lidarr_poke.stdout is search('pokefile: [1-9]')"
+          - "'container-pokes: absent' in arr_beets_lidarr_poke.stdout"
           - "'argv: -q ' in arr_beets_lidarr_poke.stderr"
           - "'--max-time 30' in arr_beets_lidarr_poke.stderr"
+          - "'-H @-' in arr_beets_lidarr_poke.stderr"
+          - "('http://' ~ (arr_wg_caddy_ip.stdout | trim) ~ ':8686/api/v1/command') in arr_beets_lidarr_poke.stderr"
+          - "(arr_beets_staging_dir ~ '/Some Staged Album') in arr_beets_lidarr_poke.stderr"
           - arr_api_keys.lidarr not in arr_beets_lidarr_poke.stderr
+          - "'podman-exec: ' in arr_beets_lidarr_poke.stderr"
+          - "'LIDARR__AUTH__APIKEY' not in arr_beets_lidarr_poke.stderr"
+          - >-
+            arr_beets_lidarr_poke.stderr_lines
+            | select('match', '^podman-exec: ')
+            | select('search', '--env')
+            | list | length == 0
         fail_msg: "{{ arr_beets_lidarr_poke.stdout_lines + arr_beets_lidarr_poke.stderr_lines }}"
+        quiet: true
+
+    - name: Exercise imported drop and poke-cap rejection through the host wrapper
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          imp="{{ arr_beets_staging_dir }}/Imported Album"
+          imp_poke="{{ arr_beets_poke_dir }}/Imported Album"
+          rej="{{ arr_beets_staging_dir }}/Rejected Album"
+          rej_poke="{{ arr_beets_poke_dir }}/Rejected Album"
+          rej_dest="{{ arr_beets_quarantine_dir }}/lidarr-rejected/Rejected Album"
+          trap 'rm -f -- "$imp_poke" "$rej_poke"; podman exec --user abc beets rm -rf -- "$imp" "$rej" "$rej_dest"' EXIT
+          podman exec --user abc beets mkdir -p -- "$imp" "$rej"
+          podman exec --user abc beets touch -- "$rej/track.flac"
+          podman exec --user abc beets rmdir -- "{{ arr_beets_quarantine_dir }}/lidarr-rejected" 2>/dev/null || true
+          printf '1\n' > "$imp_poke"
+          printf '%s\n' "{{ arr_beets_poke_cap | int - 1 }}" > "$rej_poke"
+          /usr/local/sbin/beets-pipeline.sh
+          test ! -e "$imp_poke"
+          test ! -e "$rej_poke"
+          ! podman exec --user abc beets test -e "$imp"
+          ! podman exec --user abc beets test -e "$rej"
+          podman exec --user abc beets test -d "$rej_dest"
+          podman exec --user abc beets stat -c '%u %a' "{{ arr_beets_quarantine_dir }}/lidarr-rejected"
+          rc=0
+          podman exec -i --user 911 beets sh -s -- is-imported "Imported Album" < "{{ arr_beets_pipeline_inner_script }}" 2>/dev/null || rc=$?
+          echo "placeholder-is-imported-rc: $rc"
+        executable: /bin/bash
+      environment:
+        LIDARR__AUTH__APIKEY: "{{ arr_api_keys.lidarr }}"
+      register: arr_beets_phase2_ops
+      changed_when: false
+      become: true
+
+    - name: Imported drop, rejection ownership, and placeholder-uid guard behave as expected
+      ansible.builtin.assert:
+        that:
+          - "'imported: Imported Album' in arr_beets_phase2_ops.stdout"
+          - "'gave up after ' ~ arr_beets_poke_cap ~ ' pokes => lidarr-rejected: Rejected Album' in arr_beets_phase2_ops.stdout"
+          - "(arr_apps.beets.uid | string ~ ' 2775') in arr_beets_phase2_ops.stdout or (arr_apps.beets.uid | string ~ ' 775') in arr_beets_phase2_ops.stdout"
+          - "'placeholder-is-imported-rc: 75' in arr_beets_phase2_ops.stdout"
+        fail_msg: "{{ arr_beets_phase2_ops.stdout_lines + arr_beets_phase2_ops.stderr_lines }}"
         quiet: true
 
     # The ExecStopPost hook ran and published the backlog metric; the empty tree

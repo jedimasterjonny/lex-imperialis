@@ -27,6 +27,8 @@ the host does.
   directory bind-mounted read-only into the container.
 - `blackbox_exporter_listen_address` — address the exporter binds `/probe` and
   `/metrics` on; loopback by default so it is not exposed on the LAN.
+- `blackbox_exporter_uid` — dedicated non-root UID/GID the container runs under
+  (`3013` by default).
 - `blackbox_exporter_modules` — prober modules rendered into `blackbox.yml`. Six
   by default. Four are HTTP, probing over IPv4: `http_2xx`; `http_2xx_no_redirect`,
   which sets `follow_redirects: false` for external public targets so an upstream
@@ -53,12 +55,13 @@ the host does.
 ## Contract
 
 - The exporter is stateless — no data volume; only the `ro,Z` config bind mount.
-- `DropCapability=all` and `NoNewPrivileges`: the HTTP prober opens ordinary
-  sockets and needs no capability. (The ICMP prober would need `CAP_NET_RAW`; it
-  is not used.) The image sets no `USER`, so the container runs as root — which is
-  why `verify` asserts `EffectiveCaps` as well as `BoundingCaps`, where a non-root
-  container's effective set is empty regardless of the drop and asserting on it
-  would be a check that cannot fail.
+- Runs under `User=<blackbox_exporter_uid>:<blackbox_exporter_uid>` (the image
+  sets no `USER`) with `DropCapability=all`, `NoNewPrivileges`, a read-only root
+  filesystem (`Tmpfs=/tmp:rw,noexec,nosuid,nodev`), `PidsLimit=64`,
+  `Ulimit=core=0`, `MemoryMax=128M`, and `CPUQuota=100%`. The HTTP prober opens
+  ordinary sockets and needs no capability (the ICMP prober would need
+  `CAP_NET_RAW`; it is not used). Because the container is non-root,
+  `EffectiveCaps` is always empty, so `verify` asserts `BoundingCaps` only.
 - The config **directory** is mounted, not the file. A single-file bind mount pins
   an inode, so Ansible's atomic write left the container reading the old config
   until it was recreated — the trap the compose deployment worked around. With a

@@ -50,6 +50,12 @@ PidsLimit={{ item.value.pids_limit }}
 {% for ulimit in item.value.ulimits | default([]) %}
 Ulimit={{ ulimit }}
 {% endfor %}
+{% if item.value.read_only | default(false) %}
+ReadOnly=true
+{% endif %}
+{% for t in item.value.tmpfs | default([]) %}
+Tmpfs={{ t }}
+{% endfor %}
 Environment=TZ={{ arr_timezone }}
 {% if arr_lsio %}
 Environment=PUID={{ item.value.uid }}

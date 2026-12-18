@@ -342,14 +342,28 @@
 # staging area and tags the copy, then the wrapper hands the copy to lidarr to
 # hardlink-import (the original keeps seeding); an unmatched copy is quarantined.
 # Renders alongside the catalog (same /etc/arr/beets bind, created by the catalog
-# block above) but into a separate pipeline DB. The lidarr key is read at runtime
-# from the existing /etc/arr/lidarr.env, so no secret is rendered here. The wrapper
-# execs into the running container, so nothing here needs beets up — it creates its
+# block above) but into a separate pipeline DB. The wrapper execs phase 1 into the
+# running container with no lidarr credentials, then runs phase 2 on the host
+# reading the lidarr key from the existing /etc/arr/lidarr.env, so no secret is
+# rendered here or passed into beets. Nothing here needs beets up — it creates its
 # own DB/staging/quarantine dirs on first run.
 - name: Set up the beets pipeline
   when: "'beets' in arr_enabled"
   become: true
   block:
+    - name: Install the tooling the beets pipeline wrapper needs
+      community.general.zypper:
+        name: "{{ arr_beets_pipeline_packages }}"
+        state: present
+
+    - name: Create the beets pipeline poke-counter directory
+      ansible.builtin.file:
+        path: "{{ arr_beets_poke_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
+
     - name: Render the beets pipeline config
       ansible.builtin.template:
         src: beets-pipeline-config.yaml.j2

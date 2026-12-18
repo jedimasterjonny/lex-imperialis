@@ -39,8 +39,20 @@ the monitor (see `roles/CLAUDE.md`); monitoring is the blackbox probe of the sam
 
 ## Hardening
 
-The container runs `NoNewPrivileges` and drops every capability. The image runs
-non-root as its own user (472) on an unprivileged port, so it adds none back.
+The container runs with `User=472:472` (pinned explicitly rather than relying on
+the image's `USER`), `NoNewPrivileges`, `DropCapability=all`, a read-only root
+filesystem (`Tmpfs=/tmp:rw,noexec,nosuid,nodev`), `PidsLimit=512`, and
+`Ulimit=core=0`. The systemd unit caps resources at `MemoryMax=1G` and
+`CPUQuota=200%`.
+
+Non-secret `GF_*` environment variables in the quadlet pin the server domain and
+root URL to `grafana.<domain>`, keep `GF_SERVER_ENFORCE_DOMAIN=false` (so
+`HealthCmd` can probe `http://localhost:3000/api/health`; caddy enforces the
+vhost), set `Secure` (via `grafana_cookie_secure`) and `SameSite=lax` cookies,
+disable Gravatar, embedding, anonymous auth, sign-ups, org creation, reporting,
+and update checks, and enable `GF_SECURITY_CONTENT_TYPE_PROTECTION`.
+`GF_SECURITY_STRICT_TRANSPORT_SECURITY` is `false` because caddy sets HSTS on
+the wildcard TLS vhost.
 
 ## Variables
 
@@ -52,6 +64,8 @@ non-root as its own user (472) on an unprivileged port, so it adds none back.
   instance keeps the password it already has. Changing a live one also needs
   the `grafana cli` reset in [`docs/secret-rotation.md`](../../docs/secret-rotation.md).
 - `grafana_domain` — vhost domain; follows `caddy_domain`.
+- `grafana_cookie_secure` — sets `GF_SECURITY_COOKIE_SECURE` (`true` by default,
+  as caddy terminates TLS).
 
 The image (`grafana_image`) is pinned by digest and each dashboard revision
 (`grafana_dashboards`) by a custom datasource in `renovate.json`; renovate bumps

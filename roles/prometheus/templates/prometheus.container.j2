@@ -11,6 +11,10 @@ Network=host
 NoNewPrivileges=true
 DropCapability=all
 {# The image runs non-root as nobody, so it needs no capability back. #}
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=128
+Ulimit=core=0
 # The image's default command names its own config and storage paths, so it is
 # replaced wholesale rather than appended to.
 Exec=--config.file={{ prometheus_config_dir }}/prometheus.yml \
@@ -41,6 +45,8 @@ HealthRetries=3
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=1G
+CPUQuota=200%
 Restart=on-failure
 TimeoutStartSec=900
 

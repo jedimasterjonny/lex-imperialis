@@ -9,6 +9,10 @@ NoNewPrivileges=true
 DropCapability=all
 {# Only to bind the privileged 80/443; caddy needs nothing else. #}
 AddCapability=NET_BIND_SERVICE
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=128
+Ulimit=core=0
 EnvironmentFile=/etc/caddy/env
 {% for port in caddy_publish_ports %}
 PublishPort={{ port }}
@@ -29,6 +33,8 @@ HealthRetries=3
 HealthOnFailure=kill
 
 [Service]
+MemoryMax=256M
+CPUQuota=200%
 Restart=on-failure
 TimeoutStartSec=900
 

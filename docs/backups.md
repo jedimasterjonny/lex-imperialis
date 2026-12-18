@@ -245,10 +245,13 @@ DSM Hyper Backup tasks write the restic repos to the
 Cloudflare R2 bucket `reclusiam`, provisioned in
 [`terraform/r2-reclusiam.tf`](../terraform/r2-reclusiam.tf) and hinted to
 Western Europe — port-wander is in Finland, so a regional loss cannot take both.
-`podman-backup-r2` copies the three `*-podman-backup` repos on Wednesday 06:00 and
-`home-backup-r2` the three `*-home-backup` repos on Thursday 06:00 — four hours
-behind the port-wander mirror of the same repos for podman, two for home, so the
-two copies never read the backup array or the uplink at once. They share the
+`podman-backup-r2` copies the two `/astropath/*-podman-backup` repos (`solar`,
+`auspex`) and the whole `/xenos` share on Wednesday 06:00; `home-backup-r2`
+copies the two `/astropath/*-home-backup` repos (`solar`, `scholam`) and the
+whole `/xenos` share on Thursday 06:00, so both R2 containers carry both
+`rogue-trader` repos. They run four hours behind the port-wander podman mirror
+and two behind home, so the two copies never read the backup array or the uplink
+at once. They share the
 bucket but not a Hyper Backup container: the target directory puts them in
 `podman.hbk` and `home.hbk`, which is what lets one bucket hold both without
 their version chains touching. The photo library is not copied here — it stays
@@ -290,10 +293,11 @@ nothing but time.
 
 The `offsite_mirror` probe publishes both tasks' status and last success, as it
 does for every task the NAS names, so `OffsiteMirrorTaskFailed` and
-`OffsiteMirrorTaskOverdue` cover their runs. Neither is declared in
-`playbooks/auspex.yml`, so their folder sets are not checked.
+`OffsiteMirrorTaskOverdue` cover their runs. Both are declared in
+`playbooks/auspex.yml`, so `OffsiteMirrorCoverageMissing` checks their folder
+sets too.
 
-The `r2_mirror` role covers it instead, from the other end: a daily probe on
+The `r2_mirror` role also covers them from the other end: a daily probe on
 `auspex` that lists the bucket and publishes what each container actually holds —
 objects, bytes, the newest write as a freshness proxy, and uploads started but
 never completed. `R2MirrorContainerMissing` measures the bucket against the

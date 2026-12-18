@@ -143,6 +143,34 @@
         fail_msg: "homepage's capability or no-new-privileges posture has regressed"
         quiet: true
 
+    - name: Read homepage's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: homepage
+      become: true
+      register: homepage_unit
+
+    - name: The container enforces its resource limits
+      vars:
+        container: "{{ homepage_posture.stdout | from_json | first }}"
+        homepage_core_ulimits: >-
+          {{ container.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - container.HostConfig.PidsLimit | int == 128
+          - homepage_core_ulimits | length == 1
+          - homepage_core_ulimits[0].Soft | int == 0
+          - homepage_core_ulimits[0].Hard | int == 0
+          - homepage_unit.status.MemoryMax | int == 536870912
+          - homepage_unit.status.CPUQuotaPerSecUSec == '1s'
+        fail_msg: >-
+          homepage resource limits drifted:
+          pids={{ container.HostConfig.PidsLimit | default('') }},
+          ulimits={{ homepage_core_ulimits }},
+          mem={{ homepage_unit.status.MemoryMax | default('') }},
+          cpu={{ homepage_unit.status.CPUQuotaPerSecUSec | default('') }}
+        quiet: true
+
     # The env file is only useful if the unit actually reads it, so assert the
     # variable reached the container rather than just landing on disk.
     - name: The credential reached the container's environment

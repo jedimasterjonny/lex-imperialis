@@ -219,6 +219,12 @@ ownership) and `SETUID`/`SETGID` (the entrypoint's drop to the mysql user);
 on `:80`); `wordpress-valkey` starts as the `valkey` user and keeps none. A
 renovate image bump that needs a new capability surfaces as a failed healthcheck.
 
+Each quadlet disables core dumps (`Ulimit=core=0`) and caps resources:
+`wordpress` and `wordpress-db` at `PidsLimit=128`, `MemoryMax=1G`, and
+`CPUQuota=200%`; `wordpress-valkey` at `PidsLimit=64`, `MemoryMax=512M`
+(headroom above the `256mb` `wordpress_valkey_maxmemory` default so LRU evicts
+before the cgroup OOM-kills it), and `CPUQuota=100%`.
+
 An apache drop-in (`files/uploads-no-exec.conf`, mounted into `conf-enabled/`)
 sets `php_admin_flag engine off` and `AllowOverride None` on `wp-content/uploads`,
 so a webshell uploaded into the writable docroot can't execute and no attacker

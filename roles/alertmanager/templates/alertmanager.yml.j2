@@ -82,14 +82,14 @@ receivers:
     # below, which proves only that the pipeline is alive, not that Discord receives.
     # Change this receiver's type and the alert silently stops matching.
     discord_configs:
-      # URL kept out of this world-readable file; the role renders it no_log into
+      # URL kept out of this config file; the role renders it no_log into
       # the referenced 0600 file.
       - webhook_url_file: /etc/alertmanager/discord_webhook_url
 {% endif %}
   - name: deadman
 {% if alertmanager_deadman_ping_url %}
     webhook_configs:
-      # URL kept out of this world-readable file; the role renders it no_log into
+      # URL kept out of this config file; the role renders it no_log into
       # the referenced 0600 file.
       # send_resolved off: vector(1) only resolves when the pipeline dies, and a
       # resolved POST is indistinguishable from a healthy beat — it would reset

@@ -211,6 +211,36 @@
           Binds={{ node_exporter.HostConfig.Binds | default([], true) }}
         quiet: true
 
+    - name: Read node-exporter's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: node-exporter
+      become: true
+      register: node_exporter_unit
+
+    - name: The node-exporter container enforces a read-only rootfs and resource limits
+      vars:
+        node_exporter: "{{ node_exporter_inspect.stdout | from_json | first }}"
+        node_exporter_core_ulimits: >-
+          {{ node_exporter.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+      ansible.builtin.assert:
+        that:
+          - node_exporter.HostConfig.ReadonlyRootfs | default(false, true) | bool
+          - node_exporter.HostConfig.PidsLimit | int == 64
+          - node_exporter_core_ulimits | length == 1
+          - node_exporter_core_ulimits[0].Soft | int == 0
+          - node_exporter_core_ulimits[0].Hard | int == 0
+          - node_exporter_unit.status.MemoryMax | int == 134217728
+          - node_exporter_unit.status.CPUQuotaPerSecUSec == '1s'
+        fail_msg: >-
+          node-exporter rootfs/resource limits drifted:
+          ro={{ node_exporter.HostConfig.ReadonlyRootfs | default('') }},
+          pids={{ node_exporter.HostConfig.PidsLimit | default('') }},
+          ulimits={{ node_exporter_core_ulimits }},
+          mem={{ node_exporter_unit.status.MemoryMax | default('') }},
+          cpu={{ node_exporter_unit.status.CPUQuotaPerSecUSec | default('') }}
+        quiet: true
+
     # node_exporter exits 143 on the stop's SIGTERM. Unless the unit counts that
     # as clean, every stop — each backup, each reboot — leaves it failed and
     # SystemdUnitFailed pending.

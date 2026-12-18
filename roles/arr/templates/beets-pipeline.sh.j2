@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # {{ ansible_managed }}
 # Screen each completed music download with beets, then hand matches to lidarr —
-# without disturbing the seeding torrent. The loop runs inside the beets container
-# so every path is /data/..., matching what lidarr sees.
+# without disturbing the seeding torrent. Phase 1 and every /data filesystem
+# check/mutation run inside the beets container (POSIX sh, --user abc, umask 002)
+# with no lidarr credentials, so host root never operates on the container-writable
+# media tree; phase 2's lidarr HTTP calls and poke counters stay here on the host
+# so the lidarr API key never enters the container and counters stay host-owned.
 #
 # Per album: copy the pristine download into a staging area and tag the COPY with
 # beets (metadata only — beets owns the tags), so the original keeps seeding intact;
@@ -13,21 +16,147 @@ set -euo pipefail
 # Skip cleanly if beets is down (a boot-time Persistent catch-up firing before the
 # container is up, or beets deliberately stopped) — catch up on the next tick.
 systemctl is-active --quiet beets.service || { echo "beets not running; skipping pipeline"; exit 0; }
-# The lidarr API key comes from EnvironmentFile=-/etc/arr/lidarr.env (the same 0600
-# file the lidarr container reads, rendered by "Deploy the Servarr API keys"). --env
-# with no value passes it through from this process's environment, so the key never
-# appears in the podman exec argv. -i forwards the redirected inner script as the
-# inner shell's stdin (without it podman feeds /dev/null and the script silently
-# no-ops). The inner script is POSIX sh (the beets image is Alpine/busybox, no bash),
-# split into its own rendered template so the shellcheck-jinja hook analyses it.
-rc=0
-podman exec -i --user abc --env LIDARR__AUTH__APIKEY beets sh -s < {{ arr_beets_pipeline_inner_script }} || rc=$?
-# 143 and 137 are the exec torn down under us: beets stopped or restarted
-# mid-run — a container bump landing on this tick, a backup stopping it. Nothing
-# is half-done that the next run does not redo, so that is a skip, not a failure
-# that pages for a job the next tick catches up.
-if [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ]; then
-    echo "beets stopped mid-run; catching up on the next run"
-    exit 0
-fi
-exit "$rc"
+
+# The API key arrives via EnvironmentFile=-/etc/arr/lidarr.env on the service unit
+# (the same 0600 file the lidarr container reads); empty => skip lidarr cleanly.
+KEY="${LIDARR__AUTH__APIKEY:-}"
+RAW_URL="{{ arr_beets_lidarr_url }}"
+CTR_STAGING="{{ arr_beets_staging_dir }}"
+INNER="{{ arr_beets_pipeline_inner_script }}"
+POKEDIR="{{ arr_beets_poke_dir }}"
+CAP={{ arr_beets_poke_cap }}
+URL=""
+staged_tmp=""
+trap 'rm -f -- "${staged_tmp:-}"' EXIT
+
+# raw-fenced so Jinja leaves the podman Go-template format string untouched.
+{% raw %}
+# Feed the POSIX-sh helper into the beets container over stdin (-i forwards it;
+# without it podman feeds /dev/null and the script silently no-ops). Never
+# forward the lidarr API key into the container. Always call outside command
+# substitution so 143/137/75 exit the wrapper directly.
+run_inner() {
+    local rc=0
+    podman exec -i --user abc beets sh -s -- "$@" < "$INNER" || rc=$?
+    # 143 and 137 are the exec torn down under us: beets stopped or restarted
+    # mid-run — a container bump landing on this tick, a backup stopping it.
+    # 75 means abc has not been remapped to PUID yet. Nothing is half-done that
+    # the next run does not redo, so exit 0 rather than paging.
+    if [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ]; then
+        echo "beets stopped mid-run; catching up on the next run" >&2
+        exit 0
+    fi
+    if [ "$rc" -eq 75 ]; then
+        exit 0
+    fi
+    return "$rc"
+}
+
+# Ask lidarr to import a staged album with importMode:Move — lidarr moves the
+# matched audio out of staging into the library, renaming and organising it, so
+# only the staged copy is consumed and the original download keeps seeding. A 2xx
+# means queued, not done (lidarr has no import callback) — phase 2 instead checks
+# via the container helper whether the staged copy has emptied of audio. jq builds
+# the body so a path with a quote or backslash can't break the JSON. Returns 0 for
+# a definitive response (2xx queued, or a 4xx that won't fix itself — bad
+# key/request), which counts toward the give-up cap; returns 1 only for a
+# transient failure (5xx, no connection, or missing key), retried without counting.
+trigger_lidarr() {
+    local ctr_path="$1"
+    local body code wg_ip
+    [ -n "$KEY" ] || { echo "no lidarr key; not triggering $ctr_path"; return 1; }
+    if [ -z "$URL" ]; then
+        case "$RAW_URL" in
+            http://lidarr:*)
+                # lidarr shares wireguard's netns on caddy.network; resolve
+                # wireguard's bridge IP lazily and re-resolve after transient errors.
+                wg_ip="$(podman inspect -f '{{ (index .NetworkSettings.Networks "caddy").IPAddress }}' wireguard 2>/dev/null || true)"
+                case "$wg_ip" in
+                    ''|*[![:digit:].]*) wg_ip="" ;;
+                esac
+                if [ -n "$wg_ip" ]; then
+                    URL="http://${wg_ip}:${RAW_URL#http://lidarr:}"
+                fi
+                ;;
+            *)
+                URL="$RAW_URL"
+                ;;
+        esac
+    fi
+    [ -n "$URL" ] || { echo "lidarr unreachable for $ctr_path (wireguard IP unavailable); will retry"; return 1; }
+    body="$(jq -nc --arg p "$ctr_path" '{name:"DownloadedAlbumsScan",path:$p,importMode:"Move"}')"
+    # -q first skips ~/.curlrc; -H @- reads the key from the here-document, off argv.
+    code="$(curl -q -s --max-time 30 -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/command" \
+        -H @- -H 'Content-Type: application/json' -d "$body" <<EOF
+X-Api-Key: $KEY
+EOF
+    )" || true
+    case "$code" in
+        2*) return 0 ;;
+        4*) echo "lidarr rejected scan of $ctr_path (HTTP $code)"; return 0 ;;
+        *)
+            # Clear the cached IP so a mid-run wireguard restart is picked up.
+            URL=""
+            echo "lidarr unreachable for $ctr_path (HTTP $code); will retry"
+            return 1
+            ;;
+    esac
+}
+
+# 1) Screen settled downloads inside the beets container.
+run_inner screen
+
+# 2) Drive each staged copy into lidarr from the host, keeping every /data
+#    inspection/mutation inside the unprivileged container namespace.
+mkdir -p -- "$POKEDIR"
+chmod 0750 -- "$POKEDIR"
+staged_tmp="$(mktemp)"
+run_inner list-staged > "$staged_tmp"
+
+while IFS= read -r -d '' name; do
+    # Reject anything other than a single non-dot, non-partial basename before
+    # touching the host-owned poke directory or building the lidarr path.
+    case "$name" in
+        ''|.|..|*/*|*.partial) continue ;;
+    esac
+    ctr_stage="$CTR_STAGING/$name"
+    pokefile="$POKEDIR/$name"
+    pokes=0
+    if [ -f "$pokefile" ] && [ ! -L "$pokefile" ]; then
+        pokes="$(cat -- "$pokefile" 2>/dev/null || echo 0)"
+    fi
+    case "$pokes" in
+        ''|*[!0-9]*) pokes=0 ;;
+    esac
+    pokes=$((10#$pokes))
+    # Treat an emptied copy as imported only after lidarr has been poked at least
+    # once: is-imported reads "no audio left", which is also true from the start
+    # for an album whose audio uses an extension it does not list — poking first
+    # hands every album to lidarr (which moves any format) before this branch can
+    # drop it.
+    if [ "$pokes" -ge 1 ]; then
+        imp_rc=0
+        run_inner is-imported "$name" || imp_rc=$?
+        if [ "$imp_rc" -eq 0 ]; then
+            run_inner drop-staged "$name"
+            rm -f -- "$pokefile"
+            echo "imported: $name"
+            continue
+        elif [ "$imp_rc" -ne 1 ]; then
+            exit "$imp_rc"
+        fi
+    fi
+    if trigger_lidarr "$ctr_stage"; then
+        pokes=$((pokes + 1))
+        if [ "$pokes" -ge "$CAP" ]; then
+            run_inner reject-staged "$name" "$pokes"
+            rm -f -- "$pokefile"
+        else
+            printf '%s\n' "$pokes" > "$pokefile"
+            echo "poked $pokes/$CAP, awaiting import: $name"
+        fi
+    else
+        echo "retry next tick (lidarr transient): $name"
+    fi
+done < "$staged_tmp"
+{% endraw %}

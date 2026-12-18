@@ -10,13 +10,16 @@ name: hugo go.sum autofix
 # go.sum and fold it into the Renovate commit (amend + force-push), so each bump
 # stays a single clean commit rather than growing a checksum-fixup churn.
 #
-# The amend is force-pushed with a GitHub App token, not GITHUB_TOKEN: a
-# GITHUB_TOKEN push doesn't re-trigger workflows, which would leave the required
-# site-gate check unreported on the amended head and hang the PR. An App-token
-# push re-triggers the checks, and can't loop — the autofix only pushes when
-# go.sum is incomplete, which the pushed fix clears. Needs a GitHub App with
-# contents:write installed on the repo; its id and private key are the
-# AUTOFIX_APP_ID / AUTOFIX_APP_KEY secrets.
+# The workflow splits into two jobs: `regen` runs Hugo with zero secrets and
+# aborts if `go.mod` changes; `push` strictly validates the returned `go.sum`
+# before minting a short-lived GitHub App token and amending only
+# `jonnyoc-site/go.sum`. The amend is force-pushed with a GitHub App token, not
+# GITHUB_TOKEN: a GITHUB_TOKEN push doesn't re-trigger workflows, which would
+# leave the required site-gate check unreported on the amended head and hang the
+# PR. An App-token push re-triggers the checks, and can't loop — the autofix
+# only pushes when go.sum is incomplete, which the pushed fix clears. Needs a
+# GitHub App with contents:write installed on the repo; its id and private key
+# are the AUTOFIX_APP_ID / AUTOFIX_APP_KEY secrets.
 "on":
   pull_request:
     # types replaces the default set, so opened/synchronize/reopened must stay;
@@ -34,8 +37,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  autofix:
-    name: complete go.sum
+  regen:
+    name: regenerate go.sum
     # Restrict to non-draft, same-repo Renovate PRs: forks have an unpushable
     # branch, drafts aren't amended/force-pushed until ready (lint still runs),
     # and human PRs don't need Renovate's commit rewritten.
@@ -43,17 +46,23 @@ jobs:
       ${{ github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.draft == false
       && github.event.pull_request.user.login == 'renovate[bot]' }}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.regen.outputs.changed }}
+      orig_sha: ${{ steps.regen.outputs.orig_sha }}
+      gosum_b64: ${{ steps.regen.outputs.gosum_b64 }}
     defaults:
       run:
         working-directory: ./jonnyoc-site
     steps:
-      - name: Check out the PR branch
+      - name: Check out the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.head_ref }}
-          fetch-depth: 0 # full history so the amend + force-push is clean
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Set up Go
@@ -71,11 +80,10 @@ jobs:
       # `hugo mod tidy` drops the superseded lines; the build downloads the theme
       # and records its content hash — the same completion the site build does
       # — so together they yield the canonical two-line entry. Abort unless the
-      # theme require survives tidy byte-identical: tidy resolves against
-      # config/_default/module.toml, so on a major bump it silently reverts
-      # go.mod to the imported major and the amend would fold that revert into
-      # Renovate's commit, landing a no-op under a "to vN" message. A major needs
-      # the module.toml import bumped in the same PR; until it is, fail loudly.
+      # theme require survives tidy byte-identical (and `go.mod` stays completely
+      # untouched): tidy resolves against config/_default/module.toml, so on a
+      # major bump it silently reverts go.mod to the imported major, and an
+      # untrusted Hugo run must not mutate go.mod or trigger minting the token.
       - name: Regenerate a complete, tidy go.sum
         id: regen
         env:
@@ -91,20 +99,126 @@ jobs:
             echo "::error::tidy rewrote the theme require (${before:-none} -> ${after:-none}); bump module.toml to match"
             exit 1
           }
-          if git diff --quiet -- go.mod go.sum; then
+          if ! git diff --quiet -- go.mod; then
+            echo '::error::go.mod changed during regeneration; refusing to proceed'
+            exit 1
+          fi
+          if git diff --quiet -- go.sum; then
             echo 'go.sum already complete — nothing to fix.'
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            orig_sha=$(git rev-parse HEAD)
+            gosum_b64=$(base64 -w0 go.sum)
+            {
+              echo 'changed=true'
+              echo "orig_sha=${orig_sha}"
+              echo "gosum_b64=${gosum_b64}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  push:
+    name: commit go.sum
+    needs: regen
+    if: >-
+      needs.regen.outputs.changed == 'true'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.draft == false
+      && github.event.pull_request.user.login == 'renovate[bot]'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Validate all untrusted outputs from `regen` before minting the App token.
+      - name: Validate regenerated go.sum
+        env:
+          LC_ALL: C
+          ORIG_SHA: ${{ needs.regen.outputs.orig_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GOSUM_B64: ${{ needs.regen.outputs.gosum_b64 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ORIG_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Invalid orig_sha from regen job'
+            exit 1
+          fi
+          if [ "$ORIG_SHA" != "$HEAD_SHA" ]; then
+            echo "::error::orig_sha (${ORIG_SHA}) does not match PR head SHA"
+            exit 1
+          fi
+          if [ -z "$GOSUM_B64" ]; then
+            echo '::error::Empty gosum_b64 from regen job'
+            exit 1
+          fi
+          gosum="${RUNNER_TEMP}/go.sum"
+          printf '%s' "$GOSUM_B64" | base64 -d > "$gosum"
+          size=$(wc -c < "$gosum")
+          if [ "$size" -eq 0 ] || [ "$size" -gt 65536 ]; then
+            echo "::error::Decoded go.sum size out of bounds (${size} bytes)"
+            exit 1
+          fi
+          if [ "$(tr -d '\0' < "$gosum" | wc -c)" -ne "$size" ]; then
+            echo '::error::Decoded go.sum contains NUL bytes'
+            exit 1
+          fi
+          if [ "$(tail -c 1 "$gosum" | wc -l)" -ne 1 ]; then
+            echo '::error::Decoded go.sum does not end with a newline'
+            exit 1
+          fi
+          line_re='^[A-Za-z0-9._/!~-]+ v[A-Za-z0-9.+_-]+(/go\.mod)? h1:[A-Za-z0-9+/]{43}=$'
+          count=0
+          while IFS= read -r line; do
+            if [[ ! "$line" =~ $line_re ]]; then
+              echo '::error::Decoded go.sum contains an invalid checksum line'
+              exit 1
+            fi
+            mod="${line%% *}"
+            case "/${mod}/" in
+              */../*)
+                echo '::error::Decoded go.sum module path contains a traversal segment'
+                exit 1
+                ;;
+            esac
+            count=$((count + 1))
+          done < "$gosum"
+          if [ "$count" -lt 1 ]; then
+            echo '::error::Decoded go.sum contains no checksum entries'
+            exit 1
+          fi
+
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0 # full history so the amend + force-push is clean
+          persist-credentials: false
+
+      - name: Apply validated go.sum
+        id: apply
+        env:
+          ORIG_SHA: ${{ needs.regen.outputs.orig_sha }}
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse HEAD)
+          if [ "$head_sha" != "$ORIG_SHA" ]; then
+            echo "::error::Checked-out HEAD (${head_sha}) differs from validated orig_sha (${ORIG_SHA})"
+            exit 1
+          fi
+          if [ -L jonnyoc-site ] || [ -L jonnyoc-site/go.sum ]; then
+            echo '::error::jonnyoc-site or jonnyoc-site/go.sum is a symlink; refusing to overwrite'
+            exit 1
+          fi
+          cp -- "${RUNNER_TEMP}/go.sum" jonnyoc-site/go.sum
+          if git diff --quiet -- jonnyoc-site/go.sum; then
+            echo 'go.sum already matches — nothing to commit.'
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 
-      # Mint a short-lived App token only when go.sum actually changed, so the
-      # amend's push re-triggers the required checks (a GITHUB_TOKEN push
-      # wouldn't). Forks are skipped above, so the secrets are always available
-      # here.
       - name: Mint a GitHub App token
         id: app-token
-        if: steps.regen.outputs.changed == 'true'
+        if: steps.apply.outputs.changed == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.AUTOFIX_APP_ID }}
@@ -112,15 +226,15 @@ jobs:
           permission-contents: write # pin the token to contents:write, even if the App is over-granted
 
       - name: Fold the corrected go.sum into the Renovate commit
-        if: steps.regen.outputs.changed == 'true'
+        if: steps.apply.outputs.changed == 'true'
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          ORIG_SHA: ${{ needs.regen.outputs.orig_sha }}
         run: |
           set -euo pipefail
-          orig="$(git rev-parse HEAD)"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add go.mod go.sum
+          git add -- jonnyoc-site/go.sum
           # Amend rather than stack a fixup commit, so each bump stays one clean
           # commit (Renovate's — author preserved). The App-token push re-triggers
           # the required checks on the amended head; the lease rejects the push if
@@ -132,4 +246,4 @@ jobs:
           GIT_CONFIG_COUNT=1 \
           GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
           GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}" \
-            git push --force-with-lease="${GITHUB_HEAD_REF}:${orig}" origin HEAD:"${GITHUB_HEAD_REF}"
+            git push --force-with-lease="${GITHUB_HEAD_REF}:${ORIG_SHA}" origin HEAD:"${GITHUB_HEAD_REF}"

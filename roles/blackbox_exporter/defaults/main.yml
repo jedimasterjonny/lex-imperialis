@@ -8,6 +8,10 @@ blackbox_exporter_config_dir: /etc/blackbox_exporter
 # the scraping role's blackbox address (prometheus_blackbox_address).
 blackbox_exporter_listen_address: 127.0.0.1:9115
 
+# Dedicated non-root UID/GID the container runs under (clear of 3004-3011 in
+# arr/homepage, 3012 in unpoller, and 3014 in alertmanager).
+blackbox_exporter_uid: 3013
+
 # Prober modules rendered into blackbox.yml. The http modules probe over IPv4.
 blackbox_exporter_modules:
   http_2xx:

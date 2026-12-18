@@ -24,6 +24,10 @@ PodmanArgs=--cgroupns=host --security-opt=label=disable
 # needs no capability back.
 NoNewPrivileges=true
 DropCapability=all
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+PidsLimit=128
+Ulimit=core=0
 Volume=/:/rootfs:ro,rslave
 Volume=/sys:/sys:ro
 {# Without readable DMI (a Pi), cadvisor's system UUID falls back to its image's
@@ -34,6 +38,8 @@ Volume=/etc/machine-id:/etc/machine-id:ro
 Exec=--port={{ cadvisor_port }}{% if cadvisor_listen_ip %} --listen_ip={{ cadvisor_listen_ip }}{% endif %} --housekeeping_interval={{ cadvisor_housekeeping_interval }} --store_container_labels=false --disable_metrics={{ cadvisor_disable_metrics }}
 
 [Service]
+MemoryMax=256M
+CPUQuota=100%
 Restart=on-failure
 TimeoutStartSec=900
 

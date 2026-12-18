@@ -73,8 +73,10 @@ past the grace and under systemd's 90 s.
   the API off `/api/v2` answers 404 and homepage's widget reads as an API error,
   while `/status` — unauthenticated, and what the probe watches — stays green.
 - **recyclarr** — TRaSH-guides sync over the importers' APIs; no media
-  mount, no webui. Its config is repo-rendered (see **Recyclarr config**); the
-  importer API keys it talks to are repo-owned (see **API keys**).
+  mount, no webui. Runs with a read-only root filesystem (`ReadOnly=true`) and a
+  `/tmp:rw,noexec,nosuid,nodev` tmpfs. Its config is repo-rendered (see
+  **Recyclarr config**); the importer API keys it talks to are repo-owned (see
+  **API keys**).
 - **transmission** — mounts `downloads` only, keeping the libraries out of
   the torrent client's reach; netns-confined to the tunnel (below).
 - **wireguard** — owns the tunnel netns; no media.
@@ -102,6 +104,10 @@ images (root at the container level), `BoundingCaps` for the non-root-user
 flaresolverr and recyclarr where `EffectiveCaps` is always empty — so widening
 the caps or dropping `NoNewPrivileges` fails CI.
 
+Every app also carries explicit `PidsLimit`, `Ulimit=core=0`, `MemoryMax` and
+`CPUQuota` limits (with `recyclarr` adding `ReadOnly=true` and a hardened `/tmp`
+tmpfs); molecule asserts each against the running container and unit.
+
 Data dirs are setgid `2775`, each owned by the app that fills it; with
 `UMASK=002` files land group-writable, so the rw apps co-write and
 hardlink across each other's output. plex's membership is read-only —
@@ -124,7 +130,7 @@ down, or up but its init has not yet remapped `abc` from the image's placeholder
 uid (so a boot-time catch-up can't fail the unit), and when beets stops or
 restarts under it mid-run — a container bump landing on the tick, a backup
 stopping it — since the next run redoes what was cut short; the pipeline's
-script does the same. The oneshot is ordered `After=beets.service` and the
+script does the same. The oneshot is ordered `After=beets.service` with `TimeoutStartSec=1h`, and the
 timer is `Persistent=true`. The container's own
 `beet web` UI keeps using its default `/config` config, untouched.
 
@@ -139,30 +145,45 @@ seeding the original. The screening beets is a stateless tagger — it keeps no 
 run); the only standing beets DB is Stage A's catalog (`/config/musiclibrary.blb`).
 
 `beets-pipeline.timer` runs `beets-pipeline.sh` every
-`arr_beets_pipeline_oncalendar` (10 min), inside the beets container (POSIX `sh`;
-paths stay `/data/...`), in two phases:
+`arr_beets_pipeline_oncalendar` (10 min; `TimeoutStartSec=30min`) in two phases
+split across the container boundary:
 
-1. **Screen each download once.** For each *settled* album folder under
-   `arr_beets_download_dir` (untouched for `arr_beets_stable_minutes`), copy it to
-   `arr_beets_staging_dir` and `beet import` the copy. A match is left staged for
-   phase 2; a no-match copy goes to `arr_beets_quarantine_dir`. A
-   `/config/pipeline/screened` marker (kept while the download is on disk) stops
-   re-screening; the download itself is never touched. The phase is skipped when
-   MusicBrainz is unreachable or 5xx, so an outage can't mass-quarantine matchable
-   albums. Loose single files (not in a folder) aren't screened — handle by hand.
-2. **Drive staged copies into lidarr.** The wrapper POSTs `DownloadedAlbumsScan`
-   `importMode: Move`, so lidarr moves the copy into the library, renaming and
-   organising it. A 2xx is *queued*, not *imported*, so it re-pokes until the staged
-   copy has emptied of audio (lidarr moved it out), then drops the now-empty dir. A
-   copy lidarr keeps queuing but never imports (unmonitored
+1. **Screen each download once (in-container).** `beets-pipeline-inner.sh`
+   (POSIX `sh`, `/data/...` paths, fed over `podman exec -i` with no lidarr
+   credentials) walks each *settled* album folder under `arr_beets_download_dir`
+   (untouched for `arr_beets_stable_minutes`, skipping symlinks), copies it with
+   `cp -RP --` to `arr_beets_staging_dir`, and runs `beet import` on the copy. A
+   match is left staged for phase 2; a no-match copy goes to
+   `arr_beets_quarantine_dir`. A `/config/pipeline/screened` marker (kept while
+   the download is on disk) stops re-screening; the download itself is never
+   touched. The phase is skipped when MusicBrainz is unreachable or 5xx, so an
+   outage can't mass-quarantine matchable albums. Loose single files (not in a
+   folder) aren't screened — handle by hand.
+2. **Drive staged copies into lidarr (on host, `/data` ops in-container).**
+   `beets-pipeline.sh` (using `arr_beets_pipeline_packages`: `curl` and `jq`)
+   keeps the lidarr HTTP calls and poke counters on the host while delegating
+   every `/data` listing, audio check, removal, and move to `lidarr-rejected`
+   back into `beets` via `beets-pipeline-inner.sh` (`--user abc`, `umask 002`,
+   no lidarr credentials, validated single-segment basenames), so host root
+   never touches `arr_data_root`. It sends container paths (`/data/...`) in
+   `DownloadedAlbumsScan` (`importMode: Move`), so lidarr moves the copy into
+   the library, renaming and organising it. When `arr_beets_lidarr_url` begins
+   with `http://lidarr:`, the wrapper resolves `wireguard`'s `caddy.network` IP
+   via `podman inspect` (lidarr shares `wireguard`'s netns, and the kill-switch
+   permits bridge-subnet TCP `8686`), re-resolving after transient failures; any
+   other URL is used verbatim. A 2xx is *queued*, not *imported*, so it re-pokes
+   until the staged copy has emptied of audio (lidarr moved it out), then drops
+   the now-empty dir. A copy lidarr keeps queuing but never imports (unmonitored
    artist, profile mismatch) or 4xx-rejects goes to `<quarantine>/lidarr-rejected`
-   after `arr_beets_poke_cap` ticks; a 5xx or unreachable lidarr is transient and
-   never counts against the cap.
+   after `arr_beets_poke_cap` ticks; a 5xx or unreachable lidarr is transient
+   and never counts against the cap. Poke counters live on the host in
+   `arr_beets_poke_dir` (`/var/lib/arr-beets-pokes`, `0750 root:root`), outside
+   `arr_data_root` so `beets` cannot read or alter them.
 
 The lidarr key is read at runtime from the 0600 `/etc/arr/lidarr.env` the lidarr
-container already uses (`EnvironmentFile=-`), passed in via `podman exec --env
-LIDARR__AUTH__APIKEY` (no value) so it never reaches the exec argv; the non-secret
-URL is templated into the script. A failed *run* surfaces via node_exporter's
+container already uses (`EnvironmentFile=-`) and stays on the host: it is passed
+to `curl` over stdin via `-H @-` (never on argv) and never passed into
+`podman exec`; the non-secret URL is templated into the wrapper. A failed *run* surfaces via node_exporter's
 `beets-pipeline.service` unit state; the screening *backlog* does not (a
 quarantine-everything run still exits 0), so an `ExecStopPost` hook
 (`arr_beets_metric_script`) publishes `beets_pipeline_quarantine_albums` (no-match,

@@ -319,22 +319,44 @@
       register: prometheus_inspect
       changed_when: false
 
+    - name: Read prometheus's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: prometheus
+      become: true
+      register: prometheus_unit
+
     # BoundingCaps, not EffectiveCaps: this image runs non-root, whose
     # EffectiveCaps are empty whatever the drop says — asserting on those would be
     # a check that cannot fail. Only the bounding set reflects DropCapability=all.
     # The non-root user comes from the image rather than this role, so an upstream
-    # change could drop it silently; assert it explicitly.
-    - name: Prometheus keeps no capabilities, bars escalation and runs non-root
+    # change could drop it silently; assert it explicitly alongside rootfs and
+    # process/cgroup limits.
+    - name: Prometheus keeps minimal privileges, read-only rootfs, and resource limits
+      vars:
+        prometheus_core_ulimits: >-
+          {{ prometheus_inspected.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
       ansible.builtin.assert:
         that:
           - prometheus_inspected.BoundingCaps | default([], true) | sort == []
           - "'no-new-privileges' in (prometheus_inspected.HostConfig.SecurityOpt | default([], true))"
           - prometheus_inspected.Config.User == 'nobody'
+          - prometheus_inspected.HostConfig.ReadonlyRootfs | default(false, true)
+          - prometheus_inspected.HostConfig.PidsLimit | int == 128
+          - prometheus_core_ulimits | length == 1
+          - prometheus_core_ulimits[0].Soft | int == 0
+          - prometheus_core_ulimits[0].Hard | int == 0
+          - prometheus_unit.status.MemoryMax | int == 1073741824
+          - prometheus_unit.status.CPUQuotaPerSecUSec == '2s'
         fail_msg: >-
           prometheus's posture has regressed: bounding caps
           {{ prometheus_inspected.BoundingCaps | default([], true) }}, security-opt
           {{ prometheus_inspected.HostConfig.SecurityOpt | default([], true) }}, user
-          {{ prometheus_inspected.Config.User }}.
+          {{ prometheus_inspected.Config.User }}, readonly
+          {{ prometheus_inspected.HostConfig.ReadonlyRootfs | default('') }}, pids
+          {{ prometheus_inspected.HostConfig.PidsLimit | default('') }}, memory_max
+          {{ prometheus_unit.status.MemoryMax | default('') }}, cpu_quota
+          {{ prometheus_unit.status.CPUQuotaPerSecUSec | default('') }}.
         quiet: true
 
     # The TSDB must outlive the container: every config change recreates it, and a

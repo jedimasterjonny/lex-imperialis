@@ -19,8 +19,8 @@ on to the `deadman` receiver:
 
 - With `alertmanager_discord_webhook_url` set, the `default` receiver posts to the
   `proclamator` webhook via a `discord_configs` entry whose `webhook_url_file`
-  points at a 0600 file holding the URL — the secret stays out of the
-  world-readable config.
+  points at a 0600 file holding the URL — the secret stays out of the 0640
+  config.
 - With `alertmanager_deadman_ping_url` set, the `deadman` receiver carries a
   `webhook_configs` entry whose `url_file` points at a 0600 file holding the
   hc-ping URL; every beat POSTs to it (`send_resolved` off, or a resolved POST
@@ -42,8 +42,9 @@ The unit sets `Exec=` wholesale with `--config.file=/etc/alertmanager/alertmanag
 `--storage.path=/alertmanager`, `--web.listen-address={{ alertmanager_listen_address }}`,
 and `--cluster.listen-address=` (disabling the single-node gossip listener on
 `0.0.0.0:9094`). State (silences, the notification log) lives in the
-`alertmanager-data` named volume, handed to the image's `nobody` user (65534)
-with `:U`.
+`alertmanager-data` named volume, handed to `alertmanager_uid` with `:U` (an
+existing volume owned by `65534` has the service stopped and the volume chowned
+once before restart).
 
 The container's podman healthcheck against `/-/healthy` is the restart backstop, not
 the monitor (see `roles/CLAUDE.md`). Alertmanager needs no blackbox probe: Prometheus
@@ -66,13 +67,23 @@ the outage's duration and pages once it ends.
 
 ## Hardening
 
-The container runs `NoNewPrivileges` and drops every capability. The image runs
-non-root as `nobody` (65534) on an unprivileged port, so it adds none back.
+The container runs `NoNewPrivileges`, drops every capability, and runs non-root
+as `alertmanager_uid` (default `3014:3014`) on an unprivileged port, so it adds
+none back. `/etc/alertmanager` is `0750` `root:alertmanager_uid`,
+`alertmanager.yml` is `0640` `root:alertmanager_uid`, and both secret files are
+`0600` `alertmanager_uid:root`. The root filesystem is read-only
+(`ReadOnly=true`) with a `noexec,nosuid,nodev` tmpfs at `/tmp` and
+`alertmanager-data` writable at `/alertmanager`. Process and cgroup limits are
+`PidsLimit=64`, `Ulimit=core=0`, `MemoryMax=128M`, and `CPUQuota=100%`.
 
 ## Variables
 
 - `alertmanager_listen_address` — web API bind address (default `127.0.0.1:9093`).
   Must match the co-located Prometheus's `prometheus_alertmanager_targets`.
+- `alertmanager_uid` — dedicated numeric UID/GID the container runs as (default
+  `3014`). Avoids sharing `nobody` (`65534`) with `node_exporter` and stays
+  clear of existing allocated UIDs (`3004`–`3011` in `arr`/`homepage`, `3012`
+  `unpoller`, `3013` `blackbox_exporter`).
 - `alertmanager_discord_webhook_url` — Discord incoming-webhook URL, vault-sourced,
   rendered `no_log` into `/etc/alertmanager/discord_webhook_url`. Empty leaves a
   null receiver.

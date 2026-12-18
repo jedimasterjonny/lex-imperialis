@@ -55,6 +55,10 @@ arr_apps:
     image: lscr.io/linuxserver/radarr:7.0.3@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994
     uid: 1038
     caps: [CHOWN, KILL, SETGID, SETUID]
+    pids_limit: 256
+    ulimits: [core=0]
+    memory_max: 1G
+    cpu_quota: 200%
     port: 7878
     netns: wireguard
     data: root
@@ -64,6 +68,10 @@ arr_apps:
     image: lscr.io/linuxserver/sonarr:4.0.20@sha256:b1741c12b620ed9345bafd5b0266c28ac8c44b46a3ee8548ab0f15c501d54156
     uid: 1039
     caps: [CHOWN, KILL, SETGID, SETUID]
+    pids_limit: 256
+    ulimits: [core=0]
+    memory_max: 1G
+    cpu_quota: 200%
     port: 8989
     netns: wireguard
     data: root
@@ -73,6 +81,10 @@ arr_apps:
     image: lscr.io/linuxserver/lidarr:3.1.6@sha256:840da67c4cb3994238e3d05002851a0ff8f311eb0a37e622720b1e909ee987c9
     uid: 1037
     caps: [CHOWN, KILL, SETGID, SETUID]
+    pids_limit: 256
+    ulimits: [core=0]
+    memory_max: 1G
+    cpu_quota: 200%
     port: 8686
     netns: wireguard
     data: root
@@ -82,6 +94,10 @@ arr_apps:
     image: lscr.io/linuxserver/prowlarr:3.1.0@sha256:1aa1afd6c10534389d0659d61108d9a5a983dff0e7e03e39c93b53a64c2df0e0
     uid: 3004
     caps: [CHOWN, KILL, SETGID, SETUID]
+    pids_limit: 256
+    ulimits: [core=0]
+    memory_max: 512M
+    cpu_quota: 100%
     port: 9696
     netns: wireguard
     healthcheck:
@@ -96,6 +112,10 @@ arr_apps:
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
     netns: wireguard
+    pids_limit: 256
+    ulimits: [core=0]
+    memory_max: 2G
+    cpu_quota: 200%
     # Bind loopback only so prowlarr reaches it inside the shared wireguard netns
     # while nothing on caddy.network can hit the unauthenticated URL-fetcher; the
     # wireguard kill-switch input chain drops :8191 on eth0 as defence in depth.
@@ -109,6 +129,10 @@ arr_apps:
     image: lscr.io/linuxserver/beets:2.15.0@sha256:76f171fd0fc6cef7f3893ce61048e2ea5dcd6e01170c4ade3f79a7298db6fcef
     uid: 1040
     caps: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
+    pids_limit: 128
+    ulimits: [core=0]
+    memory_max: 1G
+    cpu_quota: 200%
     port: 8337
     # Whole tree so beets can import (and hardlink) from downloads into the
     # music library — both must be one mount for hardlinks to work.
@@ -165,6 +189,10 @@ arr_apps:
     image: lscr.io/linuxserver/tautulli:2.19.2@sha256:c8a800191a2d221642d436673f3bf3d08d39797dc71414e728499f8482cb3ef7
     uid: 3011
     caps: [CHOWN, KILL, SETGID, SETUID]
+    pids_limit: 128
+    ulimits: [core=0]
+    memory_max: 512M
+    cpu_quota: 100%
     port: 8181
     # Bare /status is the one unauthenticated endpoint; with a path or query it
     # is auth-gated.
@@ -173,6 +201,12 @@ arr_apps:
   recyclarr:
     image: ghcr.io/recyclarr/recyclarr:9.1.0@sha256:65ddc1e37d3c85c19ac2fc0aacffe02595c805264014754060c418c1bf431691
     uid: 3007
+    pids_limit: 128
+    ulimits: [core=0]
+    memory_max: 512M
+    cpu_quota: 100%
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev"]
     # Repo-rendered config bind-mounted read-only on top of the /config volume
     # (the radarr/sonarr configs, the !secret api keys in secrets.yml, and the
     # server's own settings.yml); the volume keeps the TRaSH-guide cache and the
@@ -187,6 +221,10 @@ arr_apps:
     image: lscr.io/linuxserver/transmission:4.1.5@sha256:1e4550fd5a2ad828a77b80f7ebdebf1d28d1b442f6047a9dd4c307e4a3666a2a
     uid: 1041
     caps: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
+    pids_limit: 128
+    ulimits: [core=0]
+    memory_max: 3G
+    cpu_quota: 200%
     port: 9091
     netns: wireguard
     data: [downloads]
@@ -203,6 +241,10 @@ arr_apps:
     image: lscr.io/linuxserver/wireguard:1.0.20260223@sha256:cec2e8d6ea0502079f8f175e5bfe07f4d89511cd036a3536fe2a5e3d117df4cb
     uid: 3009
     caps: [CHOWN, NET_ADMIN, SETGID, SETUID]
+    pids_limit: 128
+    ulimits: [core=0]
+    memory_max: 256M
+    cpu_quota: 100%
     sysctls: [net.ipv4.conf.all.src_valid_mark=1]
     # arr-wireguard-refresh reads the host wg0.conf too, but as
     # unconfined_service_t, which :Z's private MCS label does not shut out.

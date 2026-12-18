@@ -112,14 +112,53 @@
       register: grafana_inspect
       changed_when: false
 
+    - name: Read grafana's systemd unit properties
+      ansible.builtin.systemd_service:
+        name: grafana
+      become: true
+      register: grafana_unit
+
     # grafana runs non-root (uid 472), so EffectiveCaps is always empty — only
-    # BoundingCaps reflects DropCapability=all. Assert the bounding set.
-    - name: Grafana keeps no capabilities and bars privilege escalation
+    # BoundingCaps reflects DropCapability=all.
+    - name: Grafana enforces its security posture, limits, and hardening settings
       vars:
         grafana: "{{ grafana_inspect.stdout | from_json | first }}"
+        grafana_core_ulimits: >-
+          {{ grafana.HostConfig.Ulimits | default([], true)
+          | selectattr('Name', 'equalto', 'RLIMIT_CORE') | list }}
+        grafana_env: "{{ grafana.Config.Env | default([], true) }}"
       ansible.builtin.assert:
         that:
+          - grafana.Config.User | default('', true) == '472:472'
           - "grafana.BoundingCaps | default([], true) | sort == []"
           - "'no-new-privileges' in (grafana.HostConfig.SecurityOpt | default([], true))"
-        fail_msg: "grafana's capability or no-new-privileges posture has regressed"
+          - grafana.HostConfig.ReadonlyRootfs | default(false, true) is true
+          - grafana.HostConfig.PidsLimit | int == 512
+          - grafana_core_ulimits | length == 1
+          - grafana_core_ulimits[0].Soft | int == 0
+          - grafana_core_ulimits[0].Hard | int == 0
+          - grafana_unit.status.MemoryMax | int == 1073741824
+          - grafana_unit.status.CPUQuotaPerSecUSec == '2s'
+          - "('GF_SERVER_DOMAIN=grafana.' ~ grafana_domain) in grafana_env"
+          - "('GF_SERVER_ROOT_URL=https://grafana.' ~ grafana_domain ~ '/') in grafana_env"
+          - "'GF_SERVER_ENFORCE_DOMAIN=false' in grafana_env"
+          - "'GF_SECURITY_COOKIE_SECURE=true' in grafana_env"
+          - "'GF_SECURITY_COOKIE_SAMESITE=lax' in grafana_env"
+          - "'GF_SECURITY_DISABLE_GRAVATAR=true' in grafana_env"
+          - "'GF_SECURITY_ALLOW_EMBEDDING=false' in grafana_env"
+          - "'GF_SECURITY_CONTENT_TYPE_PROTECTION=true' in grafana_env"
+          - "'GF_SECURITY_STRICT_TRANSPORT_SECURITY=false' in grafana_env"
+          - "'GF_AUTH_ANONYMOUS_ENABLED=false' in grafana_env"
+          - "'GF_USERS_ALLOW_SIGN_UP=false' in grafana_env"
+          - "'GF_USERS_ALLOW_ORG_CREATE=false' in grafana_env"
+          - "'GF_ANALYTICS_REPORTING_ENABLED=false' in grafana_env"
+          - "'GF_ANALYTICS_CHECK_FOR_UPDATES=false' in grafana_env"
+        fail_msg: >-
+          grafana hardening posture regressed:
+          user={{ grafana.Config.User | default('', true) }},
+          readonly={{ grafana.HostConfig.ReadonlyRootfs | default(false, true) }},
+          pids={{ grafana.HostConfig.PidsLimit | default('unset') }},
+          ulimits={{ grafana_core_ulimits }},
+          memory_max={{ grafana_unit.status.MemoryMax | default('unset') }},
+          cpu_quota={{ grafana_unit.status.CPUQuotaPerSecUSec | default('unset') }}
         quiet: true

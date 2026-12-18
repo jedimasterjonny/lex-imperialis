@@ -70,6 +70,9 @@ arr_beets_library_oncalendar: "*-*-* 04:00:00"
 # library; an unmatched album's copy is moved to quarantine for hand-processing
 # instead of reaching lidarr. lidarr keeps completed-download handling OFF so beets
 # gates every import — a runtime *arr setting, not codified here (see README).
+# When set to http://lidarr:<port>[...], the host wrapper resolves wireguard's
+# caddy.network IP at runtime (lidarr shares wireguard's netns); any other URL
+# (e.g. http://127.0.0.1:<port>) is used verbatim.
 arr_beets_lidarr_url: http://lidarr:8686
 arr_beets_pipeline_oncalendar: "*:0/10"
 # Match thresholds, rendered unquoted into the beets config (it needs numbers):
@@ -98,6 +101,15 @@ arr_beets_quarantine_dir: /data/downloads/quarantine
 # POSIX-sh body the wrapper feeds into the beets container over stdin (podman exec
 # sh -s). Same /usr/local/sbin home as the wrapper.
 arr_beets_pipeline_inner_script: /usr/local/sbin/beets-pipeline-inner.sh
+# Host tooling phase 2 of the pipeline wrapper needs (curl to call lidarr, jq to
+# build the JSON request body safely).
+arr_beets_pipeline_packages:
+  - curl
+  - jq
+# Host-only directory holding per-album lidarr poke counters (0750 root:root).
+# Kept outside arr_data_root (default /var/lib/arr, bind-mounted at /data inside
+# beets) so the container cannot read or alter poke counts.
+arr_beets_poke_dir: /var/lib/arr-beets-pokes
 # ExecStopPost hook that records the screening backlog (quarantine + lidarr-rejected
 # album counts) as a node_exporter textfile metric. Same /usr/local/sbin home as the
 # wrapper.
