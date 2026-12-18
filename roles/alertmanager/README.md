@@ -53,9 +53,11 @@ That same scrape feeds `AlertmanagerNotificationsFailing` (prometheus role), whi
 watches Discord delivery in particular — and cannot page over the channel that is
 failing, so an `inhibit_rules` entry suppresses the `Watchdog` while it fires,
 and the deadman reports the failure out-of-band (why with the inhibit block;
-mechanics and windows with the rule).
+mechanics and windows with the rule). A matching rule suppresses `Watchdog`
+while `AlertmanagerSilencesActive` fires so a lingering silence also reports
+out-of-band.
 
-A second `inhibit_rules` entry collapses an uplink outage to one page: while
+A third `inhibit_rules` entry collapses an uplink outage to one page: while
 `HomeUplinkDown` fires, `ProbeDown` and `WireguardTunnelDown` are suppressed,
 since a LAN with no internet is the single cause behind every one of them.
 `InstanceDown` is left alone — the host really is unreachable, and it is the one

@@ -43,6 +43,13 @@ inhibit_rules:
       - 'alertname="AlertmanagerNotificationsFailing"'
     target_matchers:
       - 'alertname="Watchdog"'
+  # Suppress Watchdog while AlertmanagerSilencesActive fires so a forgotten or
+  # unauthorised silence past its 3h window also escapes out-of-band through the
+  # deadman check. No equal: both alerts are singletons.
+  - source_matchers:
+      - 'alertname="AlertmanagerSilencesActive"'
+    target_matchers:
+      - 'alertname="Watchdog"'
   # One cause, one page. A dead uplink fails every probe run from the home and
   # every host reached over the tunnel, so HomeUplinkDown (prometheus role, which
   # owns the mechanism and the windows) arrives beside the ProbeDowns and the

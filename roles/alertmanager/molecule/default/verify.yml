@@ -132,6 +132,18 @@
           — one uplink outage pages once per failing probe again
         quiet: true
 
+    - name: An active-silence alert suppresses the Watchdog out-of-band
+      vars:
+        alertmanager_silence_inhibition: >-
+          {{ (alertmanager_status.json.config.original | from_yaml).inhibit_rules
+             | selectattr('source_matchers', 'eq', ['alertname="AlertmanagerSilencesActive"']) | list }}
+      ansible.builtin.assert:
+        that:
+          - alertmanager_silence_inhibition | length == 1
+          - (alertmanager_silence_inhibition | first).target_matchers == ['alertname="Watchdog"']
+        fail_msg: the AlertmanagerSilencesActive inhibition is missing or no longer targets Watchdog
+        quiet: true
+
     # A non-zero exit fails the task, proving wget resolves in the image and the
     # health endpoint reports healthy.
     - name: The healthcheck passes
