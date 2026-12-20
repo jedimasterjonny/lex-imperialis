@@ -4,30 +4,35 @@ OpenTofu (`tofu`) configuration for cloud infrastructure — Cloudflare and Hetz
 in one state, so a Hetzner VM's IP can feed a Cloudflare DNS record directly.
 Currently manages the `jonnyoc.uk`, `jonnyoc.co.uk`, and `emmasedit.com`
 Cloudflare zones — one `dns-<zone>.tf` per zone, plus an `edge-<zone>.tf` per zone
-for its non-DNS config (settings and rulesets): canonical-redirect rulesets for all
-three zones, and `emmasedit.com`'s WordPress TLS, security, caching, and
-request-filtering posture — the last a WAF block on backup-file and dotfile
-scans, a WAF challenge on the login/XML-RPC, a per-IP rate limit on the login,
-and zone-level Authenticated Origin Pulls (Cloudflare's shared global Origin
-Pull CA, as defence-in-depth alongside the origin IP-range firewall). Not
+for its non-DNS config (settings and rulesets): canonical-redirect rulesets and
+TLS baseline (`tls_1_3 = "on"`, `always_use_https = "on"`, `0rtt = "off"`) across
+all three zones, plus `emmasedit.com`'s WordPress security, caching (dynamic
+bypasses and `status_code_ttl` so 3xx–5xx are never edge-cached), and
+request-filtering posture — all five Free WAF custom rules (backup/dotfile scans
+with narrowed `/.well-known/` exemptions, login POST challenge, XML-RPC challenge,
+user-enumeration block, and PHP/internal-probe block), a per-IP rate limit on the
+login, and zone-level Authenticated Origin Pulls (Cloudflare's shared global
+Origin Pull CA, as defence-in-depth alongside the origin IP-range firewall). Not
 every record or setting is managed: an origin IP with no Terraform-visible source,
 or a setting the provider reports read-only (Email Routing, Tiered Cache on Free),
 is left out and noted in the file's header.
 
-`r2-reclusiam.tf` is the one account-scoped Cloudflare resource: an R2 bucket,
-`reclusiam`, standing as the backups' second off-site copy, a last resort behind
-the NAS repos and the Hetzner storage box. It is hinted to `weur` — the storage
-box is in Finland, so the two off-site copies do not share a region. Two DSM
-Hyper Backup tasks write to it, with a hand-minted S3 credential held in the NAS
-task config — not here, where it would land in state, and not in the vault,
-which holds only the `r2_mirror` probe's read-only pair. Both provider tokens
-need Account | Workers R2 Storage — Edit to apply, Read to plan.
+`r2-reclusiam.tf` decouples the `reclusiam` Cloudflare R2 bucket from OpenTofu
+state via `removed { destroy = false }`: the live bucket — the backups' second
+off-site copy in `weur`, separate from the Finland storage box — stays untouched,
+while both Cloudflare provider tokens stay scoped to zone permissions only (no
+`Account | Workers R2 Storage`), so an OpenTofu token compromise cannot reach
+the backup bucket. Two DSM Hyper Backup tasks write to it with a hand-minted S3
+credential held in the NAS task config, and the vault holds only the `r2_mirror`
+probe's read-only pair.
 
 `firewall-rogue-trader.tf` and an `hcloud_server` data source (in
 `dns-emmasedit-com.tf`) are the Hetzner side: the data source reads rogue-trader's
 live IP to set the `emmasedit.com` apex A/AAAA — fetching at plan time the origin
-IP Cloudflare's proxy hides, so it is never committed — and its server id attaches
-rogue-trader's `vpc-firewall`, moved here from the Ansible bootstrap.
+IP Cloudflare's proxy hides, so it is never committed — while `vpc-firewall`
+enforces inbound 443 from Cloudflare's edge ranges plus an explicit outbound
+egress allowlist, attached via the `role=rogue-trader` label selector (so a
+freshly provisioned production server attaches from boot).
 
 `firebase-jonnyoc-website.tf` adds the Google side: the `jonnyoc-website` GCP
 project that serves the `jonnyoc.uk` apex from Firebase Hosting — the project
@@ -39,16 +44,19 @@ the commands). `google_project` carries `prevent_destroy` + `deletion_policy =
 "PREVENT"` so the retained project can't be torn down by accident.
 
 `infra-shared.tf` is the keyless-CI plumbing: a dedicated `jonnyoc-infra-shared`
-project holding a Workload Identity Federation pool that lets GitHub Actions
-authenticate to GCP with no service-account keys. Three CI identities in
-`jedimasterjonny/lex-imperialis` federate in — a merge's Firebase Hosting deploy
-impersonates the deploy SA in `jonnyoc-website`, a PR's `tofu plan` impersonates
-a read-only `tofu-plan` SA, and a merge's `tofu apply` impersonates a write
-`tofu-apply` SA (scoped to the two managed projects — no project create/delete or
-billing changes, which stay local operator applies). The pool/provider trust the
-whole owner; per-SA bindings pin the exact repo for `tofu-plan` and `main` only
-for `tofu-apply` and the Firebase deploy SA. `outputs.tf` exposes the
-provider resource name and the SA emails for the workflows' `auth` steps.
+project (`prevent_destroy` + `deletion_policy = "PREVENT"`) holding a Workload
+Identity Federation pool that lets GitHub Actions authenticate to GCP with no
+service-account keys. The WIF provider's `attribute_condition` pins immutable
+numeric GitHub owner and repository IDs rather than mutable names, and per-SA
+bindings pin workflow, ref, event, and environment — `tofu-plan` to
+`terraform.yml`, the Firebase Hosting deploy SA to
+`firebase-hosting-merge.yml` on `main`, and `tofu-apply` to `terraform.yml` on
+`main` push in the `Segmentum Obscurus` environment. `tofu-apply` is scoped to
+the two managed projects, with GCP Delegated Role Grants IAM conditions on its
+`projectIamAdmin` bindings allowlisting only routine workload/plan roles —
+project create/delete, billing, and privileged IAM edits stay local operator
+applies. `outputs.tf` exposes the provider resource name and the SA emails for
+the workflows' `auth` steps.
 
 State lives in a GCS bucket (`google_storage_bucket.tofu_state` in
 `infra-shared.tf` — `EUROPE-NORTH1`, versioned, UBLA + public-access-prevention),
@@ -128,7 +136,7 @@ a PR can't mutate with them), while the apply's write tokens are environment
 secrets gated to the main-only `Segmentum Obscurus` environment, so no PR can read one
 and CI never touches the vault. `make tofu-apply` still
 applies locally for the rare change CI won't: project creation, billing, the
-state bucket, or a deliberate delete/replace.
+state bucket, privileged IAM grants, or a deliberate delete/replace.
 
 The gates need `tofu` and `tflint` on PATH — provisioned in CI by
 `setup-opentofu`/`setup-tflint`, and on the workstation by the `dev` role

@@ -172,7 +172,7 @@ in the same pass or the next run authenticates with the revoked token.
 
 | Vault variable | Mint a new… | CI copy | Verify |
 | --- | --- | --- | --- |
-| `terraform_cloudflare_api_token` | Cloudflare token over jonnyoc.uk, jonnyoc.co.uk and emmasedit.com — Zone: DNS Edit, Zone Settings Edit, Single Redirect Edit, Zone WAF Edit, Cache Rules Edit, SSL and Certificates Edit, and Account: Workers R2 Storage Edit | `gh secret set CLOUDFLARE_APPLY_API_TOKEN --env 'Segmentum Obscurus'` | `make tofu-plan`, then a real apply |
+| `terraform_cloudflare_api_token` | Cloudflare token over jonnyoc.uk, jonnyoc.co.uk and emmasedit.com — zone permissions only: DNS Edit, Zone Settings Edit, Single Redirect Edit, Zone WAF Edit, Cache Rules Edit, and SSL and Certificates Edit (no Account / R2 permissions; `reclusiam` is decoupled from state) | `gh secret set CLOUDFLARE_APPLY_API_TOKEN --env 'Segmentum Obscurus'` | `make tofu-plan`, then a real apply |
 | `hcloud_token_emmas_edit` | Hetzner Read&Write token, **emmas-edit** project | `gh secret set HCLOUD_APPLY_TOKEN --env 'Segmentum Obscurus'` | `make tofu-plan` |
 | `hcloud_token` | Hetzner Read&Write token, **molecule test** project | `gh secret set MOLECULE_HCLOUD_TOKEN` | `make test-hetzner ROLE=motd` |
 
@@ -180,10 +180,11 @@ The read-only `CLOUDFLARE_PLAN_API_TOKEN` and `HCLOUD_PLAN_TOKEN` repo secrets
 have no vault copy — mint and `gh secret set` them alone. They serve every
 non-push event, not just PR plans: `workflow_dispatch` and the weekly drift check
 too. They must mirror the write tokens' scope in *read* form, because a plan
-refreshes rulesets, zone settings, DNSSEC, the R2 bucket and the Hetzner firewall
-— DNS read alone is not enough. Verify with `gh workflow run terraform.yml`, not by re-running
-an open PR: `discover` skips the plan job for any PR whose non-`.md` diff misses
-`terraform/`, and the gate still reports green.
+refreshes rulesets, zone settings, DNSSEC and the Hetzner firewall — DNS read
+alone is not enough (no R2 permissions: `reclusiam` is out of state). Verify
+with `gh workflow run terraform.yml`, not by re-running an open PR: `discover`
+skips the plan job for any PR whose non-`.md` diff misses `terraform/`, and the
+gate still reports green.
 
 The two `--env 'Segmentum Obscurus'` rows need Environments: write on the workstation PAT —
 without it `gh secret set --env` 403s on the public-key fetch it must make first.
@@ -242,7 +243,7 @@ Secrets that are not in the vault:
 
 - **Hetzner storage box SSH credential** — held by DSM Hyper Backup on the NAS; nothing in this repo reads it. Rotate in the Hetzner Console and in all three Hyper Backup tasks together — the credential is stored per task, and a missed one fails at its next weekly run (`OffsiteMirrorTaskFailed`, not the 8-day overdue warning). Losing it with the NAS costs a sub-account password reset, not the off-site copy; the `disaster-recovery.md` prerequisite is the Hetzner Console login for the storage box project, which is what buys that back.
 
-- **`/etc/offsite-mirror/id_ed25519`** (auspex) — the NAS probes' shared SSH identity, minted by the `offsite_mirror` role and trusted by the NAS account they read as. The two timers read Hyper Backup's task configuration and last results and `/proc/mdstat` and nothing else, and this is not the storage box credential — but the NAS entry carries no prefix that would confine it — `restrict` cuts forwarding, PTYs and `~/.ssh/rc`, not command execution, and a forced `command=` would have to inline both probes' payloads, which today arrive on stdin as `sh -s` — so it yields a shell as that account, and `synobackup.conf` is world-readable and holds `remote_pass`. Treat it as transitively granting the off-site credential. Rotate by deleting both halves on auspex and re-applying (the `creates:` guard mints a fresh pair), then replacing the old line in the NAS account's `authorized_keys`; DSM is not managed from here, so that half is by hand. Order does not matter much here because both probes fail closed: until the new key is trusted `nas_raid_success` and `offsite_mirror_success` read 0, raising `NasRaidProbeFailed` after 90m and `OffsiteMirrorProbeFailed` after 25h.
+- **`/etc/offsite-mirror/id_ed25519`** (auspex) — the NAS probes' shared SSH identity, minted by the `offsite_mirror` role and authorised on the `jonny` DSM account with `restrict,command="/usr/local/bin/nas-probe.sh"` (root-owned script outside `~jonny`). Both timers authenticate with `StrictHostKeyChecking=yes` against the pre-seeded `/etc/offsite-mirror/known_hosts` and send only a fixed dispatch token (`offsite` or `raid`) to `nas-probe.sh`, which outputs the filtered Hyper Backup task metadata or `/proc/mdstat` and nothing else — no interactive shell, forwarding, or arbitrary command execution. Rotate by deleting both halves on `auspex` and re-applying (the `creates:` guard mints a fresh pair), then replacing the key in `~jonny/.ssh/authorized_keys` on the NAS while preserving the `restrict,command="/usr/local/bin/nas-probe.sh"` prefix; DSM is not managed from here, so that half is by hand. Order does not matter much here because both probes fail closed: until the new key is trusted `nas_raid_success` and `offsite_mirror_success` read 0, raising `NasRaidProbeFailed` after 90m and `OffsiteMirrorProbeFailed` after 25h.
 
 - **`/etc/arbites/ssh/id_arbites`** — the reconcile timer's own SSH identity, distinct from the operator's key so either rotates alone (it cannot be vaulted: the reconciler needs it to reach the fleet). Rotation is fleet-wide, and the public half is declared, not placed by hand: add the new key to `common_ansible_authorized_keys` in `inventory/group_vars/all/authorized_keys.yml` and apply, re-seed the private half via the arbites bootstrap, then confirm a reconcile. Order matters — authorise before switching, or the first host the timer reaches refuses it. **Removing the old key is the same edit:** both declared lists are exclusive, so dropping the entry and applying strips the key from every host, with nothing to delete by hand. That cuts both ways — the old key stops working the moment the converge lands, so do not drop it until the replacement is seeded and a reconcile has been confirmed on the new one. Three first-boot seeds carry it too — `bootstrap/host.sh`, `bootstrap/rogue-trader.bu` and `bootstrap/auspex-user-data.yaml` (where it is unlabelled, so grepping for the comment misses it) — and each needs the same commit; `host.sh` is read from `main`, so the rotation has to be merged before the next rebuild. Skip them and a rebuilt host comes back trusting the retired key and unknown to the timer until a converge strips it. See the role's README.
 
