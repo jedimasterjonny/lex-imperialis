@@ -27,6 +27,11 @@
     # with. Rehearsed on a throwaway -- same server id, same IPv4, same Primary
     # IP, fresh host keys -- but never yet on rogue-trader itself.
     rogue_trader_state: started
+    # Wait for sshd on port 22 after creating a new server. Pass false on a
+    # server-only recreate when vpc-firewall already exists (it attaches from
+    # boot via role=rogue-trader with no inbound 22, and Terraform cannot add
+    # the temporary rule until the server exists).
+    rogue_trader_wait_for_ssh: true
     # The spike's size, not production's: rogue-trader is a cx33 and Hetzner no
     # longer sells the cx line. Only ever read when creating — see the lookup
     # below.
@@ -104,10 +109,10 @@
     # spec. No ssh_keys: without cloud-init nothing performs Hetzner's key
     # injection, so passing one would be inert config that reads as a way in.
     # firewalls is omitted (unmanaged here) so terraform's apply_to owns the
-    # attachment: a from-zero rebuild is firewall-less (all inbound open) until
-    # `tofu apply` runs. Merge the temporary inbound-22 rule before that apply —
-    # it attaches a firewall with no inbound 22, and the tunnel does not exist
-    # until the converge. See docs/disaster-recovery.md.
+    # attachment; tagging production with role=rogue-trader matches
+    # vpc-firewall's label selector immediately from boot if the firewall already
+    # exists, closing the unfirewalled first-boot window, while differently
+    # named spikes stay unlabelled. See docs/disaster-recovery.md.
     - name: Create or rebuild the server
       hetzner.hcloud.server:
         api_token: "{{ hcloud_token_emmas_edit }}"
@@ -115,6 +120,7 @@
         server_type: "{{ omit if rogue_trader_existing.hcloud_server_info else rogue_trader_server_type }}"
         image: "{{ rogue_trader_image_id }}"
         location: "{{ rogue_trader_location }}"
+        labels: "{{ {'role': 'rogue-trader'} if rogue_trader_name == 'rogue-trader' else omit }}"
         user_data: "{{ rogue_trader_butane.stdout }}"
         state: "{{ rogue_trader_state }}"
       register: rogue_trader_server
@@ -125,13 +131,13 @@
     # all in place by the time it does. The tunnel is not — that is the
     # converge's job — so this waits on the public address.
     #
-    # Only on the create path, which is the only one where the public address
-    # answers: a fresh server carries no cloud firewall until `tofu apply`
-    # attaches it by id. A rebuild keeps that firewall, which has no inbound 22
-    # at all, so waiting here would time out for 300 s after a perfectly good
-    # rebuild — the same false alarm the old VPN smoke test used to raise. What
-    # to do instead is in bootstrap/README.md; it is a terraform change, not a
-    # console one.
+    # Only on the create path when waiting is enabled: a rebuild keeps the live
+    # firewall, which has no inbound 22, so waiting here would time out for
+    # 300 s after a good rebuild. A production create with vpc-firewall already
+    # live attaches immediately via role=rogue-trader too — pass
+    # `-e rogue_trader_wait_for_ssh=false` on that path so the play does not
+    # hang waiting on closed port 22. See bootstrap/README.md and
+    # docs/disaster-recovery.md.
     - name: Wait for the server to come up
       ansible.builtin.wait_for:
         host: "{{ rogue_trader_server.hcloud_server.ipv4_address }}"
@@ -141,6 +147,7 @@
       # A check-mode create returns no server to wait for, and skipping this is
       # what lets --check dry-run the whole play against the live API.
       when:
+        - rogue_trader_wait_for_ssh | bool
         - not ansible_check_mode
         - not rogue_trader_existing.hcloud_server_info
       no_log: true
