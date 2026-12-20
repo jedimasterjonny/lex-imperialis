@@ -39,6 +39,14 @@ resource "cloudflare_zone_setting" "emmas_automatic_https_rewrites" {
   value      = "on"
 }
 
+# Disable TLS 1.3 0-RTT early data: non-idempotent requests (login, admin
+# POSTs) are vulnerable to replay if 0-RTT is enabled.
+resource "cloudflare_zone_setting" "emmas_0rtt" {
+  zone_id    = local.emmasedit_com_zone_id
+  setting_id = "0rtt"
+  value      = "off"
+}
+
 # --- Security ---
 
 resource "cloudflare_zone_setting" "emmas_security_level" {
@@ -146,8 +154,8 @@ resource "cloudflare_ruleset" "emmas_www_redirect" {
 
 # Three rules: cache static assets honouring the origin's immutable
 # Cache-Control, cache the HTML for two hours, and never cache admin, login,
-# or logged-in/commenter responses. The bypass rule is ordered last so it wins
-# for a logged-in user's static-asset and page requests alike.
+# REST API, authenticated, or commenter responses. The bypass rule is ordered
+# last so it wins for a logged-in user's static-asset and page requests alike.
 resource "cloudflare_ruleset" "emmas_cache" {
   zone_id = local.emmasedit_com_zone_id
   name    = "emmasedit.com WordPress cache policy"
@@ -170,12 +178,14 @@ resource "cloudflare_ruleset" "emmas_cache" {
       }
     },
     # The permalinks are the extensionless GETs with no query string; everything
-    # else stays dynamic — /wp-json/ by name, .php and the feeds/sitemaps by
-    # extension, searches and cache-busters by the query test. The TTL has to be
-    # an override because the origin sends no Cache-Control on HTML: WordPress
-    # core sends none for anonymous pages by design, and Jetpack Boost's page
-    # cache is an origin cache that marks its hits with X-Jetpack-Boost-Cache and
-    # nothing else. Two hours is the Free plan's minimum edge TTL. browser_ttl
+    # else stays dynamic — /wp-json and /wp-json/ by name, .php and the
+    # feeds/sitemaps by extension, searches and cache-busters by the query test.
+    # The TTL has to be an override because the origin sends no Cache-Control on
+    # HTML: WordPress core sends none for anonymous pages by design, and Jetpack
+    # Boost's page cache is an origin cache that marks its hits with
+    # X-Jetpack-Boost-Cache and nothing else. Two hours is the Free plan's
+    # minimum edge TTL; status_code_ttl sets 3xx-5xx to -1 (no-store) so
+    # redirects, 404s, and transient errors are never edge-cached. browser_ttl
     # stays respect_origin so browsers get no header and revalidate every visit.
     # Invalidation is the Cloudflare WordPress plugin's "Auto Purge Content On
     # Update", installed by hand on rogue-trader with a purge-only token
@@ -185,19 +195,31 @@ resource "cloudflare_ruleset" "emmas_cache" {
     {
       ref         = "cache_html"
       description = "Edge-cache permalink HTML for two hours; the plugin purges on edit"
-      expression  = "http.request.method eq \"GET\" and http.request.uri.query eq \"\" and http.request.uri.path.extension eq \"\" and not starts_with(http.request.uri.path, \"/wp-json/\")"
+      expression  = "http.request.method eq \"GET\" and http.request.uri.query eq \"\" and http.request.uri.path.extension eq \"\" and http.request.uri.path ne \"/wp-json\" and not starts_with(http.request.uri.path, \"/wp-json/\")"
       action      = "set_cache_settings"
       enabled     = true
       action_parameters = {
-        cache       = true
-        edge_ttl    = { mode = "override_origin", default = 7200 }
+        cache = true
+        edge_ttl = {
+          mode    = "override_origin"
+          default = 7200
+          status_code_ttl = [
+            {
+              status_code_range = {
+                from = 300
+                to   = 599
+              }
+              value = -1
+            },
+          ]
+        }
         browser_ttl = { mode = "respect_origin" }
       }
     },
     {
       ref         = "bypass_wp_dynamic"
-      description = "Never cache wp-admin, login, or logged-in/commenter responses"
-      expression  = "http.request.uri.path eq \"/wp-admin\" or starts_with(http.request.uri.path, \"/wp-admin/\") or http.request.uri.path eq \"/wp-login.php\" or starts_with(http.request.uri.path, \"/wp-login.php/\") or http.cookie contains \"wordpress_logged_in\" or http.cookie contains \"comment_author\" or http.cookie contains \"wp-postpass\""
+      description = "Never cache wp-admin, login, REST API, authenticated, or commenter responses"
+      expression  = "http.request.uri.path eq \"/wp-admin\" or starts_with(http.request.uri.path, \"/wp-admin/\") or http.request.uri.path eq \"/wp-login.php\" or starts_with(http.request.uri.path, \"/wp-login.php/\") or http.request.uri.path eq \"/wp-json\" or starts_with(http.request.uri.path, \"/wp-json/\") or any(http.request.headers[\"authorization\"][*] ne \"\") or http.cookie contains \"wordpress_logged_in\" or http.cookie contains \"wordpress_sec_\" or http.cookie contains \"comment_author\" or http.cookie contains \"wp-postpass\" or http.cookie contains \"PHPSESSID\""
       action      = "set_cache_settings"
       enabled     = true
       action_parameters = {
@@ -209,12 +231,13 @@ resource "cloudflare_ruleset" "emmas_cache" {
 
 # --- WAF custom rules ---
 
-# Drop backup-file scans, then challenge the WordPress login POST and XML-RPC,
-# all at the edge before the origin. The login GET and front-end stay clean, so
-# only credential submission and the XML-RPC machine endpoint are gated. Free
-# allows five custom rules; three are used. The name outlives its accuracy on
-# purpose: the provider replaces the whole ruleset on a rename, and a replace
-# drops every rule here for the gap between destroy and create.
+# Drop backup-file and dotfile scans, challenge WordPress login POSTs and
+# XML-RPC, block anonymous user enumeration, and drop PHP/internal WordPress
+# probes — all at the edge before the origin. The login GET and front-end stay
+# clean, so only credential submission and the XML-RPC machine endpoint are
+# gated. Free allows five custom rules; all five are used. The name outlives its
+# accuracy on purpose: the provider replaces the whole ruleset on a rename, and
+# a replace drops every rule here for the gap between destroy and create.
 resource "cloudflare_ruleset" "emmas_waf" {
   zone_id = local.emmasedit_com_zone_id
   name    = "emmasedit.com WordPress login protection"
@@ -232,19 +255,19 @@ resource "cloudflare_ruleset" "emmas_waf" {
     #
     # path.extension is the LAST extension, so /x.tar.gz matches on "gz" and
     # /x.sql.bz2 on "bz2"; the dotfile clause takes extensionless and nested
-    # dotfile probes (/.env, /.git/config, /wp-content/.htaccess). /.well-known/
-    # stays exempt: it is the RFC 8615 namespace, and although caddy issues this
-    # zone's certificate over DNS-01 (every challenge in its journal is dns-01),
-    # a block here would fail an HTTP-01 fallback or a future security.txt
-    # silently. Evidence for the list, from the origin journals since 2026-08-03:
-    # nothing matching either clause has ever returned 2xx, and the only non-404s
-    # are WordPress canonical 301s on the probe paths themselves. zip is an
-    # allowed WordPress upload type, so a media-library archive would be blocked
-    # too; none has ever been served.
+    # dotfile probes (/.env, /.git/config, /wp-content/.htaccess). The
+    # /.well-known/ exemption is narrowed to ACME HTTP-01 challenges and
+    # security.txt only, and any `..` segment inside a dotfile path is blocked
+    # even if edge URL normalisation were ever toggled off. Evidence for the
+    # list, from the origin journals since 2026-08-03: nothing matching either
+    # clause has ever returned 2xx, and the only non-404s are WordPress
+    # canonical 301s on the probe paths themselves. zip is an allowed WordPress
+    # upload type, so a media-library archive would be blocked too; none has
+    # ever been served.
     {
       ref         = "block_backup_and_dotfile_probes"
-      description = "Block archive, backup-copy, and dotfile probing; /.well-known/ exempt"
-      expression  = "http.request.uri.path.extension in {\"7z\" \"bz2\" \"gz\" \"rar\" \"sql\" \"tar\" \"tgz\" \"xz\" \"zip\" \"zst\" \"bak\" \"backup\" \"old\"} or (http.request.uri.path contains \"/.\" and not starts_with(http.request.uri.path, \"/.well-known/\"))"
+      description = "Block archive, backup-copy, and dotfile probing; ACME HTTP-01 and security.txt exempt"
+      expression  = "http.request.uri.path.extension in {\"7z\" \"bz2\" \"gz\" \"rar\" \"sql\" \"tar\" \"tgz\" \"xz\" \"zip\" \"zst\" \"bak\" \"backup\" \"old\"} or (http.request.uri.path contains \"/.\" and (http.request.uri.path contains \"..\" or not (starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") or http.request.uri.path eq \"/.well-known/security.txt\")))"
       action      = "block"
       enabled     = true
     },
@@ -265,6 +288,27 @@ resource "cloudflare_ruleset" "emmas_waf" {
       description = "Managed-challenge xmlrpc.php, excluding Jetpack/WP.com (AS2635)"
       expression  = "(http.request.uri.path eq \"/xmlrpc.php\" or starts_with(http.request.uri.path, \"/xmlrpc.php/\")) and not (http.request.uri.path eq \"/xmlrpc.php\" and http.request.uri.query contains \"for=jetpack\" and ip.src.asnum eq 2635)"
       action      = "managed_challenge"
+      enabled     = true
+    },
+    # Block anonymous WordPress user enumeration (author query, REST users
+    # endpoint, and users sitemaps) while letting logged-in admin sessions and
+    # Jetpack/WP.com (AS2635, matching challenge_xmlrpc above) use the REST
+    # users endpoint normally; origin wordpress-hardening.php remains the
+    # authoritative auth check. Uses Free-plan operators only.
+    {
+      ref         = "block_wp_user_enum"
+      description = "Block anonymous WordPress author and REST user enumeration"
+      expression  = "((lower(http.request.uri.query) contains \"author=\" or lower(http.request.uri.path) eq \"/wp-json/wp/v2/users\" or starts_with(lower(http.request.uri.path), \"/wp-json/wp/v2/users/\") or lower(http.request.uri.query) contains \"rest_route=/wp/v2/users\" or lower(http.request.uri.query) contains \"rest_route=%2fwp%2fv2%2fusers\") and not http.cookie contains \"wordpress_logged_in\" and ip.src.asnum ne 2635) or starts_with(lower(http.request.uri.path), \"/wp-sitemap-users-\")"
+      action      = "block"
+      enabled     = true
+    },
+    # Mirror origin Caddy's @no_exec_php, @internal_files, and @version_files
+    # hot probe paths at the edge so bot scans drop before hitting rogue-trader.
+    {
+      ref         = "block_wp_php_and_internal_probes"
+      description = "Block PHP probes under uploads/includes/cache and WordPress internal/config paths"
+      expression  = "(http.request.uri.path.extension in {\"php\" \"php5\" \"php7\" \"php8\" \"phtml\" \"phar\"} and (starts_with(lower(http.request.uri.path), \"/wp-content/uploads/\") or starts_with(lower(http.request.uri.path), \"/wp-content/cache/\") or starts_with(lower(http.request.uri.path), \"/wp-content/boost-cache/\") or starts_with(lower(http.request.uri.path), \"/wp-content/upgrade/\") or starts_with(lower(http.request.uri.path), \"/wp-includes/\"))) or lower(http.request.uri.path) in {\"/wp-config.php\" \"/wp-config-sample.php\" \"/readme.html\" \"/license.txt\" \"/wp-cron.php\" \"/wp-admin/install.php\" \"/wp-admin/setup-config.php\" \"/wp-content/debug.log\" \"/wp-load.php\" \"/wp-settings.php\" \"/wp-trackback.php\" \"/wp-signup.php\" \"/wp-activate.php\"}"
+      action      = "block"
       enabled     = true
     },
   ]

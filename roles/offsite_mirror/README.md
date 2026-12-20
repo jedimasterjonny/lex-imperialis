@@ -7,9 +7,9 @@ stops copying a folder still finishes, still reports success and still mails
 nothing: `rogue-trader-home-backup` was out of the `home-backup` task for five
 weeks and every run in that window was green.
 
-Both probes share the role's unprivileged SSH identity and pinned `known_hosts`
-against `administratum`, so `/proc/mdstat` monitoring needs no second key or
-DSM setup.
+Both probes share the role's unprivileged SSH identity, pre-seeded
+`known_hosts` and NAS-side forced-command probe (`files/nas-probe.sh`) against
+`administratum`, so `/proc/mdstat` monitoring needs no second key or DSM setup.
 
 ## Hyper Backup probe
 
@@ -45,8 +45,8 @@ alone carries the failure — the rules keep evaluating known-old data while
 ## NAS RAID probe
 
 Hourly (`nas-raid.timer` → `nas-raid.sh`, non-persistent at `:23`), one SSH
-connection reads `/proc/mdstat` (`cat /proc/mdstat`) and publishes to
-`nas-raid.prom`:
+connection invokes the forced command with the `raid` token (reading
+`/proc/mdstat`) and publishes to `nas-raid.prom`:
 
 - `nas_raid_array_expected{array}` — declared expected arrays, from
   `offsite_mirror_raid_arrays`, so `NasRaidDegraded` catches a vanished array.
@@ -79,22 +79,42 @@ set the cadences the alert windows are sized against.
 ## The operator step this role cannot do
 
 The NAS is not in the inventory and nothing in this repo may configure it, so
-installing the shared public key is a manual step. Until it is done every run
-fails, and the only signals are `ScheduledJobMetricMissing` (from the first
-hour, until a run writes the outcome metric) and then `NasRaidProbeFailed` /
-`OffsiteMirrorProbeFailed`.
+installing the forced-command script and public key, and seeding `known_hosts`,
+are manual steps. Until they are done every run fails, and the only signals are
+`ScheduledJobMetricMissing` (from the first hour, until a run writes the
+outcome metric) and then `NasRaidProbeFailed` / `OffsiteMirrorProbeFailed`.
 
-On `auspex`, after the first apply:
+On `auspex`, after the first apply, print the probe's public key and pre-seed
+`known_hosts` (verify the scanned fingerprint against DSM before trusting it):
 
 ```console
 sudo cat /etc/offsite-mirror/id_ed25519.pub
+sudo sh -c 'ssh-keyscan -H administratum > /etc/offsite-mirror/known_hosts'
 ```
 
-In DSM, add that line to the `jonny` account's `~/.ssh/authorized_keys` on the
-NAS, with `~/.ssh` at `0700` and `authorized_keys` at `0600` — DSM's sshd
-refuses a looser mode silently. The account needs nothing else: both Hyper
-Backup files and `/proc/mdstat` are world-readable, so neither probe needs sudo,
-share access or a shell beyond running `sh -s`.
+On `administratum` (DSM):
+
+1. Install `roles/offsite_mirror/files/nas-probe.sh` at
+   `/usr/local/bin/nas-probe.sh`, owned by `root:root` with mode `0755`. Placing
+   it in a `root`-owned directory outside the login account's home prevents the
+   account from replacing the script and survives DSM 7 updates.
+2. Add the public key from `auspex` to the `jonny` account's
+   `~/.ssh/authorized_keys` (matching `offsite_mirror_nas_user`), with `~/.ssh`
+   at `0700`, `authorized_keys` at `0600`, and home-directory permissions/ACLs
+   tightened for DSM's `StrictModes` — DSM's sshd refuses looser modes silently.
+   Prefix the key with the forced-command restriction:
+
+   ```text
+   restrict,command="/usr/local/bin/nas-probe.sh" ssh-ed25519 AAAA... offsite-mirror@auspex
+   ```
+
+DSM's `sshd` permits SSH only for `administrators` and sets non-admin login
+shells to `/sbin/nologin` (which aborts OpenSSH's `command="..."` dispatch), so
+reusing `jonny` avoids adding a second `administrators` account while the
+forced command confines this key. `nas-probe.sh` dispatches strictly on
+`SSH_ORIGINAL_COMMAND` (`offsite` or `raid`) and exits non-zero with no output
+for any other command, so a compromised `auspex` key cannot open a shell or
+read `[repo_N]` credentials from `synobackup.conf`.
 
 Verify from `auspex`:
 
@@ -108,10 +128,11 @@ sudo grep -E '^(offsite_mirror|nas_raid)_success' \
 `1` on both means the reads worked; the payload files beside them then name
 every task, folder and mdraid array.
 
-`StrictHostKeyChecking=accept-new` against a role-owned `known_hosts`, so the
-first connection pins the NAS's key and a later change is refused rather than
-followed. Re-pin by deleting `/etc/offsite-mirror/known_hosts`; the role
-recreates it empty and the next run fills it.
+`StrictHostKeyChecking=yes` (controlled by
+`offsite_mirror_strict_host_key_checking`) verifies the NAS against the
+pre-seeded `/etc/offsite-mirror/known_hosts` on every connection — unpinned or
+changed host keys are refused rather than trusted on first use. Re-pin after a
+legitimate DSM host-key rotation by re-running the `ssh-keyscan` command above.
 
 ## Why not the manifest cache
 
@@ -127,22 +148,25 @@ The configured folder set loses little: the five-week gap this role exists for
 was a folder missing from the task's configuration, which this still sees, and a
 configured folder that fails to copy fails the run, which the last result reports.
 
-The configuration also holds every target's credentials. `awk` on the NAS passes
-on only `name` and `backup_folders` from `[task_N]` sections, so nothing from a
-target's section reaches `auspex`; the role's molecule scenario asserts it does
-not reach the payload.
+The configuration also holds every target's credentials. `files/nas-probe.sh`
+runs `awk` on the NAS under the forced command and passes on only `name` and
+`backup_folders` from `[task_N]` sections, so nothing from a target's section
+reaches `auspex`; the role's molecule scenario asserts both that target secrets
+do not reach the payload and that `nas-probe.sh` rejects any command other than
+`offsite` or `raid`.
 
 ## Variables
 
 `defaults/main.yml`: `offsite_mirror_nas_user`, `offsite_mirror_nas_host`,
 `offsite_mirror_tasks`, `offsite_mirror_raid_arrays`,
 `offsite_mirror_raid_expected_active`, `offsite_mirror_ssh_key`,
-`offsite_mirror_known_hosts`, `offsite_mirror_textfile_dir`,
-`offsite_mirror_oncalendar`, `offsite_mirror_raid_oncalendar`,
-`offsite_mirror_script`, `offsite_mirror_metric_script`,
-`offsite_mirror_raid_script`, `offsite_mirror_raid_metric_script`.
-`vars/main.yml` holds DSM's own paths (the two Hyper Backup files and
-`/proc/mdstat`).
+`offsite_mirror_known_hosts`, `offsite_mirror_strict_host_key_checking`,
+`offsite_mirror_textfile_dir`, `offsite_mirror_oncalendar`,
+`offsite_mirror_raid_oncalendar`, `offsite_mirror_script`,
+`offsite_mirror_metric_script`, `offsite_mirror_raid_script`,
+`offsite_mirror_raid_metric_script`. DSM's own paths (the two Hyper Backup
+files and `/proc/mdstat`) live inside `files/nas-probe.sh` on the NAS rather
+than being passed over SSH.
 
 `offsite_mirror_tasks` and `offsite_mirror_raid_arrays` are empty by default and
 rejected at converge: both are declarations the alert rules measure the NAS

@@ -220,9 +220,10 @@ with every run green and every notification clean —
 `rogue-trader-home-backup` was absent from the `home-backup` task for five weeks
 that way, and nothing on either side noticed. The covered set is observable only
 in each task's Hyper Backup configuration, which the `offsite_mirror` role on
-`auspex` reads daily over SSH as an unprivileged account, beside each task's last
-result, and republishes as node_exporter textfile metrics: what each task is
-configured to copy, when it last succeeded, and how long it took.
+`auspex` reads daily over SSH using a key confined by a forced command
+(`nas-probe.sh`), beside each task's last result, and republishes as
+node_exporter textfile metrics: what each task is configured to copy, when it
+last succeeded, and how long it took.
 
 `playbooks/auspex.yml` declares what each task must cover, so
 `OffsiteMirrorCoverageMissing` fires on a repo that is declared and absent from
@@ -242,9 +243,11 @@ Role mechanics: [`roles/offsite_mirror/README.md`](../roles/offsite_mirror/READM
 A second off-site layer answers the one thing port-wander cannot: both the NAS
 and the storage box failing together, or losing the Hetzner account/route. Two
 DSM Hyper Backup tasks write the restic repos to the
-Cloudflare R2 bucket `reclusiam`, provisioned in
-[`terraform/r2-reclusiam.tf`](../terraform/r2-reclusiam.tf) and hinted to
-Western Europe — port-wander is in Finland, so a regional loss cannot take both.
+Cloudflare R2 bucket `reclusiam`, hinted to Western Europe — port-wander is in
+Finland, so a regional loss cannot take both. The bucket is decoupled from
+OpenTofu state ([`terraform/r2-reclusiam.tf`](../terraform/r2-reclusiam.tf)
+holds a `removed` block) so Terraform's Cloudflare tokens need zone permissions
+only and cannot touch the backup bucket.
 `podman-backup-r2` copies the two `/astropath/*-podman-backup` repos (`solar`,
 `auspex`) and the whole `/xenos` share on Wednesday 06:00; `home-backup-r2`
 copies the two `/astropath/*-home-backup` repos (`solar`, `scholam`) and the

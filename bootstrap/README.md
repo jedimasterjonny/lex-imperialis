@@ -56,10 +56,12 @@ of the server. `roles/wireguard_client` places the tunnel key over SSH during
 the converge instead.
 
 On the create path the play ends where sshd answers on the public address, with
-the box holding its name, the `ansible` account and sudo, and nothing else.
-Against a server that already exists it does not wait at all. `server_type` is
-passed only when creating — the module resizes on any difference, and this
-play's default is smaller than production.
+the box holding its name, the `ansible` account and sudo, and nothing else (pass
+`-e rogue_trader_wait_for_ssh=false` on a server-only recreate when
+`vpc-firewall` already exists, since `role=rogue-trader` attaches it from boot
+with no inbound 22). Against a server that already exists it does not wait at
+all. `server_type` is passed only when creating — the module resizes on any
+difference, and this play's default is smaller than production.
 
 ### The OS move — rebuilding in place
 
@@ -99,10 +101,11 @@ production's repos on the shared astropath export. Converging one needs at least
 its own `common_hostname`, its own WireGuard identity and its own exporter bind
 addresses.
 
-A spike also gets **no cloud firewall** — `firewall-rogue-trader.tf` attaches to
-rogue-trader by id — so it is a public box with everything open, running caddy
-and WordPress once converged. Delete it when done: `hcloud server delete
-rogue-trader-spike`.
+A differently named spike also gets **no cloud firewall** — production
+`rogue-trader` is tagged `role=rogue-trader` to match `firewall-rogue-trader.tf`'s
+`label_selector`, whereas a spike is left unlabelled — so it is a public box
+with everything open, running caddy and WordPress once converged. Delete it when
+done: `hcloud server delete rogue-trader-spike`.
 
 ## auspex-user-data.yaml
 

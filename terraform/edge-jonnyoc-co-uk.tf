@@ -38,7 +38,9 @@ resource "cloudflare_ruleset" "couk_redirect" {
 # Both apex and www are proxied redirect endpoints here, so these apply to the
 # whole zone's edge. ssl=strict is a safe default even though the placeholder
 # origin is never contacted; min_tls_version=1.2 stops a TLS 1.0/1.1 client
-# reaching the redirect, matching emmasedit.com.
+# reaching the redirect, tls_1_3 and always_use_https enforce modern HTTPS, and
+# 0rtt = "off" disables TLS 1.3 early data, matching emmasedit.com and
+# jonnyoc.uk.
 
 resource "cloudflare_zone_setting" "couk_ssl" {
   zone_id    = local.jonnyoc_co_uk_zone_id
@@ -50,6 +52,26 @@ resource "cloudflare_zone_setting" "couk_min_tls_version" {
   zone_id    = local.jonnyoc_co_uk_zone_id
   setting_id = "min_tls_version"
   value      = "1.2"
+}
+
+resource "cloudflare_zone_setting" "couk_tls_1_3" {
+  zone_id    = local.jonnyoc_co_uk_zone_id
+  setting_id = "tls_1_3"
+  value      = "on"
+}
+
+resource "cloudflare_zone_setting" "couk_always_use_https" {
+  zone_id    = local.jonnyoc_co_uk_zone_id
+  setting_id = "always_use_https"
+  value      = "on"
+}
+
+# Disable TLS 1.3 0-RTT early data to avoid replay risk; matches emmasedit.com
+# and jonnyoc.uk.
+resource "cloudflare_zone_setting" "couk_0rtt" {
+  zone_id    = local.jonnyoc_co_uk_zone_id
+  setting_id = "0rtt"
+  value      = "off"
 }
 
 # --- Security headers ---

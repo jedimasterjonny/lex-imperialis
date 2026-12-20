@@ -13,42 +13,27 @@ set -euo pipefail
 
 dir="{{ offsite_mirror_textfile_dir }}"
 
-# Hyper Backup's own two files, both world-readable and rewritten by the package
-# itself: the task configuration and each task's last result. Not the manifest
-# cache under @tmp — that was only refreshed by whatever asked DSM to fetch it,
-# which was Active Insight's agent, and it froze the day that was uninstalled.
+# One connection invoking the NAS's forced-command probe (files/nas-probe.sh,
+# bound via authorized_keys `restrict,command=...`) with the fixed token
+# `offsite`. On the NAS it reads Hyper Backup's two world-readable files — the
+# task configuration and each task's last result (not the @tmp manifest cache,
+# which froze once Active Insight was uninstalled) — and filters strictly to
+# [task_N] keys so target credentials under [repo_N] never leave the NAS.
 #
-# One connection for both. The configuration also holds every target's
-# credentials, so awk on the NAS lets only the named keys of [task_N] sections
-# leave it: nothing from a target's section is ever read into this script.
+# Host-key verification is strict against the operator-seeded known_hosts (no
+# TOFU) and all SSH forwarding is disabled defensively on the client side too.
 raw="$(ssh -F none \
     -i "{{ offsite_mirror_ssh_key }}" \
     -o BatchMode=yes \
     -o ConnectTimeout=10 \
-    -o StrictHostKeyChecking=accept-new \
+    -o ClearAllForwardings=yes \
+    -o ForwardAgent=no \
+    -o ForwardX11=no \
+    -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking="{{ offsite_mirror_strict_host_key_checking }}" \
     -o UserKnownHostsFile="{{ offsite_mirror_known_hosts }}" \
     "{{ offsite_mirror_nas_user }}@{{ offsite_mirror_nas_host }}" \
-    sh -s -- "{{ offsite_mirror_hb_config }}" "{{ offsite_mirror_hb_last_result }}" <<'REMOTE'
-# <file>|<section>|<key>|<value>, one line per wanted key of a [task_N] section.
-pick() {
-    awk -v tag="$1" -v keys="$2" '
-        /^\[/ { sec = substr($0, 2, index($0, "]") - 2); next }
-        sec ~ /^task_[0-9]+$/ {
-            i = index($0, "=")
-            if (i > 1 && substr($0, 1, i - 1) ~ keys)
-                print tag "|" sec "|" substr($0, 1, i - 1) "|" substr($0, i + 1)
-        }' "$3" 2>/dev/null
-}
-pick conf '^(name|backup_folders)$' "$1"
-pick last '^(result|error_code|last_backup_success_time|start_time|end_time)$' "$2"
-# Always zero. A file that is absent or unreadable is a gap in coverage the
-# metrics express; reserving a non-zero exit for ssh's own failures is what keeps
-# "the probe cannot reach the NAS" apart from "a task cannot be verified".
-# Read-only throughout: nothing is installed on the NAS, which this repo does not
-# manage.
-exit 0
-REMOTE
-)"
+    offsite </dev/null)"
 
 {% raw %}
 # Keyed "<file>|<section>|<key>". INI strings arrive quoted; numbers and the JSON

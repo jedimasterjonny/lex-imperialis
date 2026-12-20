@@ -1,7 +1,0 @@
----
-# DSM's own paths on the NAS, not tunables. Both are Hyper Backup's, rewritten by
-# the package itself and world-readable: the task configuration and each task's
-# last result.
-offsite_mirror_hb_config: /usr/syno/etc/packages/HyperBackup/synobackup.conf
-offsite_mirror_hb_last_result: /volume1/@appdata/HyperBackup/last_result/backup.last
-offsite_mirror_mdstat_path: /proc/mdstat

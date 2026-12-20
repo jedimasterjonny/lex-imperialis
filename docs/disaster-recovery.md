@@ -271,16 +271,23 @@ throwaway, never on this server.** So step 7 is mandatory, not optional, and ste
 
    From zero — no server at all — drop `rogue_trader_state` and pass a
    `rogue_trader_server_type` matching what the box should be; the default is
-   the spike's size.
+   the spike's size. `bootstrap/rogue-trader.yml` tags production creates with
+   `role=rogue-trader`, which immediately matches `vpc-firewall`'s label
+   selector from boot if the firewall already exists — pass
+   `-e rogue_trader_wait_for_ssh=false` on a server-only recreate so the play
+   does not hang 300 s waiting on closed port 22 (terraform cannot add the
+   temporary inbound-22 rule beforehand because `data.hcloud_server.rogue_trader`
+   needs a server to exist first).
 
-   Then merge the temporary inbound-22 rule the preamble deferred — it is
-   plannable now that a server exists — and let CI apply it *before* you run
-   `make tofu-apply`. Without it the firewall attaches with no inbound 22 and
-   steps 4 and 5 cannot reach the box: the tunnel does not exist until step 5,
-   and rescue mode is on the same closed port. Then `make tofu-apply`: it
-   attaches the firewall, and from zero it also re-points the A/AAAA records at
-   the new IP. That runs locally, so it needs `tofu`, `gcloud`, a current
-   `gcloud auth application-default login` and a prior `make tofu-init`; see
+   Once step 3 has created the server, merge the temporary inbound-22 rule the
+   preamble deferred and let CI apply it (or apply it locally with
+   `make tofu-apply` where the firewall does not exist yet either, before
+   steps 4 and 5). Without it the firewall carries no inbound 22 and steps 4
+   and 5 cannot reach the box: the tunnel does not exist until step 5, and
+   rescue mode is on the same closed port. Running `make tofu-apply` locally
+   also creates `vpc-firewall` if absent and re-points the A/AAAA records at
+   the new IP; it needs `tofu`, `gcloud`, a current
+   `gcloud auth application-default login` and a prior `make tofu-init` — see
    [`terraform/README.md`](../terraform/README.md).
 4. The play does not wait on this path. The rehearsal came back up on its own —
    `hcloud server poweron rogue-trader` if this one does not. Then drop the
@@ -531,18 +538,23 @@ reports green while the whole container store lands on the SD card. Confirm with
    ssh-keyscan -H auspex >>/etc/arbites/ssh/known_hosts
    ```
 
-5. Re-authorise the off-site coverage and NAS RAID probes. Their shared key
-   lives on the SD card, not the NVMe, so the reflash destroyed it and the play
-   minted a fresh pair while the NAS still authorises the old public half. Until
-   the new one is installed both NAS probes stay down (`NasRaidProbeFailed`
-   after 90m, `OffsiteMirrorProbeFailed` after 25h):
+5. Re-authorise the off-site coverage and NAS RAID probes and pre-seed the NAS
+   host key. Their shared key and `known_hosts` live on the SD card, not the
+   NVMe, so the reflash wiped both: the play minted a fresh pair while the NAS
+   still authorises the old public half, and left `/etc/offsite-mirror/known_hosts`
+   empty — which `StrictHostKeyChecking=yes` refuses. Until both halves are in
+   place both NAS probes stay down (`NasRaidProbeFailed` after 90m,
+   `OffsiteMirrorProbeFailed` after 25h):
 
    ```bash
+   # on auspex
    sudo cat /etc/offsite-mirror/id_ed25519.pub
+   sudo sh -c 'ssh-keyscan -H administratum >/etc/offsite-mirror/known_hosts'
    ```
 
-   Paste that into the `jonny` account's `authorized_keys` on the NAS — nothing
-   in this repo may configure DSM. See
+   Replace the key in the `jonny` account's `~/.ssh/authorized_keys` on the
+   NAS, preserving the `restrict,command="/usr/local/bin/nas-probe.sh"` prefix
+   — nothing in this repo may configure DSM. See
    [`roles/offsite_mirror/README.md`](../roles/offsite_mirror/README.md).
 
 6. After a lost NVMe only, restore the podman volumes the way solar's are,
@@ -622,11 +634,18 @@ hidden: `scriptorum` 30-day WORM lock / 30 daily, 4 weekly, 3 monthly;
 those are DSM-side config and live in no repo backup. Those mounts are what the
 arr stack and the backups run on.
 
-The off-site coverage and NAS RAID probes on `auspex` break too: re-add their
-shared public key (`/etc/offsite-mirror/id_ed25519.pub`) to the `jonny`
-account's `authorized_keys` on the rebuilt NAS, and `rm /etc/offsite-mirror/known_hosts`
-on auspex — the role creates that pin once with `force: false` and will not
-re-pin the new host key on its own.
+The off-site coverage and NAS RAID probes on `auspex` break too: copy
+`roles/offsite_mirror/files/nas-probe.sh` to `/usr/local/bin/nas-probe.sh`
+(`root:root`, `0755`) on the rebuilt NAS, and add the probes' shared public key
+(`/etc/offsite-mirror/id_ed25519.pub`) to `~jonny/.ssh/authorized_keys` with
+the `restrict,command="/usr/local/bin/nas-probe.sh"` prefix. Then re-seed
+`/etc/offsite-mirror/known_hosts` on `auspex` — both probes enforce
+`StrictHostKeyChecking=yes` and refuse either a mismatch or an empty file:
+
+```bash
+# on auspex
+sudo sh -c 'ssh-keyscan -H administratum >/etc/offsite-mirror/known_hosts'
+```
 
 The `*-podman-backup` and `*-home-backup` restic repos and the `/scriptorum/photos`
 library are also mirrored off-site to a Hetzner storage box by three Synology Hyper
