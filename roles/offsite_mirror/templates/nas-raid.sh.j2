@@ -7,21 +7,23 @@ set -euo pipefail
 
 dir="{{ offsite_mirror_textfile_dir }}"
 
-# Reuses offsite_mirror's authorised SSH identity and pinned known_hosts so the
-# NAS needs no second key or DSM change. Read-only: cat /proc/mdstat and exit.
-# Any SSH or read failure aborts under set -e before the payload is touched, so
-# the previous snapshot stands while NasRaidProbeFailed reports the outage.
+# Reuses offsite_mirror's authorised SSH identity, pre-seeded known_hosts and
+# NAS-side forced command (files/nas-probe.sh) with the fixed token `raid`,
+# which reads /proc/mdstat and exits. Any SSH or read failure aborts under
+# set -e before the payload is touched, so the previous snapshot stands while
+# NasRaidProbeFailed reports the outage.
 raw="$(ssh -F none \
     -i "{{ offsite_mirror_ssh_key }}" \
     -o BatchMode=yes \
     -o ConnectTimeout=10 \
-    -o StrictHostKeyChecking=accept-new \
+    -o ClearAllForwardings=yes \
+    -o ForwardAgent=no \
+    -o ForwardX11=no \
+    -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking="{{ offsite_mirror_strict_host_key_checking }}" \
     -o UserKnownHostsFile="{{ offsite_mirror_known_hosts }}" \
     "{{ offsite_mirror_nas_user }}@{{ offsite_mirror_nas_host }}" \
-    sh -s -- "{{ offsite_mirror_mdstat_path }}" <<'REMOTE'
-cat "$1"
-REMOTE
-)"
+    raid </dev/null)"
 
 {% raw %}
 # Guard against an empty or garbled SSH answer succeeding with exit 0: Linux's

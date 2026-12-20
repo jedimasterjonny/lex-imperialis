@@ -26,6 +26,14 @@
       integer active disk counts (README)
     quiet: true
 
+- name: Host-key checking mode is valid
+  ansible.builtin.assert:
+    that:
+      - offsite_mirror_strict_host_key_checking is string
+      - offsite_mirror_strict_host_key_checking in ['yes', 'accept-new']
+    fail_msg: offsite_mirror_strict_host_key_checking must be the string 'yes' or 'accept-new' (quote 'yes' in YAML)
+    quiet: true
+
 - name: Install the SSH client
   ansible.builtin.package:
     name: openssh-client
@@ -52,8 +60,8 @@
     creates: "{{ offsite_mirror_ssh_key }}"
   become: true
 
-# force: false so this creates the file once and never rewrites it — the script
-# fills it on its first connection and must keep what it pinned.
+# force: false so this creates the file once and preserves the operator-seeded
+# host-key pin across converges.
 - name: Create the probe's known_hosts
   ansible.builtin.copy:
     content: ""

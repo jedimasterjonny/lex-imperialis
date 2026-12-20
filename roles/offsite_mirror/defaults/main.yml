@@ -1,7 +1,10 @@
 ---
-# The NAS account the probe reads Hyper Backup's task configuration and last
-# results as. Both files are world-readable, so an unprivileged account with no
-# sudo and no share access is the whole authorisation this needs.
+# The DSM account the probe connects as, with its key confined in
+# ~jonny/.ssh/authorized_keys via `restrict,command="/usr/local/bin/nas-probe.sh"`
+# to the two fixed read-only tokens (`offsite` and `raid`). DSM's sshd restricts
+# SSH to `administrators` and sets non-admin shells to /sbin/nologin (which
+# aborts OpenSSH forced commands), so reusing `jonny` avoids creating a second
+# admin account while keeping the probe key confined.
 offsite_mirror_nas_user: jonny
 
 # The NAS, by the name that resolves on the LAN — the one auspex's tcp_connect
@@ -22,9 +25,16 @@ offsite_mirror_tasks: []
 # OffsiteMirrorProbeFailed is what says so. See the README.
 offsite_mirror_ssh_key: /etc/offsite-mirror/id_ed25519
 
-# known_hosts the probe pins the NAS to: created empty and filled on the first
-# connection, so a later host-key change is refused rather than followed.
+# known_hosts the probe pins the NAS to. Created empty with force: false and
+# seeded once by the operator via ssh-keyscan (README), so StrictHostKeyChecking
+# verifies the host key from the very first connection rather than trusting on
+# first use.
 offsite_mirror_known_hosts: /etc/offsite-mirror/known_hosts
+
+# Strict host-key checking against offsite_mirror_known_hosts. Default "yes"
+# refuses unpinned or changed host keys (no TOFU accept-new); the operator seeds
+# offsite_mirror_known_hosts once via ssh-keyscan (README).
+offsite_mirror_strict_host_key_checking: "yes"
 
 # node_exporter textfile-collector directory the metrics are written to
 # (offsite-mirror.prom / offsite-mirror-run.prom and nas-raid.prom /
@@ -68,7 +78,7 @@ offsite_mirror_raid_expected_active: {}
 # Hourly NAS RAID probe cadence: catches a RAID5 disk drop within an hour and
 # resolves a 12-19h monthly scrub from start to finish in Prometheus. At :23 so
 # it never overlaps offsite-mirror (11:17), r2-mirror (11:47) or inquisition
-# (:37), and never races known_hosts on first connect.
+# (:37).
 offsite_mirror_raid_oncalendar: "*-*-* *:23:00"
 
 offsite_mirror_raid_script: /usr/local/sbin/nas-raid.sh

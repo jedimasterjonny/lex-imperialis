@@ -10,6 +10,8 @@
     offsite_mirror_raid_prom: "{{ offsite_mirror_textfile_dir }}/nas-raid.prom"
     offsite_mirror_raid_run_prom: "{{ offsite_mirror_textfile_dir }}/nas-raid-run.prom"
     offsite_mirror_stub_dir: /tmp/offsite-mirror-stub
+    offsite_mirror_stub_args: /tmp/offsite-mirror-stub/ssh-args
+    offsite_mirror_stub_probe: /tmp/offsite-mirror-stub/nas-probe.sh
     offsite_mirror_stub_conf: /tmp/offsite-mirror-stub/synobackup.conf
     offsite_mirror_stub_last: /tmp/offsite-mirror-stub/backup.last
     offsite_mirror_stub_mdstat: /tmp/offsite-mirror-stub/mdstat
@@ -154,8 +156,8 @@
       become: true
 
     # ── Stub arms: no tier has a Synology to read, so the parse is driven through
-    # a stubbed ssh that drains the remote script off stdin and answers with a
-    # canned set of picked keys.
+    # a stubbed ssh that records its arguments and answers with a canned set of
+    # picked keys.
     - name: Create the stub directory
       ansible.builtin.file:
         path: "{{ offsite_mirror_stub_dir }}"
@@ -169,8 +171,8 @@
       ansible.builtin.copy:
         content: |
           #!/bin/sh
-          cat >/dev/null
-          cat {{ offsite_mirror_stub_dir }}/answer
+          printf '%s\n' "$@" > "{{ offsite_mirror_stub_args }}"
+          cat "{{ offsite_mirror_stub_dir }}/answer"
         dest: "{{ offsite_mirror_stub_dir }}/ssh"
         owner: root
         group: root
@@ -192,6 +194,31 @@
         PATH: "{{ offsite_mirror_stub_path }}"
       changed_when: false
       become: true
+
+    - name: Read the SSH arguments passed by the off-site mirror probe
+      ansible.builtin.slurp:
+        src: "{{ offsite_mirror_stub_args }}"
+      register: offsite_mirror_ssh_args
+      become: true
+
+    - name: The off-site mirror probe pins host-key checking and invokes the offsite token
+      vars:
+        raw_args: "{{ offsite_mirror_ssh_args.content | b64decode }}"
+        ssh_args: "{{ raw_args.splitlines() }}"
+      ansible.builtin.assert:
+        that:
+          - "'-F\nnone\n' in raw_args"
+          - "'-o\nClearAllForwardings=yes\n' in raw_args"
+          - "'-o\nForwardAgent=no\n' in raw_args"
+          - "'-o\nForwardX11=no\n' in raw_args"
+          - "'-o\nIdentitiesOnly=yes\n' in raw_args"
+          - "'-o\nStrictHostKeyChecking=yes\n' in raw_args"
+          - "'accept-new' not in raw_args"
+          - "ssh_args[-2] == 'jonny@nas.invalid'"
+          - "ssh_args[-1] == 'offsite'"
+          - "'sh' not in ssh_args"
+        fail_msg: "offsite-mirror.sh did not pass the hardened SSH flags and exact offsite token"
+        quiet: true
 
     - name: Read the published metrics
       ansible.builtin.slurp:
@@ -415,11 +442,20 @@
         quiet: true
 
     # ── Remote-half arm: every arm above answers for the NAS with canned picked
-    # keys, so the awk that picks them never runs — and it is a quoted heredoc,
-    # which shellcheck reads as data, so nothing else covers it either. Drive it
-    # here against files laid out as DSM writes them. The configuration holds each
-    # target's credentials and its own name= beside the task's, so this is the
-    # arm that proves only [task_N] keys leave the NAS.
+    # keys, so the NAS-side forced-command script (files/nas-probe.sh) never
+    # runs. Drive the real nas-probe.sh here via SSH_ORIGINAL_COMMAND against
+    # files laid out as DSM writes them. The configuration holds each target's
+    # credentials and its own name= beside the task's, so this is the arm that
+    # proves only [task_N] keys leave the NAS.
+    - name: Copy the NAS-side forced-command probe into the stub directory
+      ansible.builtin.copy:
+        src: "{{ playbook_dir | dirname | dirname }}/files/nas-probe.sh"
+        dest: "{{ offsite_mirror_stub_probe }}"
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+
     - name: Plant a Hyper Backup configuration as DSM writes it
       ansible.builtin.copy:
         content: |
@@ -466,13 +502,23 @@
         mode: "0644"
       become: true
 
-    - name: Point the ssh stub at those files instead of a canned answer
+    - name: Point the ssh stub at nas-probe.sh with the fixture paths
       ansible.builtin.copy:
         content: |
           #!/bin/sh
-          # The NAS-side script arrives on stdin, as `sh -s` reads it there: run it
-          # against the stub files rather than draining it.
-          exec sh -s -- "{{ offsite_mirror_stub_conf }}" "{{ offsite_mirror_stub_last }}"
+          set -eu
+          # Mirror authorized_keys `command="..."`: record client args, extract
+          # the final remote command token into SSH_ORIGINAL_COMMAND and invoke
+          # files/nas-probe.sh with the fixture paths.
+          printf '%s\n' "$@" > "{{ offsite_mirror_stub_args }}"
+          cmd=""
+          for arg in "$@"; do
+              cmd="$arg"
+          done
+          SSH_ORIGINAL_COMMAND="$cmd" exec "{{ offsite_mirror_stub_probe }}" \
+              "{{ offsite_mirror_stub_conf }}" \
+              "{{ offsite_mirror_stub_last }}" \
+              "{{ offsite_mirror_stub_mdstat }}"
         dest: "{{ offsite_mirror_stub_dir }}/ssh"
         owner: root
         group: root
@@ -520,21 +566,69 @@
         fail_msg: "a target's credentials or name leaked into the published metrics"
         quiet: true
 
-    # ── NAS RAID probe arms: exercise the /proc/mdstat remote-half script and
-    # parser against realistic Synology fixtures covering healthy [4/3] mirrors,
-    # degraded arrays, active scrub/resync/recovery lines, delayed resyncs, an
-    # inactive array, a garbled SSH reply, and an unreachable NAS.
-    - name: Point the ssh stub at the stub mdstat path for the remote half
-      ansible.builtin.copy:
-        content: |
-          #!/bin/sh
-          exec sh -s -- "{{ offsite_mirror_stub_mdstat }}"
-        dest: "{{ offsite_mirror_stub_dir }}/ssh"
-        owner: root
-        group: root
-        mode: "0755"
+    # ── Forced-command confinement arm: nas-probe.sh accepts only the exact
+    # tokens `offsite` and `raid` in SSH_ORIGINAL_COMMAND; anything else —
+    # empty, arbitrary commands, `sh -s`, shell metacharacters — must exit
+    # non-zero and emit nothing.
+    - name: Exercise nas-probe.sh with disallowed SSH_ORIGINAL_COMMAND values
+      ansible.builtin.command:
+        argv:
+          - "{{ offsite_mirror_stub_probe }}"
+          - "{{ offsite_mirror_stub_conf }}"
+          - "{{ offsite_mirror_stub_last }}"
+          - "{{ offsite_mirror_stub_mdstat }}"
+      environment:
+        SSH_ORIGINAL_COMMAND: "{{ item }}"
+      loop:
+        - ""
+        - "id"
+        - "sh -s"
+        - "offsite; id"
+        - "cat /etc/passwd"
+      register: offsite_mirror_disallowed
+      failed_when: false
+      changed_when: false
       become: true
 
+    - name: Every disallowed SSH_ORIGINAL_COMMAND fails closed with no output
+      ansible.builtin.assert:
+        that:
+          - item.rc != 0
+          - item.stdout | length == 0
+          - item.stderr | length == 0
+        fail_msg: "nas-probe.sh did not reject disallowed command {{ item.item | to_json }}"
+        quiet: true
+      loop: "{{ offsite_mirror_disallowed.results }}"
+      loop_control:
+        label: "{{ item.item | to_json }}"
+
+    - name: Exercise nas-probe.sh offsite token with absent Hyper Backup files
+      ansible.builtin.command:
+        argv:
+          - "{{ offsite_mirror_stub_probe }}"
+          - "{{ offsite_mirror_stub_dir }}/missing.conf"
+          - "{{ offsite_mirror_stub_dir }}/missing.last"
+          - "{{ offsite_mirror_stub_mdstat }}"
+      environment:
+        SSH_ORIGINAL_COMMAND: offsite
+      register: offsite_mirror_probe_missing
+      changed_when: false
+      become: true
+
+    - name: Absent Hyper Backup files emit empty output and exit zero
+      ansible.builtin.assert:
+        that:
+          - offsite_mirror_probe_missing.rc == 0
+          - offsite_mirror_probe_missing.stdout | length == 0
+        fail_msg: "nas-probe.sh did not exit zero with empty output on absent Hyper Backup files"
+        quiet: true
+
+    # ── NAS RAID probe arms: exercise nas-probe.sh's `raid` dispatch and the
+    # /proc/mdstat parser against realistic Synology fixtures covering healthy
+    # [4/3] mirrors, degraded arrays, active scrub/resync/recovery lines,
+    # delayed resyncs, an inactive array, a garbled SSH reply, and an
+    # unreachable NAS. The same nas-probe.sh ssh stub installed above dispatches
+    # `raid` to the stub mdstat fixture.
     - name: Plant a healthy 4-bay 3-disk /proc/mdstat fixture
       ansible.builtin.copy:
         content: "{{ offsite_mirror_stub_mdstat_healthy }}"
@@ -550,6 +644,31 @@
         PATH: "{{ offsite_mirror_stub_path }}"
       changed_when: false
       become: true
+
+    - name: Read the SSH arguments passed by the RAID probe
+      ansible.builtin.slurp:
+        src: "{{ offsite_mirror_stub_args }}"
+      register: offsite_mirror_raid_ssh_args
+      become: true
+
+    - name: The RAID probe pins host-key checking and invokes the raid token
+      vars:
+        raw_args: "{{ offsite_mirror_raid_ssh_args.content | b64decode }}"
+        ssh_args: "{{ raw_args.splitlines() }}"
+      ansible.builtin.assert:
+        that:
+          - "'-F\nnone\n' in raw_args"
+          - "'-o\nClearAllForwardings=yes\n' in raw_args"
+          - "'-o\nForwardAgent=no\n' in raw_args"
+          - "'-o\nForwardX11=no\n' in raw_args"
+          - "'-o\nIdentitiesOnly=yes\n' in raw_args"
+          - "'-o\nStrictHostKeyChecking=yes\n' in raw_args"
+          - "'accept-new' not in raw_args"
+          - "ssh_args[-2] == 'jonny@nas.invalid'"
+          - "ssh_args[-1] == 'raid'"
+          - "'sh' not in ssh_args"
+        fail_msg: "nas-raid.sh did not pass the hardened SSH flags and exact raid token"
+        quiet: true
 
     - name: Read the healthy RAID metrics
       ansible.builtin.slurp:
