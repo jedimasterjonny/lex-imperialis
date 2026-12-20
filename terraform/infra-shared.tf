@@ -8,11 +8,11 @@
 #
 # Three CI identities federate in from jedimasterjonny/lex-imperialis:
 #   - the Firebase Hosting deploy on merge to main, impersonating the deploy SA in jonnyoc-website
-#   - `tofu plan` on a PR, impersonating the read-only tofu-plan SA created here
-#   - `tofu apply` on merge to main, impersonating the write tofu-apply SA here
-# The pool/provider trusts the whole owner; the per-SA bindings pin the exact
-# repo for `tofu-plan` and the main branch for `tofu-apply` and the Firebase
-# deploy SA.
+#   - `tofu plan` on PRs, schedule, and manual dispatch, impersonating the read-only tofu-plan SA created here
+#   - `tofu apply` on push to main in the Segmentum Obscurus environment, impersonating the write tofu-apply SA here
+# The pool provider pins immutable numeric GitHub owner and repository IDs to
+# prevent rename or transfer hijacking; the per-SA bindings then scope each
+# identity to its exact workflow, event, and environment.
 
 locals {
   infra_shared_services = [
@@ -23,13 +23,17 @@ locals {
     "cloudbilling.googleapis.com",
     "storage.googleapis.com",
   ]
-  github_owner = "jedimasterjonny"
-  github_repo  = "jedimasterjonny/lex-imperialis"
+  github_repo     = "jedimasterjonny/lex-imperialis"
+  github_owner_id = "46541898"
+  github_repo_id  = "1258478143"
 
-  # Exact-repo principal for `tofu-plan` (runs on PRs); main-branch principal
-  # for both `tofu-apply` and the Firebase deploy SA.
-  github_repo_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${local.github_repo}"
-  github_main_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_ref/${local.github_repo}@refs/heads/main"
+  # Exact-workflow principals: pin workflow path for `tofu-plan` (PRs,
+  # schedule, workflow_dispatch), exact main-branch deploy workflow for the
+  # Firebase Hosting SA, and a CEL-checked push+environment+workflow gate for
+  # `tofu-apply` (spaces in the environment name stay inside the provider CEL).
+  github_tofu_plan_principal  = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.workflow_path/${local.github_repo}/.github/workflows/terraform.yml"
+  github_firebase_principal   = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.job_workflow_ref/${local.github_repo}/.github/workflows/firebase-hosting-merge.yml@refs/heads/main"
+  github_tofu_apply_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.tofu_apply_allowed/true"
 }
 
 resource "google_project" "infra_shared" {
@@ -39,12 +43,12 @@ resource "google_project" "infra_shared" {
   billing_account = "016014-E934D1-BF77DC"
 
   auto_create_network = false
-  deletion_policy     = "DELETE"
 
   # Hosts the WIF pool + CI SAs the whole keyless pipeline depends on, and
-  # tofu-apply can't recreate it (no project-create). Guard against an accidental
-  # or auto-apply teardown; deletion_policy stays DELETE so a deliberate rebuild
-  # just removes this guard first.
+  # tofu-apply can't recreate it (no project-create). Belt-and-braces against
+  # accidental or auto-apply teardown: deletion_policy = "PREVENT" blocks the
+  # delete API call, prevent_destroy = true blocks the plan.
+  deletion_policy = "PREVENT"
   lifecycle {
     prevent_destroy = true
   }
@@ -82,17 +86,26 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   workload_identity_pool_provider_id = "github"
   display_name                       = "GitHub"
 
+  # Keep existing mappings alongside immutable numeric IDs and per-workflow
+  # claims. `has(assertion.environment)` guards against missing claims on PR,
+  # schedule, workflow_dispatch, and Firebase Hosting runs where GitHub OIDC
+  # omits `environment`.
   attribute_mapping = {
-    "google.subject"             = "assertion.sub"
-    "attribute.repository"       = "assertion.repository"
-    "attribute.repository_owner" = "assertion.repository_owner"
-    # repo@ref composite, for the main-only bindings below.
-    "attribute.repository_ref" = "assertion.repository + '@' + assertion.ref"
+    "google.subject"                = "assertion.sub"
+    "attribute.repository"          = "assertion.repository"
+    "attribute.repository_owner"    = "assertion.repository_owner"
+    "attribute.repository_id"       = "assertion.repository_id"
+    "attribute.repository_owner_id" = "assertion.repository_owner_id"
+    "attribute.repository_ref"      = "assertion.repository + '@' + assertion.ref"
+    "attribute.job_workflow_ref"    = "assertion.job_workflow_ref"
+    "attribute.workflow_path"       = "assertion.job_workflow_ref.split('@')[0]"
+    "attribute.tofu_apply_allowed"  = "(assertion.job_workflow_ref == '${local.github_repo}/.github/workflows/terraform.yml@refs/heads/main' && assertion.event_name == 'push' && (has(assertion.environment) ? assertion.environment : '') == 'Segmentum Obscurus') ? 'true' : 'false'"
   }
 
-  # Only tokens minted for this owner's repos are accepted at all; the per-SA
-  # bindings below further restrict to the exact repository.
-  attribute_condition = "assertion.repository_owner == '${local.github_owner}'"
+  # Pin immutable numeric GitHub owner and repository IDs so a rename or
+  # transfer cannot hijack trust; per-SA bindings below further scope by
+  # workflow, event, and environment.
+  attribute_condition = "assertion.repository_owner_id == '${local.github_owner_id}' && assertion.repository_id == '${local.github_repo_id}'"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -105,13 +118,16 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 }
 
-# --- Deploy SA (in jonnyoc-website): main-branch only --------------------
+# --- Deploy SA (in jonnyoc-website): Firebase Hosting workflow on main ---
 
 resource "google_service_account_iam_member" "github_action_wif" {
   service_account_id = google_service_account.github_action.name
   role               = "roles/iam.workloadIdentityUser"
-  # Main-branch only: a PR branch (which could edit workflows) can't reach it.
-  member = local.github_main_principal
+  # Pinned to firebase-hosting-merge.yml@refs/heads/main: PR branches and other
+  # workflows on main cannot impersonate this SA.
+  member = local.github_firebase_principal
+
+  depends_on = [google_iam_workload_identity_pool_provider.github]
 }
 
 # --- Read-only SA for `tofu plan` in CI ----------------------------------
@@ -129,7 +145,11 @@ resource "google_service_account" "tofu_plan" {
 resource "google_service_account_iam_member" "tofu_plan_wif" {
   service_account_id = google_service_account.tofu_plan.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = local.github_repo_principal
+  # Pinned to terraform.yml across PRs, schedule, and workflow_dispatch; other
+  # workflows in the repo cannot impersonate this SA.
+  member = local.github_tofu_plan_principal
+
+  depends_on = [google_iam_workload_identity_pool_provider.github]
 }
 
 # Read access for the plan SA across the two managed projects + the billing
@@ -156,13 +176,18 @@ resource "google_billing_account_iam_member" "tofu_plan_billing_viewer" {
 
 # --- Write SA for `tofu apply` on merge to main --------------------------
 #
-# The ungated auto-apply identity. Its roles are the least privilege that lets
-# an apply manage every resource in this config *in steady state* — enable APIs,
-# set project IAM, manage service accounts and the WIF pool, and administer
-# Firebase. Deliberately withheld: project create/delete (no org-level
+# The CI auto-apply identity, gated to push runs on main in the Segmentum
+# Obscurus environment. Its roles are the least privilege that lets an apply
+# manage routine resources in this config *in steady state* — enable APIs,
+# set allowlisted project IAM roles, manage service accounts and the WIF pool,
+# and administer Firebase. Deliberately withheld: privileged IAM role changes
+# (`projectIamAdmin`, `serviceAccountAdmin`, `workloadIdentityPoolAdmin`,
+# `storage.objectUser`, `firebase.admin`, owner/editor) via Delegated Role
+# Grants IAM Conditions, alongside project create/delete (no org-level
 # resourcemanager role) and billing changes (billing.viewer, read-only). Those
-# rarer, higher-blast-radius acts stay local operator applies and fail closed in
-# CI. Scope is the two managed projects only — never the org or other projects.
+# rarer, higher-blast-radius acts stay local operator applies and fail closed
+# in CI. Scope is the two managed projects only — never the org or other
+# projects.
 
 resource "google_service_account" "tofu_apply" {
   project      = google_project.infra_shared.project_id
@@ -184,24 +209,49 @@ resource "google_service_account" "tofu_apply" {
 resource "google_service_account_iam_member" "tofu_apply_wif" {
   service_account_id = google_service_account.tofu_apply.name
   role               = "roles/iam.workloadIdentityUser"
-  # Main-branch only: a PR branch (which could edit terraform.yml) can't reach it.
-  member = local.github_main_principal
+  # Pinned via provider CEL to terraform.yml@refs/heads/main on a push event in
+  # the Segmentum Obscurus environment: PRs, other workflows, and non-push runs
+  # cannot impersonate this SA.
+  member = local.github_tofu_apply_principal
+
+  depends_on = [google_iam_workload_identity_pool_provider.github]
 }
 
 resource "google_project_iam_member" "tofu_apply" {
   for_each = {
     # jonnyoc-website: APIs, project IAM, service accounts, Firebase. viewer for
     # refresh; serviceUsageConsumer because user_project_override routes quota here.
-    "website/viewer"          = { project = google_project.website.project_id, role = "roles/viewer" }
-    "website/serviceusage"    = { project = google_project.website.project_id, role = "roles/serviceusage.serviceUsageAdmin" }
-    "website/usageconsumer"   = { project = google_project.website.project_id, role = "roles/serviceusage.serviceUsageConsumer" }
-    "website/projectiam"      = { project = google_project.website.project_id, role = "roles/resourcemanager.projectIamAdmin" }
+    "website/viewer"        = { project = google_project.website.project_id, role = "roles/viewer" }
+    "website/serviceusage"  = { project = google_project.website.project_id, role = "roles/serviceusage.serviceUsageAdmin" }
+    "website/usageconsumer" = { project = google_project.website.project_id, role = "roles/serviceusage.serviceUsageConsumer" }
+    # Delegated Role Grants condition caps projectIamAdmin to routine workload
+    # and plan roles; privileged roles stay local operator applies.
+    "website/projectiam" = {
+      project = google_project.website.project_id
+      role    = "roles/resourcemanager.projectIamAdmin"
+      condition = {
+        title       = "Allowlist delegated website roles"
+        description = "Restrict tofu-apply projectIamAdmin on jonnyoc-website to routine workload and plan roles."
+        expression  = "api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly(['roles/viewer', 'roles/firebase.viewer', 'roles/firebasehosting.admin', 'roles/serviceusage.apiKeysViewer', 'roles/serviceusage.serviceUsageConsumer', 'roles/serviceusage.serviceUsageAdmin'])"
+      }
+    }
     "website/serviceaccounts" = { project = google_project.website.project_id, role = "roles/iam.serviceAccountAdmin" }
     "website/firebase"        = { project = google_project.website.project_id, role = "roles/firebase.admin" }
     # infra-shared: APIs, project IAM, service accounts, the WIF pool, state writes.
-    "infra-shared/viewer"          = { project = google_project.infra_shared.project_id, role = "roles/viewer" }
-    "infra-shared/serviceusage"    = { project = google_project.infra_shared.project_id, role = "roles/serviceusage.serviceUsageAdmin" }
-    "infra-shared/projectiam"      = { project = google_project.infra_shared.project_id, role = "roles/resourcemanager.projectIamAdmin" }
+    "infra-shared/viewer"       = { project = google_project.infra_shared.project_id, role = "roles/viewer" }
+    "infra-shared/serviceusage" = { project = google_project.infra_shared.project_id, role = "roles/serviceusage.serviceUsageAdmin" }
+    # Delegated Role Grants condition caps projectIamAdmin to viewer and service
+    # usage so compromised CI cannot escalate project IAM (e.g. owner/editor or
+    # storage.admin) or grant state-bucket/IAM-admin roles to other principals.
+    "infra-shared/projectiam" = {
+      project = google_project.infra_shared.project_id
+      role    = "roles/resourcemanager.projectIamAdmin"
+      condition = {
+        title       = "Allowlist delegated infra-shared roles"
+        description = "Restrict tofu-apply projectIamAdmin on jonnyoc-infra-shared to viewer and service usage roles."
+        expression  = "api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly(['roles/viewer', 'roles/serviceusage.serviceUsageAdmin'])"
+      }
+    }
     "infra-shared/serviceaccounts" = { project = google_project.infra_shared.project_id, role = "roles/iam.serviceAccountAdmin" }
     "infra-shared/wif"             = { project = google_project.infra_shared.project_id, role = "roles/iam.workloadIdentityPoolAdmin" }
     # objectUser writes the tofu_state bucket's state + lock objects. Granted at
@@ -215,6 +265,16 @@ resource "google_project_iam_member" "tofu_apply" {
   project = each.value.project
   role    = each.value.role
   member  = google_service_account.tofu_apply.member
+
+  dynamic "condition" {
+    for_each = lookup(each.value, "condition", null) != null ? [each.value.condition] : []
+
+    content {
+      title       = condition.value.title
+      description = condition.value.description
+      expression  = condition.value.expression
+    }
+  }
 }
 
 # Read-only on billing so an apply can refresh the billing_account attribute and
