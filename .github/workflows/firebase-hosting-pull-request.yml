@@ -56,8 +56,11 @@ jobs:
         run: |
           set -euo pipefail
           changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
-          if printf '%s\n' "$changed" \
-            | grep -qE -e '^jonnyoc-site/' -e '^bin/check-csp-hashes\.py$' -e '^\.github/workflows/firebase-hosting-(merge|pull-request)\.yml$'; then
+          if grep -qE \
+            -e '^jonnyoc-site/' \
+            -e '^bin/check-csp-hashes\.py$' \
+            -e '^\.github/workflows/firebase-hosting-(merge|pull-request)\.yml$' \
+            <<<"$changed"; then
             site=true
           else
             site=false
