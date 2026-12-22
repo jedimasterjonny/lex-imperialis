@@ -86,8 +86,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ]; then
             all_changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             changed=$(printf '%s\n' "$all_changed" | grep -vE '\.md$' || true)
-            if printf '%s\n' "$changed" \
-              | grep -qE -e '^terraform/' -e '^\.github/workflows/terraform\.yml$'; then
+            if grep -qE -e '^terraform/' -e '^\.github/workflows/terraform\.yml$' <<<"$changed"; then
               tf=true
             else
               tf=false

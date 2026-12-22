@@ -116,9 +116,10 @@ jobs:
             # its container fast path) and vault-var.sh (the hetzner tier's own
             # token lookup). Listing the exemptions, not the inclusions, keeps a
             # new script billing a VM rather than silently testing nothing.
-            if printf '%s\n' "$shared" | grep -qvE \
+            if grep -qvE \
               -e '^(requirements-dev\.txt|Makefile|\.pre-commit-config\.yaml)$' \
-              -e '^bin/(ansible-lint-scoped|butane-lint|check-container-refresh|check-role-test-coverage|packer|shellcheck-jinja|tofu-validate)\.sh$'; then
+              -e '^bin/(ansible-lint-scoped|butane-lint|check-container-refresh|check-role-test-coverage|packer|shellcheck-jinja|tofu-validate)\.sh$' \
+              <<<"$shared"; then
               hetzner_cand=$(printf '%s\nmotd' "$roles")
             fi
           fi
