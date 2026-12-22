@@ -1,0 +1,17 @@
+---
+# Effective bucket list consumed by env.j2 and r2-mirror.py.j2. Multi-bucket
+# plays declare r2_mirror_buckets directly; legacy single-bucket plays set
+# r2_mirror_bucket, r2_mirror_containers, r2_mirror_access_key_id and
+# r2_mirror_secret_access_key and resolve to a one-element list here.
+r2_mirror_effective_buckets: >-
+  {{
+    r2_mirror_buckets
+    if (r2_mirror_buckets | length > 0)
+    else [{
+      'name': r2_mirror_bucket,
+      'endpoint': r2_mirror_endpoint,
+      'access_key_id': r2_mirror_access_key_id,
+      'secret_access_key': r2_mirror_secret_access_key,
+      'containers': r2_mirror_containers,
+    }]
+  }}

@@ -9,15 +9,25 @@
 # AWS SigV4 requests, and the HMAC chain in bash means marshalling binary keys
 # through `openssl dgst -macopt hexkey:` at every step. The stdlib does it in a
 # dozen readable lines. See the role README.
-ENDPOINT = {{ r2_mirror_endpoint | to_json }}
-BUCKET = {{ r2_mirror_bucket | to_json }}
 TEXTFILE_DIR = {{ r2_mirror_textfile_dir | to_json }}
-# Rendered as pairs, not dumped as objects: reading .name and .prefix here means a
-# declaration missing either fails the apply, where a dict unpacked at run time
-# would fail at the next tick and surface 25h later as R2MirrorProbeFailed.
-CONTAINERS = [
-{% for container in r2_mirror_containers %}
-    ({{ container.name | to_json }}, {{ container.prefix | to_json }}),
+# Rendered as explicit fields, not dumped raw: reading .name, .prefix and
+# .containers here means a malformed declaration fails the apply, where a dict
+# unpacked at run time would fail at the next tick and surface 25h later as
+# R2MirrorProbeFailed. Credentials stay in the 0600 EnvironmentFile, never in
+# this world-readable script.
+BUCKETS = [
+{% for bucket in r2_mirror_effective_buckets %}
+    {
+        "name": {{ bucket.name | to_json }},
+        "endpoint": {{ (bucket.endpoint | default(r2_mirror_endpoint)) | to_json }},
+        "access_key_env": "R2_MIRROR_{{ loop.index0 }}_ACCESS_KEY_ID",
+        "secret_key_env": "R2_MIRROR_{{ loop.index0 }}_SECRET_ACCESS_KEY",
+        "containers": [
+{% for container in bucket.containers %}
+            ({{ container.name | to_json }}, {{ container.prefix | to_json }}),
+{% endfor %}
+        ],
+    },
 {% endfor %}
 ]
 {% raw %}
@@ -42,16 +52,18 @@ def _sign(key, msg):
     return hmac.new(key, msg.encode(), hashlib.sha256).digest()
 
 
-def get(params):
-    """One signed GET against the bucket, returning the parsed XML body."""
-    access_key = os.environ["R2_MIRROR_ACCESS_KEY_ID"]
-    secret_key = os.environ["R2_MIRROR_SECRET_ACCESS_KEY"]
+def get(bucket, params):
+    """One signed GET against a bucket, returning the parsed XML body."""
+    access_key = os.environ[bucket["access_key_env"]]
+    secret_key = os.environ[bucket["secret_key_env"]]
     if not access_key or not secret_key:
-        raise RuntimeError("R2_MIRROR_ACCESS_KEY_ID/SECRET_ACCESS_KEY are empty")
+        raise RuntimeError(
+            f"{bucket['name']}: {bucket['access_key_env']}/{bucket['secret_key_env']} are empty"
+        )
 
-    parsed = urllib.parse.urlsplit(ENDPOINT)
+    parsed = urllib.parse.urlsplit(bucket["endpoint"])
     host = parsed.netloc
-    path = f"/{BUCKET}"
+    path = f"/{bucket['name']}"
     # The canonical query string is sorted by key and percent-encoded. Sorting is
     # not cosmetic: an unsorted one signs a different string from the one the
     # server reconstructs and comes back 403 AccessDenied, which reads exactly
@@ -108,17 +120,17 @@ def text(element, tag):
     return found.text if found is not None else None
 
 
-def objects():
-    """Every object in the bucket: (key, bytes, last-modified epoch)."""
+def objects(bucket):
+    """Every object in a bucket: (key, bytes, last-modified epoch)."""
     out, token = [], None
-    # The bucket holds a few hundred objects against S3's 1000-key page default,
+    # A bucket holds a few hundred objects against S3's 1000-key page default,
     # so a run is normally one request. The loop is for growth, and the scenario's
     # fixture spans a page boundary to keep it exercised.
     while True:
         params = {"list-type": "2"}
         if token:
             params["continuation-token"] = token
-        root = get(params)
+        root = get(bucket, params)
         for contents in root.findall("{*}Contents"):
             modified = text(contents, "LastModified")
             # fromisoformat, not strptime: it takes the trailing Z and both the
@@ -134,7 +146,7 @@ def objects():
             return out
 
 
-def multipart():
+def multipart(bucket):
     """Keys with an upload started and never completed."""
     out, key_marker, id_marker = [], None, None
     while True:
@@ -143,7 +155,7 @@ def multipart():
             params["key-marker"] = key_marker
         if id_marker:
             params["upload-id-marker"] = id_marker
-        root = get(params)
+        root = get(bucket, params)
         for upload in root.findall("{*}Upload"):
             out.append(text(upload, "Key"))
         if text(root, "IsTruncated") != "true":
@@ -154,34 +166,51 @@ def multipart():
             return out
 
 
-def bucket_of(key):
-    """Which container a key belongs to: a declared prefix, else its own."""
-    for name, prefix in CONTAINERS:
+def container_of(key, bucket_name, containers, all_declared):
+    """Which container a key belongs to: longest declared prefix, else its own."""
+    for name, prefix in containers:
         if key.startswith(prefix):
             return name
     # An undeclared container is still reported, the way offsite_mirror publishes
     # a status for every task the NAS names: storage nobody declared is
-    # exactly the thing a declaration cannot tell you about.
-    return key.split("/")[0]
+    # exactly the thing a declaration cannot tell you about. Qualify on
+    # collision so a stray object in one bucket cannot spoof a declared
+    # container in another.
+    top = key.split("/")[0]
+    if top in all_declared:
+        return f"{bucket_name}/{top}"
+    return top
 
 
 def main():
-    # Primed from the declared set so a container the bucket does not hold still
-    # publishes zeroes — that is what R2MirrorContainerMissing reads. An
-    # undeclared prefix found in the listing adds itself.
+    # Primed from every bucket's declared set so a container the bucket does not
+    # hold still publishes zeroes — that is what R2MirrorContainerMissing reads.
+    # An undeclared prefix found in a listing adds itself.
+    declared = [name for bucket in BUCKETS for name, _ in bucket["containers"]]
+    all_declared = set(declared)
     tally = collections.defaultdict(
         lambda: {"bytes": 0, "objects": 0, "newest": 0.0, "parts": 0})
-    for name, _ in CONTAINERS:
+    for name in declared:
         tally[name]
 
-    for key, size, modified in objects():
-        entry = tally[bucket_of(key)]
-        entry["bytes"] += size
-        entry["objects"] += 1
-        entry["newest"] = max(entry["newest"], modified)
+    for bucket in BUCKETS:
+        matched = sorted(
+            bucket["containers"], key=lambda item: len(item[1]), reverse=True
+        )
+        try:
+            bucket_objects = objects(bucket)
+            bucket_parts = multipart(bucket)
+        except Exception as exc:
+            raise RuntimeError(f"{bucket['name']}: {type(exc).__name__}: {exc}") from exc
 
-    for key in multipart():
-        tally[bucket_of(key)]["parts"] += 1
+        for key, size, modified in bucket_objects:
+            entry = tally[container_of(key, bucket["name"], matched, all_declared)]
+            entry["bytes"] += size
+            entry["objects"] += 1
+            entry["newest"] = max(entry["newest"], modified)
+
+        for key in bucket_parts:
+            tally[container_of(key, bucket["name"], matched, all_declared)]["parts"] += 1
 
     lines = [
         "# HELP r2_mirror_container_expected A container the bucket is declared to hold.",
@@ -199,7 +228,7 @@ def main():
     # expression, as offsite_mirror does: the rules file is static, and a
     # comparison Prometheus can make between two families is one that also shows
     # up in a graph.
-    for name, _ in CONTAINERS:
+    for name in declared:
         lines.append(f'r2_mirror_container_expected{{container="{name}"}} 1')
     for name in sorted(tally):
         entry = tally[name]
