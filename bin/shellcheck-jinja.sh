@@ -9,7 +9,7 @@ set -euo pipefail
 
 rc=0
 for template in "$@"; do
-    if ! sed 's/{%[^}]*%}/:/g; s/{{[^}]*}}/X/g' "$template" | shellcheck -; then
+    if ! sed 's/{%[^}]*%}/:/g; s/{{[^}]*}}/X/g' "$template" | shellcheck --severity=style -; then
         echo "shellcheck findings in $template" >&2
         rc=1
     fi

@@ -121,7 +121,7 @@ repos:
         types: [python]
       - id: shellcheck
         name: shellcheck
-        entry: shellcheck
+        entry: shellcheck --severity=style
         language: system
         types: [shell]
       # identify tags *.sh.j2 as jinja, not shell, so the hook above skips the
