@@ -96,7 +96,9 @@ self-update, so the pin drives the install, as tflint's does; it matches the
 version the deploy workflows `npx`, and
 one renovate custom manager bumps both. The pin covers the operator's hand-run
 `firebase` only — the workflows `npx` their own copy on `ubuntu-latest`, so the
-site's release path never reaches the workstation.
+site's release path never reaches the workstation. `java-27-openjdk-headless`
+(in `dev_packages`) provides the OpenJDK 27 runtime `firebase-tools` 16+ needs
+for local Firestore and Storage emulators.
 
 It installs as the owner because the tree it writes is the owner's. `HOME` is what
 points npm at the managed prefix, so a root-run install would resolve the same
@@ -152,8 +154,10 @@ Both run under the owner's own `systemd --user` manager, not a system unit:
 the CLIs install under `~/.local`, and on the SELinux-enforcing fleet PID 1
 (`init_t`) cannot read or exec a binary there — a system unit restart-storms with
 `203/EXEC`. The role enables lingering (`loginctl enable-linger`) so the user
-manager runs without a login session, and installs each unit under
-`~/.config/systemd/user/`. `claude-remote-control.service` has
+manager runs without a login session, installs each unit under
+`~/.config/systemd/user/`, and sets `Environment=PATH=` to include `~/.local/bin`
+and `~/.bun/bin` ahead of the system directories so remote sessions resolve
+user-installed tools and `bun`. `claude-remote-control.service` has
 `Restart=always` with no start-limit, which recovers it after the ~10-minute
 network-outage timeout.
 

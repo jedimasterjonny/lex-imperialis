@@ -14,5 +14,5 @@ dev_remote_control_units:
   - claude-remote-control.service
   - antigravity-cli-daemon.service
 
-# The units' PATH, so their sessions find the owner's ~/.local/bin tools.
-dev_remote_control_path: "{{ dev_user_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# The units' PATH, so their sessions find the owner's ~/.local/bin and ~/.bun/bin tools.
+dev_remote_control_path: "{{ dev_user_home }}/.local/bin:{{ dev_user_home }}/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
