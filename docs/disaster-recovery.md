@@ -28,6 +28,9 @@ Recovery is driven from a control host with:
   key pair lives only in DSM's task config, deliberately not in the vault — see
   [`secret-rotation.md`](secret-rotation.md)). Needed to recover the R2 copy: it
   is the way back to a credential that can read the bucket.
+- The `exactis` backup `age` private key (password manager — never in the vault,
+  git, or GCP). Needed to decrypt an off-GCP archive from Cloudflare R2
+  `librarium` on a total GCP loss.
 - The NAS volume encryption key — both `/volume1` and `/volume2` are LUKS2,
   auto-unlocked from a key store on DSM's system partition. A RAID rebuild with
   DSM intact unlocks itself and a from-scratch Hyper Backup restore makes a
@@ -44,7 +47,7 @@ first (below), or drive the others from any machine meeting the above.
 
 ## What is and isn't backed up
 
-The full backup architecture — all eight layers — is in [`backups.md`](backups.md);
+The full backup architecture — all nine layers — is in [`backups.md`](backups.md);
 this is the recovery-relevant summary.
 
 `podman_backup` runs on `solar`, `rogue-trader` and `auspex`, writing a per-host
@@ -112,6 +115,12 @@ NAS reaches R2 directly over HTTPS, so none of the gateway recovery applies. Its
 watch is the `r2_mirror` probe on `auspex` (`R2MirrorContainerMissing`,
 `ContainerStale`, `StrandedParts`, `R2MirrorProbeFailed`); the `OffsiteMirror*`
 rules above do not cover these tasks. See [administratum](#administratum-nas).
+
+**Cloud app (`exactis`):** in-GCP 2-DB WORM IAM, GCS 30-day Soft Delete,
+Firestore 7-day PITR and 14-week Sunday scheduled backups on `jonnyoc-exactis`
+(`europe-north2`), plus a weekly Wednesday `22:00` `age`-encrypted export to
+Cloudflare R2 `librarium` (optionally mirrored into `scholam-home-backup`),
+watched by `r2_mirror` on `auspex`. See [exactis (GCP)](#exactis-gcp).
 
 ## solar (and any openSUSE podman host)
 
@@ -686,6 +695,112 @@ R2 → Manage API tokens with the Cloudflare login from Prerequisites. Then
 restore through Hyper Backup itself against `podman.hbk` or `home.hbk` — this
 copy is Hyper Backup's own versioned container format, not a file mirror, so
 there is nothing to copy back by hand.
+
+## exactis (GCP)
+
+`exactis` runs on Cloud Run v2 behind Direct IAP in `jonnyoc-exactis`
+(`europe-north2`), backed by two Firestore Standard databases (`(default)` and
+`scenarios`) and GCS bucket `jonnyoc-exactis-portfolios`. Recovery depends on
+how far back the damage sits and whether the GCP project is intact.
+
+**Mandatory post-restore cache flush.** Next.js caches reads in-process under
+`"use cache: remote"` (`cacheLife("hours")`) on the single Cloud Run instance
+(`max_instance_count = 1`). Any out-of-band Firestore or GCS restore bypasses
+`updateTag()`, so the running container keeps serving stale pre-restore state
+until recycled. After **every** restore path below, force a fresh revision with
+all traffic on latest:
+
+```bash
+gcloud run services update exactis \
+  --region=europe-north2 --project=jonnyoc-exactis \
+  --update-labels="restored-at=$(date -u +%Y%m%d%H%M%S)" \
+  --to-latest --quiet
+```
+
+Never pass `--set-secrets` for a single secret (it strips the others).
+`--update-labels` lands inside OpenTofu's `lifecycle.ignore_changes`, so Monday
+drift plans stay clean.
+
+### Less than 7 days — Firestore PITR and GCS Soft Delete
+
+Both `(default)` and `scenarios` run with 7-day PITR
+(`POINT_IN_TIME_RECOVERY_ENABLED`). Because `exactis-runtime` is append-only on
+`(default)`, household history cannot be altered or deleted by the app itself;
+operator or migration mistakes within the last 7 days recover without touching
+off-GCP archives:
+
+1. Export or read the target documents at the pre-incident minute-granularity
+   PITR timestamp into a `0700` `tmpfs` directory (`/run/user/$(id -u)/exactis-restore`)
+   or a scratch database using operator credentials, verify integrity, and
+   reconcile into `(default)` / `scenarios`.
+2. Any deleted or overwritten `.portfolio` object in
+   `jonnyoc-exactis-portfolios` is recoverable for 30 days via GCS Soft Delete:
+
+   ```bash
+   gcloud storage objects list gs://jonnyoc-exactis-portfolios/portfolio/ \
+     --soft-deleted --project=jonnyoc-exactis
+   gcloud storage restore gs://jonnyoc-exactis-portfolios/portfolio/<object>#<generation> \
+     --project=jonnyoc-exactis
+   ```
+
+3. Force a Cloud Run revision roll (above) to flush `"use cache: remote"`, and
+   remove the `tmpfs` working directory.
+
+### 7 days to 14 weeks — Firestore scheduled backups
+
+Weekly Sunday backups are retained for 14 weeks (`8467200s`) on both
+`(default)` and `scenarios`:
+
+1. List available backups:
+
+   ```bash
+   gcloud firestore backups list \
+     --location=europe-north2 --project=jonnyoc-exactis
+   ```
+
+2. Firestore restores into a new database rather than in place:
+
+   ```bash
+   gcloud firestore databases restore \
+     --source-backup=<BACKUP_RESOURCE_NAME> \
+     --destination-database=<temp-db> \
+     --project=jonnyoc-exactis
+   ```
+
+3. Verify the restored database, copy the needed documents back into
+   `(default)` / `scenarios`, delete `<temp-db>`, and force a Cloud Run
+   revision roll (above) to flush `"use cache: remote"`.
+
+### Total GCP loss — Cloudflare R2 (`librarium`) and `age`
+
+Use this path if `jonnyoc-exactis` or the GCP account is gone. Never extract
+plaintext household data under `/home` (where `home_backup` would snapshot it):
+
+1. Create a `0700` RAM-only working directory:
+   `WORK="/run/user/$(id -u)/exactis-restore" && install -d -m 0700 "$WORK"`.
+2. Pull the latest `age`-encrypted archive from Cloudflare R2 `librarium`
+   (using the Cloudflare login from Prerequisites, or from `scholam-home-backup`
+   if the optional `scholam` mirror is enabled) into `"$WORK"`.
+3. Rebuild the GCP project and infrastructure with OpenTofu following the
+   two-stage local bootstrap in [`terraform/README.md`](../terraform/README.md):
+   - Stage 1 (`make tofu-apply` targeting everything except Cloud Run, IAP
+     invoker, and the backup job/scheduler) creates the project, APIs, custom
+     roles, `(default)` and `scenarios` databases with indexes and backup
+     schedules, `jonnyoc-exactis-portfolios`, Artifact Registry, empty Secret
+     Manager shells, service accounts, IAM, and WIF.
+   - Populate all five Secret Manager secrets with `printf '%s'` (strictly no
+     trailing newline) and configure Google Auth Platform Internal branding.
+   - Stage 2 (full `make tofu-apply`) creates the Cloud Run service, IAP
+     invoker, and `exactis-backup` job/scheduler; then re-apply the out-of-band
+     `roles/iap.httpsResourceAccessor` allowlist grant.
+4. Decrypt the archive inside `"$WORK"` with the `exactis` `age` private key
+   from Prerequisites, verify `manifest.sha256`, and run the idempotent restore
+   script against the fresh `(default)` and `scenarios` databases and
+   `jonnyoc-exactis-portfolios` bucket.
+5. Deploy the container image from `jedimasterjonny/exactis`
+   (`workflow_dispatch` on `ci.yml`), force a revision roll if a revision was
+   already serving so `"use cache: remote"` is empty, verify `/export` and
+   `/portfolio/download`, then `rm -rf "$WORK"`.
 
 ## Branch protection and merge methods
 
