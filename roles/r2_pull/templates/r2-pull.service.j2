@@ -1,0 +1,23 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Pull encrypted backup archives from Cloudflare R2
+# Persistent=true on the timer fires a missed weekly tick on boot; wait for
+# networking so the catch-up run resolves the R2 endpoint rather than recording
+# a false failure.
+Wants=network-online.target
+After=network-online.target
+# Order ahead of home-backup.service when both Persistent=true timers catch up
+# on boot after an outage spanning Wed 23:00-Thu 02:00. Ordering-only: inert
+# when home-backup.service is absent, and never blocks it if this unit fails.
+Before=home-backup.service
+
+[Service]
+Type=oneshot
+# Type=oneshot carries no DefaultTimeoutStartSec; bound the whole sync so a
+# stalled connection cannot park the unit in activating forever.
+TimeoutStartSec=15min
+EnvironmentFile={{ r2_pull_env_file }}
+ExecStart={{ r2_pull_script }}
+# Runs whether ExecStart succeeded or failed, reading $SERVICE_RESULT to record
+# the outcome as a node_exporter textfile metric.
+ExecStopPost={{ r2_pull_metric_script }}

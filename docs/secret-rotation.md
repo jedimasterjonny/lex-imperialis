@@ -43,6 +43,7 @@ apply target, and any wrinkle.
 | `solar_cloudflare_api_token` | Cloudflare token scoped strictly to `jonnyoc.uk` (Zone:Read, DNS:Edit) | `PLAY=solar` | Gates solar's DNS-01 wildcard (`caddy_domain`) and homepage TLS. caddy serves persisted certs from the `caddy-data` volume and touches the token only at renewal, so it stays healthy for weeks on a dead one — verify at Cloudflare before revoking, not by a green container |
 | `rogue_trader_cloudflare_api_token` | Cloudflare token scoped strictly to `emmasedit.com` (Zone:Read, DNS:Edit) | `PLAY=rogue-trader` | Gates emmasedit.com's DNS-01 cert on rogue-trader. Same renewal-only caveat as solar's token — verify at Cloudflare before revoking, not by a green container |
 | `r2_reclusiam_readonly_access_key_id` / `r2_reclusiam_readonly_secret_access_key` | R2 API token, **Object Read only**, scoped to the `reclusiam` bucket — under R2 → Manage API tokens, not the Cloudflare API token page | `PLAY=auspex` | The `r2_mirror` probe's own pair, and deliberately not the Admin Read & Write one the Hyper Backup tasks hold: this host must not be able to delete the copy it watches. It only lists, so a wrong or revoked key is not silent — the probe fails closed and `R2MirrorProbeFailed` raises after two daily runs. Two variables, one token: rotate both together |
+| `r2_librarium_readonly_access_key_id` / `r2_librarium_readonly_secret_access_key` | R2 API token, **Object Read only**, scoped to the `librarium` bucket — under R2 → Manage API tokens | `PLAY=auspex`, `PLAY=scholam` | Shared by `auspex`'s `r2_mirror` probe and `scholam`'s `r2_pull` mirror — deliberately separate from the Object Read & Write token in GCP Secret Manager so no homelab host can write or delete `librarium`. Verify on both hosts (`sudo systemctl start r2-mirror.service` on `auspex`, `sudo systemctl start r2-pull.service` on `scholam`) before revoking the old token. Two variables, one token: rotate both together |
 | `alertmanager_discord_webhook_url` | Discord incoming webhook | `PLAY=auspex` | Fire a test alert and see it land — a botched rotation otherwise surfaces via the deadman only days later, off the periodic exercise (cadence with the alertmanager role) |
 | `alertmanager_deadman_ping_url` | healthchecks.io check ping URL | `PLAY=auspex` | Confirm the new check goes green; cadence per the alertmanager README — a tighter grace makes Discord blips flap the check |
 | `unpoller_api_key` | UniFi Network API key, in the controller's admin settings | `PLAY=auspex` | Passphrase-grade rather than read-only telemetry — see the role README. Verify on `unpoller_prometheus_cache_age_seconds`: the apply restarts the poller, so it starts at `-1` and leaves it only on the first successful poll — a refused key pins it there. The scrape stays green either way. The integration API returns WiFi passphrases in plaintext to any holder that can reach the controller, so an *exposed* key means rotating the WiFi passphrase at the controller too — off-repo, and every client re-joins |
@@ -308,12 +309,14 @@ decoupled from `reclusiam` and uses two distinct bucket-scoped R2 API tokens
   (Cloud Run Jobs resolve `:latest` per execution) and confirming the archive
   lands in R2, then destroying the old Secret Manager versions and revoking the
   old R2 token.
-- **Object Read only** scoped strictly to `librarium` — used by `auspex`'s
-  `r2_mirror` probe (and `scholam`'s optional R2 mirror), held in `vault.yml`
-  once wired in. It cannot write or delete objects in `librarium`. Rotate
-  by the standard vault procedure (`PLAY=auspex`, plus `PLAY=scholam` if the
-  mirror is enabled), verify with `sudo systemctl start r2-mirror.service`, and
-  revoke the old token.
+- **Object Read only** scoped strictly to `librarium` — held in `vault.yml` as
+  `r2_librarium_readonly_access_key_id` and
+  `r2_librarium_readonly_secret_access_key`, used by `auspex`'s `r2_mirror` probe
+  and `scholam`'s `r2_pull` mirror. It cannot write or delete objects in
+  `librarium`. Rotate by the standard vault procedure (`PLAY=auspex` and
+  `PLAY=scholam`), verify with `sudo systemctl start r2-mirror.service` on
+  `auspex` and `sudo systemctl start r2-pull.service` on `scholam`, and revoke
+  the old token.
 
 **`age` backup encryption keypair.** The `exactis-backup` Cloud Run Job carries
 only the non-secret public key (`AGE_RECIPIENT` in `terraform/gcp-exactis.tf`);
@@ -327,9 +330,9 @@ the private key lives only in the password manager (never in GCP, git, or
    `gcloud run jobs execute exactis-backup --region=europe-north2 --project=jonnyoc-exactis --wait`,
    and confirm the fresh archive decrypts with the new private key.
 3. Keep the old private key until archives encrypted to it age out of R2
-   `librarium` (and `scholam-home-backup` / `port-wander` / `reclusiam` if
-   mirrored) — or, on private-key exposure, purge old archives once a fresh
-   export under the new key is verified.
+   `librarium` and `scholam-home-backup` / `port-wander` / `reclusiam` — or, on
+   private-key exposure, purge old archives once a fresh export under the new
+   key is verified.
 
 ## Out-of-band secrets
 

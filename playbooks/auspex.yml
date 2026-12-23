@@ -194,19 +194,27 @@
     offsite_mirror_raid_expected_active:
       md0: 3
       md1: 3
-    # The containers the R2 bucket must hold, one per Hyper Backup task, and the
-    # set R2MirrorContainerMissing measures it against. `prefix` is the target
-    # directory each task writes under. The photo library is not copied to R2.
-    r2_mirror_containers:
-      - name: podman-backup-r2
-        prefix: podman.hbk/
-      - name: home-backup-r2
-        prefix: home.hbk/
-    # Read-only, and deliberately not the pair the Hyper Backup tasks hold: that
-    # one can delete every object in the bucket, and nothing on a fleet host needs
-    # that reach over the last-resort copy.
-    r2_mirror_access_key_id: "{{ r2_reclusiam_readonly_access_key_id }}"
-    r2_mirror_secret_access_key: "{{ r2_reclusiam_readonly_secret_access_key }}"
+    # The R2 buckets and containers the probe must watch, and the set
+    # R2MirrorContainerMissing measures them against. Each bucket carries its
+    # own bucket-scoped Object Read-only token — deliberately not the write keys
+    # held by DSM Hyper Backup (`reclusiam`) or GCP Secret Manager (`librarium`),
+    # so a compromised auspex cannot delete objects from either last-resort copy.
+    # The photo library is not copied to R2.
+    r2_mirror_buckets:
+      - name: reclusiam
+        access_key_id: "{{ r2_reclusiam_readonly_access_key_id }}"
+        secret_access_key: "{{ r2_reclusiam_readonly_secret_access_key }}"
+        containers:
+          - name: podman-backup-r2
+            prefix: podman.hbk/
+          - name: home-backup-r2
+            prefix: home.hbk/
+      - name: librarium
+        access_key_id: "{{ r2_librarium_readonly_access_key_id }}"
+        secret_access_key: "{{ r2_librarium_readonly_secret_access_key }}"
+        containers:
+          - name: exactis-backup
+            prefix: exactis/
     # Blackbox-probe via the co-located exporter. Each entry pairs a prober module
     # with the targets to run it against; the same module may appear more than once.
     prometheus_probe_targets:
@@ -347,9 +355,9 @@
     # public key has to be installed on the NAS by hand before any metric flows —
     # see roles/offsite_mirror.
     - offsite_mirror
-    # The only watch on what the R2 copy holds: offsite_mirror above sees only
-    # DSM's record of the R2 tasks' runs, so this reads the bucket itself — see
-    # roles/r2_mirror.
+    # The only watch on what the R2 copies hold: offsite_mirror above sees only
+    # DSM's record of the reclusiam tasks' runs and nothing of exactis's librarium
+    # bucket, so this reads both buckets directly — see roles/r2_mirror.
     - r2_mirror
     - cadvisor
     # blackbox_exporter before prometheus so the exporter is up when the blackbox

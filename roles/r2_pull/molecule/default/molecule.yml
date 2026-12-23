@@ -1,0 +1,19 @@
+---
+# openSUSE Tumbleweed only: scholam is the sole host this role deploys to and
+# the role branches on nothing.
+platforms:
+  - name: "lex-r2-pull-incus-${MOLECULE_RUN_ID:-local}"
+    image: images:opensuse/tumbleweed/cloud
+provisioner:
+  inventory:
+    group_vars:
+      all:
+        r2_pull_bucket: librarium
+        r2_pull_endpoint: http://127.0.0.1:8098
+        r2_pull_prefix: exactis/
+        r2_pull_dest: /home/r2pull/backups/exactis
+        r2_pull_owner: r2pull
+        r2_pull_group: users
+        r2_pull_keep_latest: 2
+        r2_pull_access_key_id: molecule-librarium-key
+        r2_pull_secret_access_key: molecule-librarium-secret

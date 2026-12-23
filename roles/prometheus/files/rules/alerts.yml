@@ -614,12 +614,13 @@ groups:
         annotations:
           summary: "the off-site mirror probe is overdue on {{ $labels.instance }}"
           description: "{{ $labels.instance }} has not read the NAS's Hyper Backup task state in over 2 days."
-      # The R2 copy also gets rules of its own. The task rules above see the R2
-      # tasks' runs as DSM records them; the r2_mirror probe reads the bucket
-      # itself, so these read presence, freshness and stranded uploads — what
-      # only the destination can answer for. The two probe rules below are a
-      # second probe's own outcome, not a replacement for anything. Rationale in
-      # full: roles/r2_mirror/README.md.
+      # The R2 copies also get rules of their own. For reclusiam, the task rules
+      # above see DSM's record of the Hyper Backup tasks' runs; for librarium
+      # (`exactis-backup`), there is no DSM task at all. The r2_mirror probe reads
+      # both buckets directly, so these rules cover presence, freshness and
+      # stranded uploads — what only the destination can answer for. The two probe
+      # rules below are this probe's own outcome, not a replacement for anything.
+      # Rationale in full: roles/r2_mirror/README.md.
       #
       # Scoped to the declared set rather than written as `bytes == 0`, so a prefix
       # the probe finds but the play never declared — one holding nothing but a
@@ -639,13 +640,13 @@ groups:
           summary: "the {{ $labels.container }} R2 container holds nothing"
           description: >-
             {{ $labels.container }} is declared in the play but the bucket holds no
-            object under its prefix — the second off-site copy of those repos does
-            not exist.
-      # Both uploads are weekly, so a healthy run caps the gauge at ~7 days old; 8
-      # gives a day's grace, matching OffsiteMirrorTaskOverdue. The gauge is the
-      # newest object in the container, not a status DSM reported: a task that
-      # stops running, fails every run, or has its credentials revoked all reach
-      # this the same way, because none of them put a new object in the bucket.
+            object under its prefix — that R2 backup copy does not exist.
+      # All watched R2 uploads are weekly, so a healthy run caps the gauge at ~7
+      # days old; 8 gives a day's grace, matching OffsiteMirrorTaskOverdue. The
+      # gauge is the newest object in the container, not a status a task runner
+      # reported: a job that stops running, fails every run, or has its
+      # credentials revoked all reach this the same way, because none of them put
+      # a new object in the bucket.
       #
       # Joined onto the expected family for the reason ContainerMissing is scoped to
       # it: the probe publishes this gauge for every prefix it finds, so a retired or
@@ -693,7 +694,7 @@ groups:
         annotations:
           summary: "the R2 copy probe failed on {{ $labels.instance }}"
           description: >-
-            {{ $labels.instance }} could not read the R2 bucket on two consecutive
+            {{ $labels.instance }} could not read the R2 buckets on two consecutive
             days, so the rules above are evaluating the last payload it managed to
             write, however old.
       # The daily timer caps a healthy run at ~1 day old; 2 gives a day's grace
@@ -705,7 +706,29 @@ groups:
           severity: warning
         annotations:
           summary: "the R2 copy probe is overdue on {{ $labels.instance }}"
-          description: "{{ $labels.instance }} has not read the R2 bucket in over 2 days."
+          description: "{{ $labels.instance }} has not read the R2 buckets in over 2 days."
+
+      # Weekly pull of exactis's age-encrypted archives from Cloudflare R2
+      # librarium into scholam's /home/jonny/backups/exactis/, feeding them into
+      # scholam-home-backup and the homelab off-site chain. Failed runs page on
+      # the same 15m window as PodmanBackupFailed and HomeBackupFailed; overdue
+      # uses the same 8-day grace over the weekly cadence.
+      - alert: R2PullFailed
+        expr: r2_pull_success == 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "R2 backup pull failed on {{ $labels.instance }}"
+          description: "The last R2 backup pull on {{ $labels.instance }} failed — encrypted cloud archives are not reaching the homelab backup chain."
+      - alert: R2PullOverdue
+        expr: time() - r2_pull_last_run_timestamp_seconds > 8 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R2 backup pull overdue on {{ $labels.instance }}"
+          description: "{{ $labels.instance }} has not run an R2 backup pull in over 8 days."
 
   - name: filesystem
     rules:
@@ -1219,7 +1242,7 @@ groups:
       # Restricted to .service because node_exporter now also exports the
       # nfs-<name>.mount units NfsShareUnmounted reads, and a mount unit that fails to
       # mount is `failed` and not `active` at once — one fault, two alerts, on the same
-      # group_by reasoning. A matcher rather than a fourteenth name!~ alternative: that
+      # group_by reasoning. A matcher rather than a fifteenth name!~ alternative: that
       # roster is the set of units whose *_success metric carries a bespoke *Failed
       # rule, held clause-for-clause against ScheduledJobMetricMissing by
       # bin/check-alert-test-coverage.py, and a mount unit has no such metric to be
@@ -1227,7 +1250,7 @@ groups:
       - alert: SystemdUnitFailed
         expr: >-
           node_systemd_unit_state{state="failed", name=~".+[.]service",
-          name!~"(arbites|inquisition|smartmon|offsite-mirror|nas-raid|r2-mirror|podman-backup|home-backup|autoupdate|wordpress-cron|wordpress-db-dump|wordpress-update-check|wordpress-boost)[.]service"}
+          name!~"(arbites|inquisition|smartmon|offsite-mirror|nas-raid|r2-mirror|r2-pull|podman-backup|home-backup|autoupdate|wordpress-cron|wordpress-db-dump|wordpress-update-check|wordpress-boost)[.]service"}
           == 1
         for: 15m
         labels:
@@ -1865,8 +1888,9 @@ groups:
       # rule anywhere has a series to fire on.
       #
       # The write is one `mkdir -p` away from silent: the textfile path is an
-      # independent literal in nine role defaults (restic_backup, arr, autoupdate,
-      # wordpress, arbites, inquisition, smartmon, offsite_mirror, r2_mirror), tied to
+      # independent literal in ten role defaults (restic_backup, arr, autoupdate,
+      # wordpress, arbites, inquisition, smartmon, offsite_mirror, r2_mirror,
+      # r2_pull), tied to
       # node_exporter_textfile_directory by a comment and nothing else. A
       # one-character divergence lands the .prom outside the collector's glob and
       # the family vanishes with every run still green.
@@ -1914,6 +1938,7 @@ groups:
           or (group by (instance, name) (node_systemd_unit_state{name="offsite-mirror.service"}) unless on (instance) offsite_mirror_success)
           or (group by (instance, name) (node_systemd_unit_state{name="nas-raid.service"}) unless on (instance) nas_raid_success)
           or (group by (instance, name) (node_systemd_unit_state{name="r2-mirror.service"}) unless on (instance) r2_mirror_success)
+          or (group by (instance, name) (node_systemd_unit_state{name="r2-pull.service"}) unless on (instance) r2_pull_success)
         for: 1h
         labels:
           severity: warning

@@ -70,6 +70,10 @@ home_backup_excludes:
   - .config/gh/hosts.yml
   - .env.prod
   - .env.neondbowner
+  # In-flight temp files written by r2_pull before atomic rename into
+  # /home/jonny/backups/exactis/; excluding them prevents an overlapping manual
+  # or catch-up run from snapshotting a partial transfer.
+  - .r2-pull.*
 
 # Weekly, on a slot no other scheduled job uses — a day after the podman backup
 # (Wed 00:00 on solar) and its off-site mirror (Wed 02:00), so the two restic runs
