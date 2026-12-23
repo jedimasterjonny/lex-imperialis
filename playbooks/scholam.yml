@@ -47,6 +47,15 @@
     # open only its own repos — the astropath export carries this host's and
     # the other LAN host's; rogue-trader's sit on xenos, off this export.
     restic_backup_password: "{{ scholam_restic_password }}"
+    # Weekly pull of exactis's age-encrypted archives from Cloudflare R2
+    # librarium into /home/jonny/backups/exactis/ (Wed 23:00, three hours ahead
+    # of home_backup above), using the bucket-scoped Object Read-only token —
+    # zero GCP credentials on this host.
+    r2_pull_bucket: librarium
+    r2_pull_prefix: exactis/
+    r2_pull_dest: /home/jonny/backups/exactis
+    r2_pull_access_key_id: "{{ r2_librarium_readonly_access_key_id }}"
+    r2_pull_secret_access_key: "{{ r2_librarium_readonly_secret_access_key }}"
     # Close node_exporter (now source-scoped to auspex below) and the retired
     # ad-hoc dev-server ports globally.
     firewalld_disabled_ports:
@@ -86,6 +95,7 @@
     - incus
     - libvirt
     - dev
+    - r2_pull
     - home_backup
     - node_exporter
     - smartmon
