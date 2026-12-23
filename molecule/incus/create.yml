@@ -34,7 +34,34 @@
       delay: 2
       changed_when: false
 
-    # The Tumbleweed mirror CDN intermittently times out serving repo metadata
+    # The Tumbleweed cloud image points at download.opensuse.org (MirrorCache),
+    # which stalls serving openSUSE-Tumbleweed-Oss metadata on AWS us-west-2
+    # runners across every retry. Rewrite repo and service definitions to
+    # Fastly's cdn.opensuse.org before priming the cache.
+    - name: Switch zypper repositories to cdn.opensuse.org
+      ansible.builtin.command:
+        argv:
+          - incus
+          - exec
+          - "{{ item.name }}"
+          - --
+          - sh
+          - -c
+          - |-
+            set -e
+            if command -v zypper >/dev/null 2>&1; then
+              for f in /etc/zypp/repos.d/*.repo /etc/zypp/services.d/*.service; do
+                if [ -f "$f" ]; then
+                  sed -i -E 's|https?://download\.opensuse\.org|https://cdn.opensuse.org|g' "$f"
+                fi
+              done
+            fi
+      loop: "{{ molecule_yml.platforms }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+    # Upstream Tumbleweed repos intermittently time out serving repo metadata
     # (curl 28), which a converge install reports as "No provider of <pkg> found",
     # and mid-sync serves 403s (curl 22) on files repomd.xml lists — outages that
     # run minutes, so the retry budget sits out a sync, not just a blip. Each
