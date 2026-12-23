@@ -13,6 +13,9 @@ dev_packages:
   # prometheus server rides along, as it is one package. See README.
   - golang-github-prometheus-prometheus
   - hugo
+  # OpenJDK 27 runtime for firebase-tools 16+ local emulators (Firestore,
+  # Storage); headless avoids pulling X11 and audio libraries.
+  - java-27-openjdk-headless
   # Shared libraries the headless Chrome under ~/.cache/puppeteer links against;
   # puppeteer fetches the browser itself, but not these, and it exits on the
   # first missing one. Not pulled in by anything else on a headless workstation.

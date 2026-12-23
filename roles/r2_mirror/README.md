@@ -11,15 +11,16 @@ revoked, or an interrupted upload leaving billable parts behind.
 ## What it deploys
 
 A `r2-mirror.timer` firing `r2-mirror.service` daily, running
-`/usr/local/sbin/r2-mirror.py`, which lists the bucket and writes
+`/usr/local/sbin/r2-mirror.py`, which lists every declared bucket and writes
 `r2-mirror.prom` into the textfile collector directory. The unit's
 `ExecStopPost` is node_exporter's shared run-metric script, which records the
 run's own outcome as `r2_mirror_success` and
 `r2_mirror_last_run_timestamp_seconds`.
 
-The probe fails closed: any error and it writes nothing, exits non-zero, and
-leaves the previous payload standing. `R2MirrorProbeFailed` is what says so — a
-half-written payload would instead look like a bucket that had lost objects.
+The probe fails closed across all buckets: if any bucket errors, it writes
+nothing, exits non-zero, and leaves the previous payload standing.
+`R2MirrorProbeFailed` is what says so — a partial payload would instead look
+like a bucket that had lost objects.
 
 ## Python, not bash
 
@@ -33,16 +34,23 @@ The cost is that `bin/shellcheck-jinja.sh` does not lint this template.
 
 ## Variables
 
-- `r2_mirror_bucket` — defaults to `reclusiam`.
-- `r2_mirror_endpoint` — the account endpoint. The account id in that URL is no
-  more secret than the zone ids in terraform.
-- `r2_mirror_containers` — the declared set, `{name, prefix}` per Hyper Backup
-  task, and what `R2MirrorContainerMissing` measures the bucket against, so it
-  belongs in the play. Empty is rejected by an assert; an entry missing either
-  key fails when the probe template renders, which is the same apply. `name`
-  becomes the `container` label on every metric.
-- `r2_mirror_access_key_id` / `r2_mirror_secret_access_key` — rendered to a 0600
-  `EnvironmentFile` under `no_log`.
+- `r2_mirror_buckets` — multi-bucket list of
+  `{name, access_key_id, secret_access_key, containers, endpoint?}` so one probe
+  watches multiple buckets with separate bucket-scoped read-only tokens (e.g.
+  `reclusiam` and `librarium`). `endpoint` defaults to `r2_mirror_endpoint`.
+  Each bucket's `containers` is a non-empty list of `{name, prefix}` (`prefix: ""`
+  matches the whole bucket); bucket names must be unique and container `name`
+  values must be globally unique across all buckets (`name` becomes the
+  `container` label on every metric, preserving series continuity and existing
+  alert rules). All credentials render to the single 0600 `EnvironmentFile`
+  under `no_log`.
+- `r2_mirror_bucket` / `r2_mirror_containers` / `r2_mirror_access_key_id` /
+  `r2_mirror_secret_access_key` — legacy single-bucket form, kept for backwards
+  compatibility when `r2_mirror_buckets` is empty (`r2_mirror_bucket` defaults to
+  `reclusiam`). Do not set both `r2_mirror_buckets` and `r2_mirror_containers`;
+  an assert rejects mixing them.
+- `r2_mirror_endpoint` — default account endpoint. The account id in that URL is
+  no more secret than the zone ids in terraform.
 - `r2_mirror_textfile_dir` — must match the `node_exporter` role's
   `node_exporter_textfile_directory`, or both files fall outside the collector's
   glob and every rule matches an empty vector.
@@ -84,9 +92,12 @@ Per container, labelled `container`:
   age instantly into an alert saying the wrong thing.
 - `r2_mirror_multipart_pending` — uploads started and never completed.
 
-A container the bucket holds but the play does not declare is reported too, the
+A container a bucket holds but the play does not declare is reported too, the
 way `offsite_mirror` publishes a status for every task the NAS names:
-storage nobody declared is exactly what a declaration cannot tell you about.
+storage nobody declared is exactly what a declaration cannot tell you about. An
+undeclared prefix that collides with a container declared in another bucket is
+qualified `<bucket>/<prefix>` so a stray object cannot forge another bucket's
+metrics.
 
 ## Verify after the first apply
 
@@ -122,8 +133,12 @@ Three gaps, none of them cheaply closed from the bucket:
 ## Scenario
 
 `default` (incus, Debian — `auspex` is the only host this runs on). No bucket is
-reachable from a container, so the scenario serves canned S3 XML from a local
-stub and points `r2_mirror_endpoint` at it. The fixture covers a listing that
-spans a continuation-token page, a container with a stranded upload, a declared
-container the bucket does not hold, and a prefix nobody declared; a second run
-with the stub down asserts the probe fails closed and leaves the payload alone.
+reachable from a container, so the scenario serves canned S3 XML for two buckets
+(`reclusiam` and `librarium`) from a local stub and points
+`r2_mirror_endpoint` at it. The stub verifies each bucket's own access key in
+the SigV4 `Authorization` header so credential isolation is exercised, and the
+fixture covers a listing spanning a continuation-token page, a container with a
+stranded upload, a declared container the bucket does not hold, an undeclared
+prefix, and a whole-bucket empty prefix (`prefix: ""`). Follow-up runs fail one
+bucket while the other stays healthy, then take the stub down altogether,
+asserting both fail closed and leave the last payload untouched.

@@ -1,12 +1,63 @@
 ---
-- name: The expected containers are declared
+- name: Reject mixing multi-bucket and legacy container declarations
   ansible.builtin.assert:
     that:
-      - r2_mirror_containers | length > 0
+      - not (r2_mirror_buckets | length > 0 and r2_mirror_containers | length > 0)
     fail_msg: >-
-      r2_mirror_containers is empty — declare the bucket's containers in the play
-      (README). An entry missing name or prefix fails when the probe renders.
+      set either r2_mirror_buckets or legacy r2_mirror_containers, not both —
+      mixing them would silently ignore r2_mirror_containers.
     quiet: true
+
+- name: The expected buckets and containers are declared unambiguously
+  ansible.builtin.assert:
+    that:
+      - r2_mirror_effective_buckets | length > 0
+      - r2_mirror_bucket_names | length == r2_mirror_effective_buckets | length
+      - r2_mirror_bucket_names | unique | length == r2_mirror_bucket_names | length
+      - >-
+        r2_mirror_effective_buckets
+        | map(attribute='containers', default=[])
+        | map('length')
+        | select('gt', 0)
+        | list
+        | length == r2_mirror_effective_buckets | length
+      - r2_mirror_all_containers | length > 0
+      - r2_mirror_container_names | length == r2_mirror_all_containers | length
+      - r2_mirror_container_names | unique | length == r2_mirror_container_names | length
+      - >-
+        r2_mirror_all_containers
+        | selectattr('prefix', 'defined')
+        | selectattr('prefix', 'string')
+        | list
+        | length == r2_mirror_all_containers | length
+    fail_msg: >-
+      declare at least one bucket with a unique non-empty name and non-empty
+      containers (each with a globally unique non-empty name and string prefix;
+      empty prefix "" matches the whole bucket). See README.
+    quiet: true
+  vars:
+    r2_mirror_bucket_names: >-
+      {{
+        r2_mirror_effective_buckets
+        | map(attribute='name', default=none)
+        | select('string')
+        | select('match', '.+')
+        | list
+      }}
+    r2_mirror_all_containers: >-
+      {{
+        r2_mirror_effective_buckets
+        | map(attribute='containers', default=[])
+        | flatten(levels=1)
+      }}
+    r2_mirror_container_names: >-
+      {{
+        r2_mirror_all_containers
+        | map(attribute='name', default=none)
+        | select('string')
+        | select('match', '.+')
+        | list
+      }}
 
 - name: Create the probe's configuration directory
   ansible.builtin.file:

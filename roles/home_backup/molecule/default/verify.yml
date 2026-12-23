@@ -40,6 +40,8 @@
         - .claude/.credentials.json
         - .npmrc
         - .config/gh/hosts.yml
+        - .env.prod
+        - .env.neondbowner
 
     # daemon_reload is a no-op that just makes the module gather and return the
     # timer's systemctl-show properties to assert against; it reads, not mutates.

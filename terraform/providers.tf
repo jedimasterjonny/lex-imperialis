@@ -24,3 +24,23 @@ provider "google-beta" {
   user_project_override = true
   billing_project       = "jonnyoc-website"
 }
+
+# Workload provider aliases for jonnyoc-exactis. Routing quota to the target
+# project avoids enabling Cloud Run, IAP, Firestore, Artifact Registry, or
+# Secret Manager APIs on jonnyoc-website; google_project.exactis and
+# google_project_service.exactis stay on the default provider so a from-zero
+# apply needs no bootstrap override. google-beta.exactis serves
+# google_project_service_identity.
+provider "google" {
+  alias                 = "exactis"
+  project               = "jonnyoc-exactis"
+  user_project_override = true
+  billing_project       = "jonnyoc-exactis"
+}
+
+provider "google-beta" {
+  alias                 = "exactis"
+  project               = "jonnyoc-exactis"
+  user_project_override = true
+  billing_project       = "jonnyoc-exactis"
+}

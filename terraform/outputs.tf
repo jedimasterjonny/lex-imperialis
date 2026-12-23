@@ -20,3 +20,8 @@ output "tofu_apply_sa_email" {
   description = "Write service account the terraform.yml `tofu apply` job impersonates on merge to main."
   value       = google_service_account.tofu_apply.email
 }
+
+output "exactis_deploy_sa_email" {
+  description = "Deploy service account the exactis CI workflow impersonates."
+  value       = google_service_account.github_action_exactis.email
+}

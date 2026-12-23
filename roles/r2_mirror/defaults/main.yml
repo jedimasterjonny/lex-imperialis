@@ -24,6 +24,15 @@ r2_mirror_containers: []
 r2_mirror_access_key_id: ""
 r2_mirror_secret_access_key: ""
 
+# Multi-bucket form: list of {name, access_key_id, secret_access_key, containers,
+# endpoint?}, where endpoint defaults to r2_mirror_endpoint and containers is a
+# non-empty list of {name, prefix} (an empty prefix "" matches the whole bucket).
+# Each bucket carries its own read-only key pair so bucket-scoped tokens stay
+# isolated across buckets (e.g. reclusiam and librarium). When empty, the
+# role falls back to the legacy single-bucket variables above. Do not set both
+# r2_mirror_buckets and r2_mirror_containers.
+r2_mirror_buckets: []
+
 # 0600 EnvironmentFile the credentials land in, read by the unit rather than the
 # script's command line, where they would be world-readable in /proc.
 r2_mirror_env_file: /etc/r2-mirror/env

@@ -225,10 +225,11 @@ pass:
 
 ## Keyless GCP auth — no rotation
 
-GCP auth (the Firebase deploy and the `tofu` plan/apply jobs) is Workload
-Identity Federation: GitHub's OIDC token is exchanged for short-lived
-credentials each run. There is **no stored key to rotate** — this covers GCP only;
-the stored provider tokens above and the repo secrets below are separate.
+GCP auth (the Firebase deploy, the `exactis` Cloud Run deploy, and the `tofu`
+plan/apply jobs) is Workload Identity Federation: GitHub's OIDC token is
+exchanged for short-lived credentials each run. There is **no stored key to
+rotate** — this covers GCP only; the stored provider tokens above and the
+out-of-band secrets below are separate.
 
 To revoke access, set `disabled = true` on the service account: an in-place update,
 so it lands through the normal PR → merge apply. Removing its `workloadIdentityUser`
@@ -236,6 +237,99 @@ binding in `terraform/infra-shared.tf` instead is a *delete*, which CI's
 destructive-plan gate refuses and branch protection then blocks — that one needs a
 local `make tofu-apply`. Note `tofu_apply_wif` is self-revoking: it strips the
 binding CI's own apply identity depends on.
+
+## exactis (GCP Secret Manager, R2 and age)
+
+`terraform/gcp-exactis.tf` manages five empty Secret Manager shells in
+`jonnyoc-exactis` with zero `secret_version` resources in state: three app
+secrets accessed only by `exactis-runtime` (`session-password`,
+`app-password-hash`, `house-price-region`) and two R2 backup credentials
+accessed only by `exactis-backup` (`r2-backup-access-key-id`,
+`r2-backup-secret-access-key`).
+
+**No trailing newline.** `SESSION_PASSWORD` and `HOUSE_PRICE_REGION` are read
+verbatim without `.trim()`, so always strip newlines when adding a version
+(`printf '%s' "$VALUE" | gcloud secrets versions add … --data-file=-`).
+
+**Rotating app secrets (`session-password`, `app-password-hash`,
+`house-price-region`).** Cloud Run resolves `:latest` Secret Manager env vars
+only on container start, so adding a version does nothing until a new revision
+starts — and an idle previous revision can still accept cookies signed under
+the old `SESSION_PASSWORD`. Follow this sequence without skipping step 5:
+
+1. Add the new secret version with no trailing newline:
+
+   ```bash
+   printf '%s' "$NEW_VALUE" | gcloud secrets versions add <NAME> \
+     --project=jonnyoc-exactis --data-file=-
+   ```
+
+2. Record the revision currently serving:
+
+   ```bash
+   OLD_REV=$(gcloud run services describe exactis \
+     --region=europe-north2 --project=jonnyoc-exactis \
+     --format='value(status.latestReadyRevisionName)')
+   ```
+
+3. Force a new revision with 100% traffic on latest — never `--set-secrets` for
+   a single secret, which strips the other mounted secrets (`--update-labels`
+   is ignored by OpenTofu so drift checks stay clean):
+
+   ```bash
+   gcloud run services update exactis \
+     --region=europe-north2 --project=jonnyoc-exactis \
+     --update-labels="rotated-at=$(date -u +%Y%m%d%H%M%S)" \
+     --to-latest --quiet
+   ```
+
+4. Verify 100% of traffic sits on the new revision and (for `session-password`)
+   an old session cookie redirects to `/login`.
+5. Delete the old revision immediately and destroy the superseded secret
+   version:
+
+   ```bash
+   gcloud run revisions delete "$OLD_REV" \
+     --region=europe-north2 --project=jonnyoc-exactis --quiet
+   gcloud secrets versions destroy <OLD_VER> \
+     --secret=<NAME> --project=jonnyoc-exactis --quiet
+   ```
+
+**R2 (`librarium`) write vs read-only token split.** `librarium` is
+decoupled from `reclusiam` and uses two distinct bucket-scoped R2 API tokens
+(under R2 → Manage API tokens), neither able to touch `reclusiam`:
+
+- **Object Read & Write** scoped strictly to `librarium` — stored only in
+  GCP Secret Manager (`r2-backup-access-key-id` and
+  `r2-backup-secret-access-key`), readable only by `exactis-backup` SA, never in
+  `vault.yml` or on any homelab host. Rotate by minting a replacement token,
+  adding both new Secret Manager versions (no trailing newline), running
+  `gcloud run jobs execute exactis-backup --region=europe-north2 --project=jonnyoc-exactis --wait`
+  (Cloud Run Jobs resolve `:latest` per execution) and confirming the archive
+  lands in R2, then destroying the old Secret Manager versions and revoking the
+  old R2 token.
+- **Object Read only** scoped strictly to `librarium` — used by `auspex`'s
+  `r2_mirror` probe (and `scholam`'s optional R2 mirror), held in `vault.yml`
+  once wired in. It cannot write or delete objects in `librarium`. Rotate
+  by the standard vault procedure (`PLAY=auspex`, plus `PLAY=scholam` if the
+  mirror is enabled), verify with `sudo systemctl start r2-mirror.service`, and
+  revoke the old token.
+
+**`age` backup encryption keypair.** The `exactis-backup` Cloud Run Job carries
+only the non-secret public key (`AGE_RECIPIENT` in `terraform/gcp-exactis.tf`);
+the private key lives only in the password manager (never in GCP, git, or
+`vault.yml`). To rotate:
+
+1. Generate a fresh keypair (`age-keygen`) in `tmpfs` and save the new private
+   key in the password manager **alongside** the old one (retaining the old key
+   to decrypt historical archives).
+2. Update `AGE_RECIPIENT` in `terraform/gcp-exactis.tf`, apply, trigger
+   `gcloud run jobs execute exactis-backup --region=europe-north2 --project=jonnyoc-exactis --wait`,
+   and confirm the fresh archive decrypts with the new private key.
+3. Keep the old private key until archives encrypted to it age out of R2
+   `librarium` (and `scholam-home-backup` / `port-wander` / `reclusiam` if
+   mirrored) — or, on private-key exposure, purge old archives once a fresh
+   export under the new key is verified.
 
 ## Out-of-band secrets
 

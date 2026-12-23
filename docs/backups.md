@@ -8,7 +8,9 @@ loss of the NAS (an off-site mirror with automated read-only snapshots) — with
 the restic repos copied a third time to a second provider that shares neither
 provider nor route with the first. The operator's laptop separately backs itself
 up to the NAS over Time Machine — scrubbed like the rest, but not mirrored
-off-site, since the laptop is its own second copy. Eight layers:
+off-site, since the laptop is its own second copy. Outside the homelab,
+`exactis` backs itself up inside GCP and exports an encrypted weekly copy
+off-GCP to Cloudflare R2. Nine layers:
 
 | Layer | Protects | On the NAS | Cadence | Owned by |
 | --- | --- | --- | --- | --- |
@@ -20,6 +22,7 @@ off-site, since the laptop is its own second copy. Eight layers:
 | Immutable NAS snapshots | `scriptorum`, `astropath` and `xenos` (`arr-data` excluded) | WORM btrfs snapshots (`30d` lock on `scriptorum`, `14d` on `astropath`/`xenos`) | daily | DSM Snapshot Replication — NAS-side |
 | Off-site mirror | the podman + home restic repos and the photo library | Hetzner storage box in Finland, via rogue-trader (+ 8 weekly read-only box snapshots) | weekly, staggered | DSM Hyper Backup + Hetzner Console — NAS/provider-side |
 | Second off-site copy | the podman + home restic repos | Cloudflare R2 `reclusiam`, Western Europe | weekly, staggered | DSM Hyper Backup — NAS-side |
+| Cloud app backup (`exactis`) | Firestore `(default)` + `scenarios` and GCS `.portfolio` blobs in `jonnyoc-exactis` | In-GCP PITR / 14w backups + Cloudflare R2 `librarium`, Western Europe (optional `scholam-home-backup` mirror) | continuous + weekly | `terraform/gcp-exactis.tf` + `exactis` repo |
 
 One clock end to end. Every fleet host keeps `Europe/London`, held by the
 `common` role rather than left to the image; the NAS keeps it too, though it is
@@ -313,3 +316,59 @@ interrupted uploads that bill as storage while appearing in no listing, and
 The probe holds a read-only key, separate from the tasks': a compromised
 `auspex` must not be able to delete the copy it watches. Both are in
 [`secret-rotation.md`](secret-rotation.md).
+
+## Cloud app backup — exactis
+
+`exactis` runs in GCP project `jonnyoc-exactis` (`europe-north2`), holding
+household state in two Firestore Standard databases (`(default)` and
+`scenarios`) and binary `.portfolio` snapshots in GCS bucket
+`jonnyoc-exactis-portfolios`. Protection is split across in-GCP immutability
+and an automated off-GCP 3-2-1 copy.
+
+**In-GCP protections.** The runtime service account (`exactis-runtime`) is
+WORM-constrained by IAM: custom role `exactisAppendOnly`
+(`datastore.entities.{get,list,create}` — no update or delete) on `(default)`,
+mutable read/write (`roles/datastore.user`) scoped only to `scenarios`, and
+`roles/storage.objectCreator` + `roles/storage.objectViewer` (no delete or
+overwrite) on `jonnyoc-exactis-portfolios`. Both Firestore databases carry
+7-day PITR (`POINT_IN_TIME_RECOVERY_ENABLED`), weekly Sunday scheduled backups
+retained for 14 weeks (`8467200s`), and `DELETE_PROTECTION_ENABLED`. The GCS
+bucket carries 30-day Soft Delete with no locked retention policy so future
+pruning stays possible.
+
+**Off-GCP export to R2 (`librarium`).** Every Wednesday at `22:00`
+(`Europe/London` — clear of every homelab job and Sunday DST, and four hours
+ahead of `scholam`'s Thursday `02:00` `home_backup`), Cloud Scheduler triggers
+the keyless Cloud Run Job `exactis-backup`. It runs as a dedicated read-only
+service account (`exactis-backup`, holding `roles/datastore.viewer` and
+`roles/storage.objectViewer`, no app secrets, and no GCP SA keys), streams all
+`(default)` and `scenarios` documents plus every GCS `.portfolio` blob alongside
+a `manifest.sha256`, encrypts the archive with the non-secret `age` public key
+(`AGE_RECIPIENT`; the private key lives only in the password manager, so the
+ciphertext is opaque to both GCP and Cloudflare), and uploads it to the
+dedicated Cloudflare R2 bucket `librarium` (`weur`, decoupled from OpenTofu
+state like `reclusiam`). Keeping `librarium` separate from `reclusiam`
+isolates credentials: the backup job's bucket-scoped R2 Object Read & Write
+token cannot reach `podman.hbk` or `home.hbk`.
+
+**Optional homelab mirror.** A `scholam` timer at Wednesday `23:00` (three
+hours ahead of `scholam`'s `home_backup` at Thursday `02:00`) can pull the
+`age` ciphertext from `librarium` into `/home/jonny/backups/exactis/`
+using a read-only R2 token from the vault — zero GCP credentials on `scholam`.
+From there it enters the existing homelab chain automatically:
+`scholam-home-backup` (Thu `02:00`) → `administratum` 14-day WORM btrfs
+snapshots (`05:00`) → Hetzner `port-wander` (Thu `04:00`) and R2 `reclusiam`
+(Thu `06:00`).
+
+**Monitoring.** `roles/r2_mirror` on `auspex` supports probing `librarium`
+alongside `reclusiam` with its own Object Read-only R2 token, catching an empty
+bucket (`R2MirrorContainerMissing`), missed weekly runs past the 8-day grace
+(`R2MirrorContainerStale`), incomplete uploads (`R2MirrorStrandedParts`), and
+probe faults (`R2MirrorProbeFailed` / `R2MirrorProbeOverdue`). It carries the
+same limit as `reclusiam`: listing the bucket proves an object arrived, not
+that the archive decrypts cleanly or passes `manifest.sha256` — only a restore
+drill verifies that. Role mechanics:
+[`roles/r2_mirror/README.md`](../roles/r2_mirror/README.md); recovery
+(including the mandatory post-restore Cloud Run revision roll) is in
+[`disaster-recovery.md`](disaster-recovery.md); credential split and rotation
+are in [`secret-rotation.md`](secret-rotation.md).

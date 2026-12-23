@@ -18,6 +18,19 @@
       ansible.builtin.command: python3 -m pip --version
       changed_when: false
 
+    # firebase-tools 16+ emulators require Java 25+ on PATH.
+    - name: OpenJDK 27 is usable
+      ansible.builtin.command: java -version
+      register: dev_java_verify
+      changed_when: false
+
+    - name: Java reports version 27
+      ansible.builtin.assert:
+        that:
+          - dev_java_verify.stderr is regex('version "27\.')
+        fail_msg: "expected OpenJDK 27, got: {{ dev_java_verify.stderr }}"
+        quiet: true
+
     # Every check here runs as the owner with their HOME: npm's prefix, the npmrc
     # and the PATH that resolves firebase are all per-user.
     - name: Verify the owner's npm toolchain
@@ -290,6 +303,23 @@
             fail_msg: "missing: {{ item.item }}"
             quiet: true
           loop: "{{ dev_remote_control_files.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Read the Remote Control user units
+          ansible.builtin.slurp:
+            src: "{{ dev_user_home }}/.config/systemd/user/{{ item }}"
+          become: true
+          loop: "{{ dev_remote_control_units }}"
+          register: dev_remote_control_unit_files
+
+        - name: Remote Control units expose ~/.local/bin and ~/.bun/bin on PATH
+          ansible.builtin.assert:
+            that:
+              - "'Environment=PATH=' ~ dev_user_home ~ '/.local/bin:' ~ dev_user_home ~ '/.bun/bin:' in (item.content | b64decode)"
+            fail_msg: "{{ item.item }} PATH does not include ~/.local/bin and ~/.bun/bin"
+            quiet: true
+          loop: "{{ dev_remote_control_unit_files.results }}"
           loop_control:
             label: "{{ item.item }}"
 

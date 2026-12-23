@@ -9,12 +9,15 @@
     r2_mirror_run_prom: "{{ r2_mirror_textfile_dir }}/r2-mirror-run.prom"
     r2_mirror_stub: /tmp/r2-stub.py
     r2_mirror_stub_port: 8099
+    r2_mirror_fail_flag: /tmp/r2-stub-fail-exactis
     # The fixture's newest object per container, as epoch seconds:
-    # home.hbk/two at 2026-08-28T10:00:00Z and podman.hbk/one at
-    # 2026-08-27T06:00:00Z. Spelled out rather than computed — a verify that
+    # home.hbk/two at 2026-08-28T10:00:00Z, podman.hbk/one at
+    # 2026-08-27T06:00:00Z, and exactis-2026-12-22.tar.age at
+    # 2026-12-22T22:00:00Z. Spelled out rather than computed — a verify that
     # re-derives the value from the same expression the probe uses asserts nothing.
     r2_mirror_home_newest: 1787911200
     r2_mirror_podman_newest: 1787810400
+    r2_mirror_exactis_newest: 1797976800
   tasks:
     - name: Stat the probe's script, credentials and units
       ansible.builtin.stat:
@@ -66,9 +69,14 @@
         dest: "{{ r2_mirror_stub }}"
         mode: "0644"
 
+    - name: Ensure no stale partial-failure sentinel exists
+      ansible.builtin.file:
+        path: "{{ r2_mirror_fail_flag }}"
+        state: absent
+
     - name: Start the stub
       ansible.builtin.shell:
-        cmd: nohup python3 {{ r2_mirror_stub }} {{ r2_mirror_stub_port }} >/tmp/r2-stub.log 2>&1 &
+        cmd: nohup python3 {{ r2_mirror_stub }} {{ r2_mirror_stub_port }} {{ r2_mirror_fail_flag }} >/tmp/r2-stub.log 2>&1 &
         executable: /bin/bash
       changed_when: false
 
@@ -151,9 +159,80 @@
           # Present but undeclared — storage the declaration cannot tell you about.
           - "'r2_mirror_container_bytes{container=\"stray.hbk\"} 8000' in prom"
           - "'r2_mirror_container_expected{container=\"stray.hbk\"' not in prom"
+          # Second bucket with its own read-only key and whole-bucket empty prefix.
+          - "'r2_mirror_container_expected{container=\"exactis-backup\"} 1' in prom"
+          - "'r2_mirror_container_bytes{container=\"exactis-backup\"} 5000' in prom"
+          - "'r2_mirror_container_objects{container=\"exactis-backup\"} 1' in prom"
+          - "'r2_mirror_multipart_pending{container=\"exactis-backup\"} 0' in prom"
+          - "'r2_mirror_container_last_write_timestamp_seconds{container=\"exactis-backup\"} ' ~ r2_mirror_exactis_newest in prom"
         quiet: true
       vars:
         prom: "{{ r2_mirror_payload.content | b64decode }}"
+
+    # ── Unit arm, partial-bucket failure: reclusiam still returns 200 while
+    # librarium returns 500. The probe must fail closed as a whole rather
+    # than publishing a half-bucket payload that drops exactis-backup or zeros it.
+    - name: Trigger an error on the second bucket only
+      ansible.builtin.file:
+        path: "{{ r2_mirror_fail_flag }}"
+        state: touch
+        mode: "0644"
+      changed_when: false
+
+    - name: Fire the probe unit with one bucket failing
+      ansible.builtin.systemd_service:
+        name: r2-mirror.service
+        state: started
+      failed_when: false
+      changed_when: false
+
+    - name: Read the probe unit's result after the partial failure
+      ansible.builtin.systemd_service:
+        name: r2-mirror.service
+      register: r2_mirror_unit_partial_fail
+      changed_when: false
+
+    - name: Read the run metric and payload after the partial failure
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ r2_mirror_run_prom }}"
+        - "{{ r2_mirror_prom }}"
+      register: r2_mirror_after_partial_fail
+
+    - name: A single-bucket failure fails closed and leaves the payload untouched
+      ansible.builtin.assert:
+        that:
+          - r2_mirror_unit_partial_fail.status.ActiveState == 'failed'
+          - "'r2_mirror_success 0' in (r2_mirror_after_partial_fail.results[0].content | b64decode)"
+          - r2_mirror_after_partial_fail.results[1].content == r2_mirror_payload.content
+        quiet: true
+
+    - name: Clear the partial-failure sentinel
+      ansible.builtin.file:
+        path: "{{ r2_mirror_fail_flag }}"
+        state: absent
+      changed_when: false
+
+    # Confirm the run metric flips back to 1 once the second bucket recovers, so
+    # the total-outage arm below proves a fresh 1 -> 0 transition rather than
+    # re-reading the partial failure's zero.
+    - name: Fire the probe unit after the second bucket recovers
+      ansible.builtin.systemd_service:
+        name: r2-mirror.service
+        state: started
+      changed_when: false
+
+    - name: Read the run metric after recovery
+      ansible.builtin.slurp:
+        src: "{{ r2_mirror_run_prom }}"
+      register: r2_mirror_run_recovered
+
+    - name: The probe records success again once every bucket answers
+      ansible.builtin.assert:
+        that:
+          - "'r2_mirror_success 1' in (r2_mirror_run_recovered.content | b64decode)"
+        quiet: true
 
     # ── Unit arm, failure: the same fire with the stub gone, so every request
     # errors. ExecStart exits non-zero and the hook must still run and flip the
