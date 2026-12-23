@@ -13,7 +13,7 @@
 # Firestore access (if Firebase were ever enabled, deploy default-deny
 # `allow read, write: if false;` rules on both databases).
 #
-# Out-of-band operator-managed items (see terraform/README.md):
+# Out-of-band operator-managed items (see docs/disaster-recovery.md):
 #   - Secret Manager secret versions (zero google_secret_manager_secret_version
 #     resources here, so plaintext secrets never land in GCS state)
 #   - Google Auth Platform branding / internal OAuth consent screen

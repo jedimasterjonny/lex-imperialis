@@ -43,53 +43,33 @@ resource and stay in the Firebase CLI / the site's repo (the file header lists
 the commands). `google_project` carries `prevent_destroy` + `deletion_policy =
 "PREVENT"` so the retained project can't be torn down by accident.
 
-`gcp-exactis.tf` provisions `jonnyoc-exactis` in `europe-north2` for
-`jedimasterjonny/exactis` via the `google.exactis` and `google-beta.exactis`
-provider aliases (`google_project.exactis` and `google_project_service.exactis`
-stay on the default provider so workload APIs remain off `jonnyoc-website` and
-from-zero creates need no provider override). It manages two Firestore Standard
-databases — `(default)` (append-only for the runtime SA via custom role
-`exactisAppendOnly`) and `scenarios` (read-write via `roles/datastore.user`),
-both with 7-day PITR, 14-week Sunday backup schedules, single-field index
-exemptions, composite indexes, and `DELETE_PROTECTION_ENABLED` — the
-`jonnyoc-exactis-portfolios` GCS bucket (`EUROPE-NORTH2`, 30-day Soft Delete,
-UBLA, PAP enforced; runtime SA holds `objectCreator` + `objectViewer` only),
-the `exactis` Artifact Registry repo (keeps latest 3 versions, prunes untagged
-and older tagged images after 1 day), five empty Secret Manager shells (zero
-`google_secret_manager_secret_version` resources, keeping plaintext secrets out
-of state), the Cloud Run v2 `exactis` service (Direct IAP enabled,
-`invoker_iam_disabled = false` fail-closed with `roles/run.invoker` granted
-only to `gcp-sa-iap`, `min=0, max=1`, 1 vCPU / 1 GiB, 60s, `http1`, `/login`
-startup probe, and `lifecycle.ignore_changes` over deploy-churn fields while
-keeping security and traffic enforced), and the weekly `exactis-backup` Cloud Run Job + Cloud
-Scheduler trigger (`0 22 * * 3`, `Europe/London`) pushing `age`-encrypted
-archives to a decoupled Cloudflare R2 bucket `librarium`. Firebase is not
-enabled on `jonnyoc-exactis`, so only GCP IAM governs Firestore.
+`gcp-exactis.tf` provisions `jonnyoc-exactis` (`europe-north2`) for
+`jedimasterjonny/exactis` via `google.exactis` / `google-beta.exactis` aliases
+— `google_project.exactis` and `google_project_service.exactis` stay on the
+default provider so workload APIs stay off `jonnyoc-website` and from-zero
+creates need no override. It manages Firestore, the portfolios bucket, Artifact
+Registry, five empty Secret Manager shells, the Cloud Run v2 service behind
+Direct IAP (fail-closed via `gcp-sa-iap`, `ignore_changes` over deploy churn),
+and the weekly `exactis-backup` job targeting decoupled R2 bucket `librarium`.
+Firebase stays off so only GCP IAM governs Firestore; secret versions, OAuth
+branding, the IAP allowlist, and `librarium` stay out of OpenTofu (listed in
+the file header; backups, recovery, and rotation live in `docs/`).
 
 `infra-shared.tf` is the keyless-CI plumbing: a dedicated `jonnyoc-infra-shared`
 project (`prevent_destroy` + `deletion_policy = "PREVENT"`) holding a Workload
 Identity Federation pool that lets GitHub Actions authenticate to GCP with no
-service-account keys. The WIF provider's `attribute_condition` pins immutable
-numeric GitHub owner and repository IDs (`lex-imperialis` and `exactis`) rather
-than mutable names, and per-SA bindings pin repository ID, workflow, ref, event,
-and environment — `tofu-plan` to `terraform.yml`, the Firebase Hosting deploy SA
-to `firebase-hosting-merge.yml` on `main`, `tofu-apply` to `terraform.yml` on
-`main` push in `Segmentum Obscurus`, and `github-action-exactis` to `exactis`
-`ci.yml` on `main` (`push` or `workflow_dispatch`) in `production`. On
-`jonnyoc-exactis`, `tofu-plan` and `tofu-apply` are zero-data-plane (no
-`roles/viewer`, no Firestore entity, GCS object, or secret payload access):
-metadata refresh uses `tofuExactisMetadataViewer`, `roles/iam.securityReviewer`,
-`roles/storage.bucketViewer`, `roles/secretmanager.viewer`, `roles/run.viewer`,
-`roles/datastore.backupSchedulesViewer`, `roles/cloudscheduler.viewer`, and
-`roles/serviceusage.serviceUsage{Viewer,Consumer}`. `tofu-apply` spans the three
-managed projects with Delegated Role Grants IAM conditions on its
-`projectIamAdmin` bindings, plus `roles/run.admin`, `roles/cloudscheduler.admin`,
-and scoped `actAs` on `exactis-runtime` and `exactis-backup` for routine Cloud
-Run / Scheduler edits; project create/delete, billing, Firestore DBs, bucket +
-secret shells/IAM, custom roles, and `roles/iap.admin` stay local operator
-applies. `outputs.tf` exposes the provider resource name and the SA emails for
-the workflows' `auth` steps — `exactis`'s `.run.app` URI is omitted so the
-project hash stays out of public CI logs.
+service-account keys. The WIF provider pins immutable numeric GitHub owner and
+repository IDs (`lex-imperialis`, `exactis`), and per-SA bindings pin repo,
+workflow, ref, event, and environment (`tofu-plan`, Firebase deploy,
+`tofu-apply` in `Segmentum Obscurus`, and `github-action-exactis` in
+`production`). On `jonnyoc-exactis`, both CI SAs are zero-data-plane (no
+`roles/viewer`, metadata refresh only — no Firestore, GCS, or secret payload
+reads). `tofu-apply` spans all three projects with Delegated Role Grants IAM
+conditions on `projectIamAdmin` plus routine Cloud Run/Scheduler admin; project
+lifecycle, billing, Firestore DBs, buckets/secrets, custom roles, and
+`roles/iap.admin` stay local operator applies. `outputs.tf` exposes the
+provider resource name and SA emails for CI `auth` steps, omitting `exactis`'s
+`.run.app` URI so the project hash stays out of public logs.
 
 State lives in a GCS bucket (`google_storage_bucket.tofu_state` in
 `infra-shared.tf` — `EUROPE-NORTH1`, versioned, UBLA + public-access-prevention),
@@ -133,7 +113,7 @@ apply the rest normally:
     tofu -chdir=terraform apply
 
 The WIF pool, provider, and SAs (`infra-shared.tf`) are part of that full apply,
-and both GitHub Actions workflows' `auth` steps fail until they exist live — so a
+and the GitHub Actions workflows' `auth` steps fail until they exist live — so a
 from-zero rebuild must run the local apply before CI can authenticate.
 
 The state bucket has its own chicken-and-egg: `backend "gcs"` can't create the
@@ -145,78 +125,19 @@ this config also creates. From zero, init with the backend block commented out
 bucket. Thereafter the bucket itself is, like the WIF pool, local-apply-only (the
 apply SA writes state objects but can't create or reconfigure the bucket).
 
-`jonnyoc-exactis` uses a two-stage local bootstrap (with the vault tokens and
-`GODEBUG=tlsmlkem=1` exported as above) because Cloud Run refuses to create a
-service or job whose Secret Manager shells hold zero versions:
+`jonnyoc-exactis` has a two-stage bootstrap because Cloud Run refuses to create
+a service or job whose Secret Manager shells hold zero versions. Exclude both
+Cloud Run resources (which also excludes their dependent IAM and Scheduler
+resources) on the first local apply, populate the five secrets and OAuth
+consent branding out of band, then run a full `make tofu-apply`:
 
-    # Stage 1 — create project, APIs, IAP service identity, custom roles,
-    # Firestore DBs/indexes/schedules, GCS bucket, AR repo, 5 empty Secret
-    # Manager shells, SAs/IAM, and WIF updates (everything except Cloud Run
-    # service/job, their IAM bindings, and Cloud Scheduler):
     tofu -chdir=terraform apply \
-      -target=google_project.exactis \
-      -target=google_project_service.exactis \
-      -target=google_project_service_identity.exactis_iap \
-      -target=google_project_iam_custom_role.tofu_exactis_metadata_viewer \
-      -target=google_project_iam_custom_role.exactis_append_only \
-      -target=google_firestore_database.exactis_household \
-      -target=google_firestore_database.exactis_scenarios \
-      -target=google_firestore_field.exactis_exemptions \
-      -target=google_firestore_index.exactis \
-      -target=google_firestore_backup_schedule.exactis \
-      -target=google_storage_bucket.exactis_portfolios \
-      -target=google_artifact_registry_repository.exactis \
-      -target=google_secret_manager_secret.exactis \
-      -target=google_service_account.exactis_runtime \
-      -target=google_service_account.exactis_backup \
-      -target=google_service_account.github_action_exactis \
-      -target=google_project_iam_member.exactis_runtime_household_db \
-      -target=google_project_iam_member.exactis_runtime_scenarios_db \
-      -target=google_storage_bucket_iam_member.exactis_runtime_portfolios \
-      -target=google_secret_manager_secret_iam_member.exactis_runtime_secrets \
-      -target=google_project_iam_member.exactis_backup_datastore_viewer \
-      -target=google_storage_bucket_iam_member.exactis_backup_portfolios_viewer \
-      -target=google_secret_manager_secret_iam_member.exactis_backup_secrets \
-      -target=google_artifact_registry_repository_iam_member.github_action_exactis_writer \
-      -target=google_service_account_iam_member.github_action_exactis_act_as_runtime \
-      -target=google_service_account_iam_member.github_action_exactis_act_as_backup \
-      -target=google_iam_workload_identity_pool_provider.github \
-      -target=google_service_account_iam_member.github_action_exactis_wif \
-      -target=google_project_iam_member.tofu_plan_reads \
-      -target=google_project_iam_member.tofu_apply \
-      -target=google_service_account_iam_member.tofu_apply_exactis_act_as
+      -exclude=google_cloud_run_v2_service.exactis \
+      -exclude=google_cloud_run_v2_job.exactis_backup
 
-    # Out-of-band operator setup before Stage 2:
-    #   1. Create Cloudflare R2 bucket `librarium` (weur, decoupled from
-    #      OpenTofu like `reclusiam`) and mint an Object Read & Write token for
-    #      the backup job (plus a separate Object Read only token for auspex's
-    #      r2_mirror probe and scholam's r2_pull mirror).
-    #   2. Generate an age keypair (`age-keygen`): store the private key in the
-    #      password manager only, and set `exactis_backup_age_recipient` in
-    #      terraform/gcp-exactis.tf to the `age1...` public key.
-    #   3. Populate all 5 secrets with NO trailing newline (brand-new
-    #      session-password and app-password-hash, house-price-region, and the
-    #      2 R2 backup key secrets):
-    printf '%s' '<VALUE>' | gcloud secrets versions add <NAME> \
-      --project=jonnyoc-exactis --data-file=-
-    #   4. Configure Google Auth Platform -> Branding / OAuth consent screen
-    #      (Audience: Internal, org 983523067919) on jonnyoc-exactis.
-
-    # Stage 2 — create Cloud Run service, IAP invoker, backup job, and scheduler:
-    make tofu-apply
-
-    # Out-of-band IAP allowlist (keeps personal Workspace emails out of git):
-    gcloud iap web add-iam-policy-binding --resource-type=cloud-run \
-      --service=exactis --region=europe-north2 --project=jonnyoc-exactis \
-      --member=user:<WORKSPACE_EMAIL> --role=roles/iap.httpsResourceAccessor
-
-    # Trigger exactis CI (ci.yml workflow_dispatch on main) to push both the
-    # app and exactis-backup digest-pinned images to Artifact Registry and
-    # update the Cloud Run service and job in-place.
-
-If Stage 2 returns `FAILED_PRECONDITION` when binding `gcp-sa-iap` under the
-legacy `iam.allowedPolicyMemberDomains` org policy below, migrate that policy
-to `iam.managed.allowedPolicyMembers` allowing Google-managed service agents.
+The full from-zero sequence — secret population, OAuth branding, `librarium` R2
+and `age` setup, Direct IAP allowlist, and deploying both Cloud Run images via
+`exactis` CI — lives in [`docs/disaster-recovery.md`](../docs/disaster-recovery.md#exactis-gcp).
 
 Org-level policies and post-enablement GCP hardening stay operator-managed outside
 OpenTofu so CI's `tofu-plan` and `tofu-apply` SAs remain scoped strictly to the
@@ -232,8 +153,10 @@ calls and revoking it afterwards:
     gcloud resource-manager org-policies enable-enforce iam.disableServiceAccountKeyUpload --organization=983523067919
     gcloud resource-manager org-policies allow iam.allowedPolicyMemberDomains <CUSTOMER_ID> --organization=983523067919
     gcloud resource-manager org-policies enable-enforce compute.skipDefaultNetworkCreation --organization=983523067919
+    # If binding gcp-sa-iap returns FAILED_PRECONDITION under iam.allowedPolicyMemberDomains,
+    # migrate to iam.managed.allowedPolicyMembers allowing Google-managed service agents.
     # Also enforce iam.managed.disableServiceAccountKeyCreation via `gcloud org-policies set-policy`
-    # and delete any project-level override (`gcloud resource-manager org-policies delete ...`) so both projects inherit.
+    # and delete any project-level override (`gcloud resource-manager org-policies delete ...`) so every project inherits.
 
     # jonnyoc-website — restrict Firebase's auto-created Browser API key (UID from `gcloud services api-keys list`)
     # and disable the unused Admin SDK SA (leave gcp-sa-firebase untouched):
