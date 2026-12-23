@@ -272,23 +272,27 @@ review. Advisory, so it is not a required check and needs no always-reporting
 gate job.
 
 Opt-in: add the **`review`** label. Renovate's arrives as its own `labeled`
-event, since neither the REST nor the GraphQL create-PR call accepts labels;
-`opened` covers the browser's create form, which attaches them as part of
+event, since neither the REST nor the GraphQL create-PR call accepts labels, and
+the job skips `opened` for `renovate[bot]` so GitHub's late hydration of
+`opened` (with the label already attached) does not run the review twice;
+`opened` stays for the browser's create form, which attaches labels as part of
 creation. Fork PRs are skipped, GitHub withholding secrets from them, and so are
 drafts: label a draft and it is reviewed when it leaves draft, via
 `ready_for_review`.
 
 There is no `synchronize` trigger, and the guard ignores any label other than
-`review`, because upstream declines a PR it has already commented on: a second
-run spends quota to return clean. The review is therefore once per PR, which has
-a consequence worth holding onto at sign-off — **when Renovate force-pushes a
-major to a newer version in the same range, the review on the page is of the
-superseded diff**, not of what would merge. Re-adding `synchronize` would not
-fix it, since upstream would decline that run too. Two gestures do re-run: a
-reviewed PR pushed back to draft and marked ready, and a close-and-reopen. Both
-usually cost only that decline — but upstream's test is whether Claude has
-already commented, so if the first run errored or posted nothing, the second is
-a full review.
+`review`, because upstream declines a PR it has already commented on. Before
+starting Claude, the job checks both REST comment endpoints for an existing
+`claude[bot]` comment and short-circuits if one is present — avoiding a wasted
+decline (which `review-outcome` would also misreport as a silent run, since it
+scopes to `created_at >= started_at`). The review is therefore once per PR,
+which has a consequence worth holding onto at sign-off — **when Renovate
+force-pushes a major to a newer version in the same range, the review on the
+page is of the superseded diff**, not of what would merge. Re-adding
+`synchronize` would not fix it, since upstream would decline that run too. Two
+gestures do re-run: a reviewed PR pushed back to draft and marked ready, and a
+close-and-reopen. Both short-circuit at zero quota once Claude has commented,
+and still run a full review if the first run errored or posted nothing.
 
 Renovate applies that label to every update that does not automerge
 (`renovate.json`): majors and replacements by update type, and each dependency
