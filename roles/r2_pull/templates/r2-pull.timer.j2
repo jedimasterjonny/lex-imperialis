@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Weekly Cloudflare R2 backup archive pull
+
+[Timer]
+OnCalendar={{ r2_pull_oncalendar }}
+# Persistent so a host powered off across the Wednesday slot catches up on boot
+# rather than waiting another week and tripping R2PullOverdue.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

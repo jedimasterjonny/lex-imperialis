@@ -1,0 +1,53 @@
+---
+# Cloudflare R2 bucket to pull from (e.g. librarium). Required and asserted
+# non-empty at converge so the role never defaults silently to the wrong bucket.
+r2_pull_bucket: ""
+
+# S3 endpoint, path style — same account endpoint as r2_mirror. The molecule
+# scenario overrides this to point at its local stub.
+r2_pull_endpoint: "https://7663931fe9b786a37028a39541dbfa34.r2.cloudflarestorage.com"
+
+# Object key prefix to list and filter (e.g. "exactis/").
+r2_pull_prefix: ""
+
+# Only objects ending with this suffix are downloaded and managed by local
+# retention, keeping stray markers or non-archive files untouched.
+r2_pull_suffix: ".tar.gz.age"
+
+# Local destination directory (e.g. /home/jonny/backups/exactis). Required and
+# asserted non-empty at converge.
+r2_pull_dest: ""
+
+# Owner, group and modes for the destination directory and pulled archives.
+r2_pull_owner: jonny
+r2_pull_group: users
+r2_pull_dir_mode: "0750"
+r2_pull_file_mode: "0640"
+
+# Keep the latest N matching archives locally, pruning older matching files in
+# r2_pull_dest only after a complete, verified sync. Set to 0 to keep all
+# matching objects without pruning. Four weekly copies (~11 MB for exactis)
+# bound local disk usage while scholam-home-backup (8 weekly / 6 monthly) and
+# its off-site copies retain deeper history.
+r2_pull_keep_latest: 4
+
+# Read-only S3 credentials, rendered to r2_pull_env_file. Empty placeholders so
+# the role converges with no vault, as molecule does.
+r2_pull_access_key_id: ""
+r2_pull_secret_access_key: ""
+
+# 0600 root-only EnvironmentFile read by the systemd unit.
+r2_pull_env_file: /etc/r2-pull/env
+
+# node_exporter textfile-collector directory for r2-pull-run.prom. Must match
+# node_exporter_textfile_directory.
+r2_pull_textfile_dir: /var/lib/node_exporter/textfile_collector
+
+# Weekly on Wednesday 23:00 (Europe/London): an hour after the exactis-backup
+# Cloud Run Job (Wed 22:00) and three hours clear before scholam's home_backup
+# (Thu 02:00).
+r2_pull_oncalendar: "Wed *-*-* 23:00:00"
+
+# Installed scripts. /usr/local/sbin: root-only, like the other oneshots.
+r2_pull_script: /usr/local/sbin/r2-pull.py
+r2_pull_metric_script: /usr/local/sbin/r2-pull-metric.sh

@@ -1,0 +1,504 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - ../../defaults/main.yml
+  vars:
+    r2_pull_verify_dest: /home/r2pull/backups/exactis
+    r2_pull_run_prom: "{{ r2_pull_textfile_dir }}/r2-pull-run.prom"
+    r2_pull_stub: /tmp/r2-pull-stub.py
+    r2_pull_stub_port: 8098
+    r2_pull_stub_state: /tmp/r2-pull-stub-state
+  tasks:
+    - name: Stat the pull script, credentials, units and destination directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ r2_pull_script }}"
+        - "{{ r2_pull_metric_script }}"
+        - "{{ r2_pull_env_file }}"
+        - /etc/systemd/system/r2-pull.service
+        - /etc/systemd/system/r2-pull.timer
+        - /home/r2pull/backups
+        - "{{ r2_pull_verify_dest }}"
+      register: r2_pull_files
+
+    - name: Every artefact is installed, credentials are root-only and destination is owned by r2pull
+      ansible.builtin.assert:
+        that:
+          - r2_pull_files.results | rejectattr('stat.exists') | list | length == 0
+          - r2_pull_files.results[2].stat.mode == '0600'
+          - r2_pull_files.results[2].stat.pw_name == 'root'
+          - r2_pull_files.results[5].stat.pw_name == 'r2pull'
+          - r2_pull_files.results[6].stat.pw_name == 'r2pull'
+          - r2_pull_files.results[6].stat.gr_name == 'users'
+          - r2_pull_files.results[6].stat.mode == '0750'
+        quiet: true
+
+    - name: Read the pull timer's state
+      ansible.builtin.systemd_service:
+        name: r2-pull.timer
+      register: r2_pull_timer
+      changed_when: false
+
+    - name: The timer is enabled and active
+      ansible.builtin.assert:
+        that:
+          - r2_pull_timer.status.UnitFileState == 'enabled'
+          - r2_pull_timer.status.ActiveState == 'active'
+        quiet: true
+
+    - name: Stop the timer for the duration of the checks
+      ansible.builtin.systemd_service:
+        name: r2-pull.timer
+        state: stopped
+
+    - name: Stop any leftover stub from a previous verify run
+      ansible.builtin.command:
+        cmd: pkill -f "{{ r2_pull_stub }}"
+      failed_when: false
+      changed_when: false
+
+    - name: Wait for stub port to be free
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ r2_pull_stub_port }}"
+        state: stopped
+        timeout: 10
+
+    - name: Find any leftover files in the destination directory
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_preexisting
+
+    - name: Reset stub state and destination directory
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ [r2_pull_stub_state] + (r2_pull_preexisting.files | map(attribute='path') | list) }}"
+      changed_when: false
+
+    - name: Create stub state directory
+      ansible.builtin.file:
+        path: "{{ r2_pull_stub_state }}"
+        state: directory
+        mode: "0755"
+      changed_when: false
+
+    - name: Seed a stale temp file and a non-matching local file
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ r2_pull_verify_dest }}/{{ item.name }}"
+        owner: r2pull
+        group: users
+        mode: "0640"
+      loop:
+        - name: .r2-pull.stale
+          content: "leftover-temp"
+        - name: keep-me.txt
+          content: "operator-note"
+      changed_when: false
+
+    - name: Install the stub S3 endpoint
+      ansible.builtin.copy:
+        src: r2-pull-stub.py
+        dest: "{{ r2_pull_stub }}"
+        mode: "0644"
+
+    - name: Start the stub
+      ansible.builtin.shell:
+        cmd: nohup python3 {{ r2_pull_stub }} {{ r2_pull_stub_port }} {{ r2_pull_stub_state }} >/tmp/r2-pull-stub.log 2>&1 &
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Wait for the stub to accept
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ r2_pull_stub_port }}"
+        timeout: 10
+
+    # ── First pull: prefix-filtered paginated listing returns 3 matching archives
+    # plus readme.txt and folder marker (out-of-prefix archive excluded).
+    # keep_latest=2 must download only week 2 and week 3, sweep .r2-pull.stale,
+    # and leave keep-me.txt untouched.
+    - name: Fire the pull unit against the stub
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      changed_when: false
+
+    - name: Read the pull unit result
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+      register: r2_pull_unit_ok
+      changed_when: false
+
+    - name: Slurp the run metric after the first pull
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_run_prom }}"
+      register: r2_pull_run_ok
+
+    - name: List files landed in the destination directory
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_landed
+
+    - name: Read week 3 archive content
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_verify_dest }}/exactis-backup-20261216T220000Z.tar.gz.age"
+      register: r2_pull_week3_content
+
+    - name: Stat week 3 archive
+      ansible.builtin.stat:
+        path: "{{ r2_pull_verify_dest }}/exactis-backup-20261216T220000Z.tar.gz.age"
+      register: r2_pull_week3_stat
+
+    - name: Read download log after first pull
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_stub_state }}/downloads.log"
+      register: r2_pull_downloads_first
+
+    - name: First pull fetched newest two archives, swept stale temp and kept non-matching file
+      ansible.builtin.assert:
+        that:
+          - r2_pull_unit_ok.status.ActiveState == 'inactive'
+          - r2_pull_unit_ok.status.Result == 'success'
+          - "'r2_pull_success 1' in run_prom"
+          - "'r2_pull_last_run_timestamp_seconds ' in run_prom"
+          - landed_names == ['exactis-backup-20261209T220000Z.tar.gz.age', 'exactis-backup-20261216T220000Z.tar.gz.age', 'keep-me.txt']
+          - (r2_pull_week3_content.content | b64decode) == 'archive-week-3-payload'
+          - r2_pull_week3_stat.stat.pw_name == 'r2pull'
+          - r2_pull_week3_stat.stat.gr_name == 'users'
+          - r2_pull_week3_stat.stat.mode == '0640'
+          - download_lines | length == 2
+        quiet: true
+      vars:
+        run_prom: "{{ r2_pull_run_ok.content | b64decode }}"
+        landed_names: "{{ r2_pull_landed.files | map(attribute='path') | map('basename') | sort }}"
+        download_lines: "{{ (r2_pull_downloads_first.content | b64decode).splitlines() }}"
+
+    # ── Idempotent re-run: both archives already match size and MD5 ETag, so
+    # zero GetObject calls should be issued.
+    - name: Fire the pull unit a second time with unchanged bucket state
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      changed_when: false
+
+    - name: Read download log after idempotent re-run
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_stub_state }}/downloads.log"
+      register: r2_pull_downloads_second
+
+    - name: Idempotent re-run performs zero additional downloads
+      ansible.builtin.assert:
+        that:
+          - r2_pull_downloads_second.content == r2_pull_downloads_first.content
+        quiet: true
+
+    # ── HTTP 500 failure: must fail closed (1 -> 0) and preserve local archives.
+    - name: Switch stub to HTTP 500 error mode
+      ansible.builtin.copy:
+        content: "error\n"
+        dest: "{{ r2_pull_stub_state }}/mode"
+        mode: "0644"
+      changed_when: false
+
+    - name: Fire the pull unit against HTTP 500
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      failed_when: false
+      changed_when: false
+
+    - name: Read unit state after HTTP 500
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+      register: r2_pull_unit_500
+      changed_when: false
+
+    - name: Slurp run metric after HTTP 500
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_run_prom }}"
+      register: r2_pull_run_500
+
+    - name: List local files after HTTP 500
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_after_500
+
+    - name: HTTP 500 fails closed and preserves local archives
+      ansible.builtin.assert:
+        that:
+          - r2_pull_unit_500.status.ActiveState == 'failed'
+          - "'r2_pull_success 0' in (r2_pull_run_500.content | b64decode)"
+          - landed_names == ['exactis-backup-20261209T220000Z.tar.gz.age', 'exactis-backup-20261216T220000Z.tar.gz.age', 'keep-me.txt']
+        quiet: true
+      vars:
+        landed_names: "{{ r2_pull_after_500.files | map(attribute='path') | map('basename') | sort }}"
+
+    # ── Recover back to 1 before testing empty listing so each failure arm
+    # proves a fresh 1 -> 0 transition.
+    - name: Switch stub back to ok mode
+      ansible.builtin.copy:
+        content: "ok\n"
+        dest: "{{ r2_pull_stub_state }}/mode"
+        mode: "0644"
+      changed_when: false
+
+    - name: Fire the pull unit to reset success to 1
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      changed_when: false
+
+    # ── Empty-listing failure: bucket returns zero objects; must fail closed and
+    # keep existing local archives untouched.
+    - name: Switch stub to empty listing mode
+      ansible.builtin.copy:
+        content: "empty\n"
+        dest: "{{ r2_pull_stub_state }}/mode"
+        mode: "0644"
+      changed_when: false
+
+    - name: Fire the pull unit against an empty listing
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      failed_when: false
+      changed_when: false
+
+    - name: Read unit state after empty listing
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+      register: r2_pull_unit_empty
+      changed_when: false
+
+    - name: Slurp run metric after empty listing
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_run_prom }}"
+      register: r2_pull_run_empty
+
+    - name: List local files after empty listing
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_after_empty
+
+    - name: Empty listing fails closed and preserves local archives
+      ansible.builtin.assert:
+        that:
+          - r2_pull_unit_empty.status.ActiveState == 'failed'
+          - "'r2_pull_success 0' in (r2_pull_run_empty.content | b64decode)"
+          - landed_names == ['exactis-backup-20261209T220000Z.tar.gz.age', 'exactis-backup-20261216T220000Z.tar.gz.age', 'keep-me.txt']
+        quiet: true
+      vars:
+        landed_names: "{{ r2_pull_after_empty.files | map(attribute='path') | map('basename') | sort }}"
+
+    # ── Corrupt-payload failure (ETag MD5 mismatch): reset to 1, remove week 2
+    # locally so the pull must fetch week 2 under corrupt mode. Must attempt
+    # GetObject, fail closed (1 -> 0), and leave no temp or corrupt file behind.
+    - name: Reset stub to ok mode before corrupt-payload check
+      ansible.builtin.copy:
+        content: "ok\n"
+        dest: "{{ r2_pull_stub_state }}/mode"
+        mode: "0644"
+      changed_when: false
+
+    - name: Fire the pull unit to confirm success is 1 before corrupt check
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      changed_when: false
+
+    - name: Switch stub to corrupt payload mode
+      ansible.builtin.copy:
+        content: "corrupt\n"
+        dest: "{{ r2_pull_stub_state }}/mode"
+        mode: "0644"
+      changed_when: false
+
+    - name: Remove week 2 locally so the pull must fetch it under corrupt mode
+      ansible.builtin.file:
+        path: "{{ r2_pull_verify_dest }}/exactis-backup-20261209T220000Z.tar.gz.age"
+        state: absent
+      changed_when: false
+
+    - name: Fire the pull unit against a corrupt payload
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      failed_when: false
+      changed_when: false
+
+    - name: Read unit state after corrupt download
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+      register: r2_pull_unit_corrupt
+      changed_when: false
+
+    - name: Slurp run metric after corrupt download
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_run_prom }}"
+      register: r2_pull_run_corrupt
+
+    - name: Read download log after corrupt download
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_stub_state }}/downloads.log"
+      register: r2_pull_downloads_corrupt
+
+    - name: List local files after corrupt download
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_after_corrupt
+
+    - name: Corrupt download fails closed, attempted GetObject and left no temp file
+      ansible.builtin.assert:
+        that:
+          - r2_pull_unit_corrupt.status.ActiveState == 'failed'
+          - "'r2_pull_success 0' in (r2_pull_run_corrupt.content | b64decode)"
+          - download_lines | length == 3
+          - landed_names == ['exactis-backup-20261216T220000Z.tar.gz.age', 'keep-me.txt']
+        quiet: true
+      vars:
+        landed_names: "{{ r2_pull_after_corrupt.files | map(attribute='path') | map('basename') | sort }}"
+        download_lines: "{{ (r2_pull_downloads_corrupt.content | b64decode).splitlines() }}"
+
+    # ── Truncated-transfer failure: week 2 still absent; stub returns short body.
+    - name: Switch stub to truncated payload mode
+      ansible.builtin.copy:
+        content: "truncated\n"
+        dest: "{{ r2_pull_stub_state }}/mode"
+        mode: "0644"
+      changed_when: false
+
+    - name: Fire the pull unit against a truncated payload
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      failed_when: false
+      changed_when: false
+
+    - name: Read unit state after truncated download
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+      register: r2_pull_unit_truncated
+      changed_when: false
+
+    - name: Read download log after truncated download
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_stub_state }}/downloads.log"
+      register: r2_pull_downloads_truncated
+
+    - name: List local files after truncated download
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_after_truncated
+
+    - name: Truncated download fails closed, attempted GetObject and left no temp file
+      ansible.builtin.assert:
+        that:
+          - r2_pull_unit_truncated.status.ActiveState == 'failed'
+          - download_lines | length == 4
+          - landed_names == ['exactis-backup-20261216T220000Z.tar.gz.age', 'keep-me.txt']
+        quiet: true
+      vars:
+        landed_names: "{{ r2_pull_after_truncated.files | map(attribute='path') | map('basename') | sort }}"
+        download_lines: "{{ (r2_pull_downloads_truncated.content | b64decode).splitlines() }}"
+
+    # ── Recovery + retention pruning: week 4 arrives cleanly; unit flips back to
+    # success=1, downloads week 4, prunes old archive, and preserves keep-me.txt.
+    - name: Switch stub to week4 mode
+      ansible.builtin.copy:
+        content: "week4\n"
+        dest: "{{ r2_pull_stub_state }}/mode"
+        mode: "0644"
+      changed_when: false
+
+    - name: Seed an old local archive to verify retention pruning
+      ansible.builtin.copy:
+        content: "archive-week-1-payload"
+        dest: "{{ r2_pull_verify_dest }}/exactis-backup-20261202T220000Z.tar.gz.age"
+        owner: r2pull
+        group: users
+        mode: "0640"
+      changed_when: false
+
+    - name: Fire the pull unit with week 4 available
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      changed_when: false
+
+    - name: Slurp run metric after week 4 pull
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_run_prom }}"
+      register: r2_pull_run_week4
+
+    - name: List local files after week 4 pull
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_after_week4
+
+    - name: Recovery downloads week 4, prunes week 1, preserves non-matching file and flips success to 1
+      ansible.builtin.assert:
+        that:
+          - "'r2_pull_success 1' in (r2_pull_run_week4.content | b64decode)"
+          - landed_names == ['exactis-backup-20261216T220000Z.tar.gz.age', 'exactis-backup-20261223T220000Z.tar.gz.age', 'keep-me.txt']
+        quiet: true
+      vars:
+        landed_names: "{{ r2_pull_after_week4.files | map(attribute='path') | map('basename') | sort }}"
+
+    # ── Endpoint unreachable: stub stopped and port confirmed closed; unit fails
+    # closed (1 -> 0) and leaves local archives untouched.
+    - name: Stop the stub
+      ansible.builtin.command:
+        cmd: pkill -f "{{ r2_pull_stub }}"
+      changed_when: false
+
+    - name: Wait for stub port to close
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ r2_pull_stub_port }}"
+        state: stopped
+        timeout: 10
+
+    - name: Fire the pull unit with endpoint unreachable
+      ansible.builtin.systemd_service:
+        name: r2-pull.service
+        state: started
+      failed_when: false
+      changed_when: false
+
+    - name: Slurp run metric after unreachable failure
+      ansible.builtin.slurp:
+        src: "{{ r2_pull_run_prom }}"
+      register: r2_pull_run_down
+
+    - name: List local files after unreachable failure
+      ansible.builtin.find:
+        paths: "{{ r2_pull_verify_dest }}"
+        hidden: true
+      register: r2_pull_after_down
+
+    - name: Unreachable endpoint records failure and leaves local archives untouched
+      ansible.builtin.assert:
+        that:
+          - "'r2_pull_success 0' in (r2_pull_run_down.content | b64decode)"
+          - landed_names == ['exactis-backup-20261216T220000Z.tar.gz.age', 'exactis-backup-20261223T220000Z.tar.gz.age', 'keep-me.txt']
+        quiet: true
+      vars:
+        landed_names: "{{ r2_pull_after_down.files | map(attribute='path') | map('basename') | sort }}"
+
+    # Restore timer so verify is re-runnable against the same converged instance.
+    - name: Restart the pull timer
+      ansible.builtin.systemd_service:
+        name: r2-pull.timer
+        state: started

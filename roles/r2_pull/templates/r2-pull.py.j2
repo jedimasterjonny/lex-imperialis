@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+# {{ ansible_managed }}
+# Pulls encrypted backup archives from a Cloudflare R2 bucket into a local
+# directory using read-only S3 credentials and zero external dependencies.
+# Operates through a symlink-free dir_fd with O_NOFOLLOW/fchown/fchmod/fsync so
+# a root service writing into a user-owned directory cannot be redirected by
+# symlinks, skips already-present files matching size/ETag, and fails closed on
+# any error or empty listing without pruning local copies.
+BUCKET = {{ r2_pull_bucket | to_json }}
+ENDPOINT = {{ r2_pull_endpoint | to_json }}
+PREFIX = {{ r2_pull_prefix | to_json }}
+SUFFIX = {{ r2_pull_suffix | to_json }}
+DEST_DIR = {{ r2_pull_dest | to_json }}
+OWNER = {{ r2_pull_owner | to_json }}
+GROUP = {{ r2_pull_group | to_json }}
+FILE_MODE = int({{ r2_pull_file_mode | string | to_json }}, 8)
+KEEP_LATEST = {{ r2_pull_keep_latest | int }}
+{% raw %}
+import datetime
+import grp
+import hashlib
+import hmac
+import os
+import pwd
+import secrets
+import signal
+import stat
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+REGION = "auto"
+SERVICE = "s3"
+TIMEOUT = 60
+CHUNK_SIZE = 65536
+MAX_LIST_BYTES = 10 * 1024 * 1024
+MAX_PAGES = 1000
+TMP_PREFIX = ".r2-pull."
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"unexpected redirect to {newurl}", headers, fp
+        )
+
+
+OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _handle_sigterm(_signum, _frame):
+    raise SystemExit(1)
+
+
+def _sign(key, msg):
+    return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+
+def _credentials():
+    access_key = os.environ.get("R2_PULL_ACCESS_KEY_ID", "")
+    secret_key = os.environ.get("R2_PULL_SECRET_ACCESS_KEY", "")
+    if not access_key or not secret_key:
+        raise RuntimeError(
+            "R2_PULL_ACCESS_KEY_ID/R2_PULL_SECRET_ACCESS_KEY are empty"
+        )
+    return access_key, secret_key
+
+
+def signed_request(path, params=None):
+    """Build one AWS SigV4-signed GET Request against the R2 endpoint."""
+    access_key, secret_key = _credentials()
+    parsed = urllib.parse.urlsplit(ENDPOINT)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise RuntimeError(f"invalid endpoint URL: {ENDPOINT!r}")
+    host = parsed.netloc
+    canonical_uri = urllib.parse.quote(path, safe="/-_.~")
+    query = "&".join(
+        f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}"
+        for k, v in sorted((params or {}).items())
+    )
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amzdate = now.strftime("%Y%m%dT%H%M%SZ")
+    datestamp = now.strftime("%Y%m%d")
+    payload_hash = hashlib.sha256(b"").hexdigest()
+    signed_headers = "host;x-amz-content-sha256;x-amz-date"
+
+    canonical = "\n".join([
+        "GET",
+        canonical_uri,
+        query,
+        f"host:{host}",
+        f"x-amz-content-sha256:{payload_hash}",
+        f"x-amz-date:{amzdate}",
+        "",
+        signed_headers,
+        payload_hash,
+    ])
+    scope = f"{datestamp}/{REGION}/{SERVICE}/aws4_request"
+    to_sign = "\n".join([
+        "AWS4-HMAC-SHA256",
+        amzdate,
+        scope,
+        hashlib.sha256(canonical.encode()).hexdigest(),
+    ])
+    signing_key = _sign(
+        _sign(_sign(_sign(f"AWS4{secret_key}".encode(), datestamp), REGION), SERVICE),
+        "aws4_request",
+    )
+    signature = hmac.new(signing_key, to_sign.encode(), hashlib.sha256).hexdigest()
+
+    url = f"{parsed.scheme}://{host}{canonical_uri}"
+    if query:
+        url = f"{url}?{query}"
+
+    return urllib.request.Request(
+        url,
+        headers={
+            "Host": host,
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-date": amzdate,
+            "Authorization": (
+                f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
+                f"SignedHeaders={signed_headers}, Signature={signature}"
+            ),
+        },
+    )
+
+
+def _open_dir_nofollow(path):
+    """Open an absolute directory walking each component with O_NOFOLLOW."""
+    if not path.startswith("/"):
+        raise RuntimeError(f"destination must be an absolute path: {path!r}")
+    parts = [part for part in path.split("/") if part]
+    if any(part in (".", "..") for part in parts):
+        raise RuntimeError(f"destination contains dot segments: {path!r}")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for part in parts:
+            next_fd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _text(element, tag):
+    found = element.find(f"{{*}}{tag}")
+    return found.text if found is not None else None
+
+
+def _is_md5_etag(etag):
+    return len(etag) == 32 and all(c in "0123456789abcdef" for c in etag.lower())
+
+
+def _fd_md5(fd):
+    digest = hashlib.md5(usedforsecurity=False)
+    with os.fdopen(fd, "rb") as handle:
+        while True:
+            chunk = handle.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def list_objects():
+    """List matching backup archives: (rel_name, key, size, modified_epoch, etag)."""
+    out, token = [], None
+    seen_tokens = set()
+    for _ in range(MAX_PAGES):
+        params = {"list-type": "2"}
+        if PREFIX:
+            params["prefix"] = PREFIX
+        if token:
+            params["continuation-token"] = token
+        request = signed_request(f"/{BUCKET}", params)
+        with OPENER.open(request, timeout=TIMEOUT) as response:
+            body = response.read(MAX_LIST_BYTES + 1)
+        if len(body) > MAX_LIST_BYTES:
+            raise RuntimeError(
+                f"{BUCKET}: listing response exceeded {MAX_LIST_BYTES} bytes"
+            )
+        root = ET.fromstring(body)
+        for contents in root.findall("{*}Contents"):
+            key = _text(contents, "Key") or ""
+            size = int(_text(contents, "Size") or "0")
+            modified = _text(contents, "LastModified")
+            etag = (_text(contents, "ETag") or "").strip('"')
+            if size <= 0 or key.endswith("/"):
+                continue
+            if not key.startswith(PREFIX) or not key.endswith(SUFFIX):
+                continue
+            rel = key[len(PREFIX):]
+            if not rel or "/" in rel or rel in (".", "..") or rel.startswith("."):
+                continue
+            stamp = datetime.datetime.fromisoformat(modified).timestamp()
+            out.append((rel, key, size, stamp, etag))
+        if _text(root, "IsTruncated") != "true":
+            return out
+        token = _text(root, "NextContinuationToken")
+        if not token:
+            return out
+        if token in seen_tokens:
+            raise RuntimeError(f"{BUCKET}: repeating continuation token {token!r}")
+        seen_tokens.add(token)
+    raise RuntimeError(f"{BUCKET}: listing exceeded {MAX_PAGES} pages")
+
+
+def already_present(dir_fd, rel, size, etag):
+    """True when rel in dir_fd is a regular file holding the exact remote object."""
+    try:
+        st = os.stat(rel, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size != size:
+        return False
+    if not _is_md5_etag(etag):
+        return True
+    try:
+        fd = os.open(rel, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError:
+        return False
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size != size:
+            os.close(fd)
+            return False
+    except Exception:
+        os.close(fd)
+        raise
+    return _fd_md5(fd) == etag.lower()
+
+
+def _create_temp(dir_fd):
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+    for _ in range(16):
+        name = f"{TMP_PREFIX}{secrets.token_hex(8)}"
+        try:
+            fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+        return fd, name
+    raise RuntimeError("could not allocate unique temp file in destination")
+
+
+def download_atomic(dir_fd, rel, key, size, modified, listing_etag, uid, gid):
+    """Stream object to a dir_fd temp file, verify size/ETag, fchown/fchmod/fsync and rename."""
+    request = signed_request(f"/{BUCKET}/{key}")
+    fd, tmp_name = _create_temp(dir_fd)
+    try:
+        written = 0
+        digest = hashlib.md5(usedforsecurity=False)
+        with OPENER.open(request, timeout=TIMEOUT) as response:
+            response_etag = (response.headers.get("ETag") or "").strip('"')
+            if (
+                response_etag
+                and listing_etag
+                and response_etag.lower() != listing_etag.lower()
+            ):
+                raise RuntimeError(
+                    f"{key}: ETag changed between list and fetch "
+                    f"({listing_etag} != {response_etag})"
+                )
+            with os.fdopen(fd, "wb") as out:
+                fd = None
+                while True:
+                    chunk = response.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > size:
+                        raise RuntimeError(
+                            f"{key}: response exceeded listed size ({written} > {size} bytes)"
+                        )
+                    out.write(chunk)
+                    digest.update(chunk)
+                if written != size:
+                    raise RuntimeError(
+                        f"{key}: truncated read ({written} != {size} bytes)"
+                    )
+                for candidate in (listing_etag, response_etag):
+                    if _is_md5_etag(candidate):
+                        if digest.hexdigest() != candidate.lower():
+                            raise RuntimeError(
+                                f"{key}: MD5 mismatch "
+                                f"({digest.hexdigest()} != {candidate.lower()})"
+                            )
+                        break
+                out.flush()
+                os.fchown(out.fileno(), uid, gid)
+                os.fchmod(out.fileno(), FILE_MODE)
+                os.utime(out.fileno(), (modified, modified))
+                os.fsync(out.fileno())
+        os.replace(tmp_name, rel, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def main():
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    uid = pwd.getpwnam(OWNER).pw_uid
+    gid = grp.getgrnam(GROUP).gr_gid
+
+    dir_fd = _open_dir_nofollow(DEST_DIR)
+    try:
+        # Sweep regular temp files left by a previously SIGKILL'd run.
+        for stale in os.listdir(dir_fd):
+            if not stale.startswith(TMP_PREFIX):
+                continue
+            try:
+                st = os.stat(stale, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                os.unlink(stale, dir_fd=dir_fd)
+
+        matching = list_objects()
+        if not matching:
+            raise RuntimeError(
+                f"{BUCKET}: no objects matching prefix={PREFIX!r} suffix={SUFFIX!r}"
+            )
+
+        matching.sort(key=lambda item: (item[3], item[1]), reverse=True)
+        targets = matching[:KEEP_LATEST] if KEEP_LATEST > 0 else matching
+
+        changed = False
+        for rel, key, size, modified, etag in targets:
+            if already_present(dir_fd, rel, size, etag):
+                continue
+            download_atomic(dir_fd, rel, key, size, modified, etag, uid, gid)
+            changed = True
+
+        # Persist newly renamed entries before removing superseded archives.
+        if changed:
+            os.fsync(dir_fd)
+
+        if KEEP_LATEST > 0:
+            wanted = {rel for rel, *_ in targets}
+            pruned = False
+            for entry in os.listdir(dir_fd):
+                if entry.startswith(".") or not entry.endswith(SUFFIX):
+                    continue
+                if entry not in wanted:
+                    try:
+                        st = os.stat(entry, dir_fd=dir_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(st.st_mode):
+                        os.unlink(entry, dir_fd=dir_fd)
+                        pruned = True
+            if pruned:
+                os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"r2-pull: {type(error).__name__}: {error}", file=sys.stderr)
+        sys.exit(1)
+{% endraw %}
