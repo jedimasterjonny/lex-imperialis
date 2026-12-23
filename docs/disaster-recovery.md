@@ -781,26 +781,60 @@ plaintext household data under `/home` (where `home_backup` would snapshot it):
 2. Pull the latest `age`-encrypted archive from Cloudflare R2 `librarium`
    (using the Cloudflare login from Prerequisites, or from
    `/home/jonny/backups/exactis/` / `scholam-home-backup`) into `"$WORK"`.
-3. Rebuild the GCP project and infrastructure with OpenTofu following the
-   two-stage local bootstrap in [`terraform/README.md`](../terraform/README.md):
-   - Stage 1 (`make tofu-apply` targeting everything except Cloud Run, IAP
-     invoker, and the backup job/scheduler) creates the project, APIs, custom
-     roles, `(default)` and `scenarios` databases with indexes and backup
-     schedules, `jonnyoc-exactis-portfolios`, Artifact Registry, empty Secret
-     Manager shells, service accounts, IAM, and WIF.
-   - Populate all five Secret Manager secrets with `printf '%s'` (strictly no
-     trailing newline) and configure Google Auth Platform Internal branding.
-   - Stage 2 (full `make tofu-apply`) creates the Cloud Run service, IAP
-     invoker, and `exactis-backup` job/scheduler; then re-apply the out-of-band
-     `roles/iap.httpsResourceAccessor` allowlist grant.
+3. Rebuild the GCP project and infrastructure with OpenTofu (exporting the
+   vault tokens and `GODEBUG=tlsmlkem=1` — and bootstrapping `jonnyoc-website`
+   and `jonnyoc-infra-shared` first if they are also gone — per
+   [`terraform/README.md`](../terraform/README.md)):
+   - **Stage 1** — apply everything except Cloud Run (OpenTofu also excludes
+     the dependent IAP/job IAM bindings and Cloud Scheduler trigger):
+
+     ```bash
+     tofu -chdir=terraform apply \
+       -exclude=google_cloud_run_v2_service.exactis \
+       -exclude=google_cloud_run_v2_job.exactis_backup
+     ```
+
+   - **Out-of-band setup before Stage 2** — populate all five Secret Manager
+     shells (`session-password`, `app-password-hash`, `house-price-region`,
+     `r2-backup-access-key-id`, `r2-backup-secret-access-key`) with strictly no
+     trailing newline, and configure Google Auth Platform → Branding / OAuth
+     consent screen (`Audience: Internal`, org `983523067919`) on
+     `jonnyoc-exactis`. If bootstrapping `librarium` or `age` from scratch too,
+     create the `weur` R2 bucket (decoupled from OpenTofu like `reclusiam`),
+     mint a bucket-scoped Object Read & Write token for `exactis-backup` plus a
+     separate Object Read-only token for `auspex`'s `r2_mirror` and `scholam`'s
+     `r2_pull`, and set `exactis_backup_age_recipient` in
+     `terraform/gcp-exactis.tf` to the `age-keygen` public key (private key in
+     the password manager only):
+
+     ```bash
+     printf '%s' '<VALUE>' | gcloud secrets versions add <NAME> \
+       --project=jonnyoc-exactis --data-file=-
+     ```
+
+   - **Stage 2** — run `make tofu-apply` to create the Cloud Run service, IAP
+     invoker, `exactis-backup` job, and Cloud Scheduler trigger (if binding
+     `gcp-sa-iap` returns `FAILED_PRECONDITION` under legacy
+     `iam.allowedPolicyMemberDomains`, migrate that org policy to
+     `iam.managed.allowedPolicyMembers` allowing Google-managed service
+     agents). Then re-apply the out-of-band Direct IAP allowlist (keeps
+     personal Workspace emails out of git):
+
+     ```bash
+     gcloud iap web add-iam-policy-binding --resource-type=cloud-run \
+       --service=exactis --region=europe-north2 --project=jonnyoc-exactis \
+       --member=user:<WORKSPACE_EMAIL> --role=roles/iap.httpsResourceAccessor
+     ```
+
 4. Decrypt the archive inside `"$WORK"` with the `exactis` `age` private key
    from Prerequisites, verify `manifest.sha256`, and run the idempotent restore
    script against the fresh `(default)` and `scenarios` databases and
    `jonnyoc-exactis-portfolios` bucket.
-5. Deploy the container image from `jedimasterjonny/exactis`
-   (`workflow_dispatch` on `ci.yml`), force a revision roll if a revision was
-   already serving so `"use cache: remote"` is empty, verify `/export` and
-   `/portfolio/download`, then `rm -rf "$WORK"`.
+5. Trigger `ci.yml` (`workflow_dispatch` on `main`) in `jedimasterjonny/exactis`
+   to push both the app and `exactis-backup` digest-pinned images to Artifact
+   Registry and update the Cloud Run service and job in-place, force a revision
+   roll if a revision was already serving so `"use cache: remote"` is empty,
+   verify `/export` and `/portfolio/download`, then `rm -rf "$WORK"`.
 
 ## Branch protection and merge methods
 
