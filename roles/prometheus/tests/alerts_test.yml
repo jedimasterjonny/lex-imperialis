@@ -1936,8 +1936,7 @@ tests:
               summary: "the photos-backup-r2 R2 container holds nothing"
               description: >-
                 photos-backup-r2 is declared in the play but the bucket holds no object
-                under its prefix — the second off-site copy of those repos does not
-                exist.
+                under its prefix — that R2 backup copy does not exist.
       - eval_time: 55m
         alertname: R2MirrorContainerMissing
         exp_alerts: []
@@ -1967,8 +1966,7 @@ tests:
               summary: "the podman-backup-r2 R2 container holds nothing"
               description: >-
                 podman-backup-r2 is declared in the play but the bucket holds no object
-                under its prefix — the second off-site copy of those repos does not
-                exist.
+                under its prefix — that R2 backup copy does not exist.
       - eval_time: 55m
         alertname: R2MirrorContainerMissing
         exp_alerts: []
@@ -2079,7 +2077,7 @@ tests:
             exp_annotations:
               summary: "the R2 copy probe failed on auspex:9100"
               description: >-
-                auspex:9100 could not read the R2 bucket on two consecutive days, so
+                auspex:9100 could not read the R2 buckets on two consecutive days, so
                 the rules above are evaluating the last payload it managed to write,
                 however old.
       - eval_time: 24h
@@ -2094,9 +2092,62 @@ tests:
               instance: auspex:9100
             exp_annotations:
               summary: "the R2 copy probe is overdue on auspex:9100"
-              description: "auspex:9100 has not read the R2 bucket in over 2 days."
+              description: "auspex:9100 has not read the R2 buckets in over 2 days."
       - eval_time: 55m
         alertname: R2MirrorProbeOverdue
+        exp_alerts: []
+
+  # The weekly R2 pull on scholam: failed runs page at 15m, overdue uses the
+  # same 8-day grace as the weekly restic backups, and a healthy 7-day cadence
+  # stays silent.
+  - interval: 5m
+    name: a healthy weekly R2 pull stays silent
+    input_series:
+      - series: 'r2_pull_success{job="node",instance="scholam:9100"}'
+        values: "1x20"
+      - series: 'r2_pull_last_run_timestamp_seconds{job="node",instance="scholam:9100"}'
+        values: "-604800x20"
+    alert_rule_test:
+      - eval_time: 1h5m
+        alertname: R2PullFailed
+        exp_alerts: []
+      - eval_time: 1h5m
+        alertname: R2PullOverdue
+        exp_alerts: []
+
+  - interval: 5m
+    name: a failed or overdue R2 pull alerts
+    input_series:
+      - series: 'r2_pull_success{job="node",instance="scholam:9100"}'
+        values: "0x20"
+      - series: 'r2_pull_last_run_timestamp_seconds{job="node",instance="scholam:9100"}'
+        values: "-694800x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: R2PullFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: scholam:9100
+            exp_annotations:
+              summary: "R2 backup pull failed on scholam:9100"
+              description: "The last R2 backup pull on scholam:9100 failed — encrypted cloud archives are not reaching the homelab backup chain."
+      - eval_time: 10m
+        alertname: R2PullFailed
+        exp_alerts: []
+      - eval_time: 1h5m
+        alertname: R2PullOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: scholam:9100
+            exp_annotations:
+              summary: "R2 backup pull overdue on scholam:9100"
+              description: "scholam:9100 has not run an R2 backup pull in over 8 days."
+      - eval_time: 55m
+        alertname: R2PullOverdue
         exp_alerts: []
 
   # arbites is the unattended path from main to the fleet: when it fails, every merged
@@ -2738,6 +2789,8 @@ tests:
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="nas-raid.service",state="failed"}'
         values: "1x10"
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="r2-mirror.service",state="failed"}'
+        values: "1x10"
+      - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="r2-pull.service",state="failed"}'
         values: "1x10"
       - series: 'node_systemd_unit_state{job="node",instance="solar:9100",name="podman-backup.service",state="failed"}'
         values: "1x10"
