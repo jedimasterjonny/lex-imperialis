@@ -110,6 +110,16 @@
       ansible.builtin.command: butane --version
       changed_when: false
 
+    - name: The age and age-keygen CLIs are usable
+      ansible.builtin.command:
+        argv:
+          - "{{ item }}"
+          - --version
+      changed_when: false
+      loop:
+        - age
+        - age-keygen
+
     # No version assertion, unlike tflint below — the pin is deliberately not
     # enforced for promtool (README).
     - name: Promtool is usable
