@@ -37,8 +37,9 @@ base config sets a floor, so it would mask the scenario's own.
 
 Container tier — the free default (`make test`). `create.yml` launches each
 platform with `incus launch`, applying a platform's optional `config` map as
-`-c key=value`, waits for `network-online.target`, then primes the zypper
-metadata cache (retried) to ride out the flaky Tumbleweed mirror. `prepare.yml`
+`-c key=value`, waits for `network-online.target`, rewrites Tumbleweed's zypper
+repos from `download.opensuse.org` to `cdn.opensuse.org`, then primes the
+package manager's metadata cache (retried). `prepare.yml`
 removes the image's `opensuse` cloud user so `common` can claim uid 1000 for the
 owner; `motd` symlinks it too — not for the uid, but so this shared file has a
 CI consumer, since every shared-infra change runs `motd`.
