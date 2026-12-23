@@ -530,8 +530,9 @@ resource "google_cloud_run_v2_service" "exactis" {
   invoker_iam_disabled = false
   deletion_protection  = true
 
-  # max_instance_count = 1 guarantees strict read-your-writes consistency for
-  # Next.js "use cache: remote" + updateTag() across all revisions.
+  # Both service-level and revision-level max_instance_count = 1 are enforced
+  # so cold-start bursts cannot spin up a second container and split Next.js
+  # "use cache: remote" + updateTag() state.
   scaling {
     min_instance_count = 0
     max_instance_count = 1
@@ -546,6 +547,11 @@ resource "google_cloud_run_v2_service" "exactis" {
     service_account                  = google_service_account.exactis_runtime.email
     timeout                          = "60s"
     max_instance_request_concurrency = 80
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 1
+    }
 
     containers {
       # Bootstrap placeholder; exactis CI updates the digest in-place.
