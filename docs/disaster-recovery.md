@@ -119,8 +119,8 @@ rules above do not cover these tasks. See [administratum](#administratum-nas).
 **Cloud app (`exactis`):** in-GCP 2-DB WORM IAM, GCS 30-day Soft Delete,
 Firestore 7-day PITR and 14-week Sunday scheduled backups on `jonnyoc-exactis`
 (`europe-north2`), plus a weekly Wednesday `22:00` `age`-encrypted export to
-Cloudflare R2 `librarium` (optionally mirrored into `scholam-home-backup`),
-watched by `r2_mirror` on `auspex`. See [exactis (GCP)](#exactis-gcp).
+Cloudflare R2 `librarium` (mirrored into `scholam-home-backup` by `r2_pull` on
+`scholam`), watched by `r2_mirror` on `auspex`. See [exactis (GCP)](#exactis-gcp).
 
 ## solar (and any openSUSE podman host)
 
@@ -779,8 +779,8 @@ plaintext household data under `/home` (where `home_backup` would snapshot it):
 1. Create a `0700` RAM-only working directory:
    `WORK="/run/user/$(id -u)/exactis-restore" && install -d -m 0700 "$WORK"`.
 2. Pull the latest `age`-encrypted archive from Cloudflare R2 `librarium`
-   (using the Cloudflare login from Prerequisites, or from `scholam-home-backup`
-   if the optional `scholam` mirror is enabled) into `"$WORK"`.
+   (using the Cloudflare login from Prerequisites, or from
+   `/home/jonny/backups/exactis/` / `scholam-home-backup`) into `"$WORK"`.
 3. Rebuild the GCP project and infrastructure with OpenTofu following the
    two-stage local bootstrap in [`terraform/README.md`](../terraform/README.md):
    - Stage 1 (`make tofu-apply` targeting everything except Cloud Run, IAP

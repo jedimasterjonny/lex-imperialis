@@ -189,7 +189,7 @@ service or job whose Secret Manager shells hold zero versions:
     #   1. Create Cloudflare R2 bucket `librarium` (weur, decoupled from
     #      OpenTofu like `reclusiam`) and mint an Object Read & Write token for
     #      the backup job (plus a separate Object Read only token for auspex's
-    #      r2_mirror probe / optional scholam mirror).
+    #      r2_mirror probe and scholam's r2_pull mirror).
     #   2. Generate an age keypair (`age-keygen`): store the private key in the
     #      password manager only, and set `exactis_backup_age_recipient` in
     #      terraform/gcp-exactis.tf to the `age1...` public key.

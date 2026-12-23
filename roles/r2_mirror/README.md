@@ -1,11 +1,12 @@
 # r2_mirror
 
-Publishes what the Cloudflare R2 off-site copy actually holds, as node_exporter
-textfile metrics on `auspex`.
+Publishes what the Cloudflare R2 off-site buckets (`reclusiam` and `librarium`)
+actually hold, as node_exporter textfile metrics on `auspex`.
 
-`offsite_mirror` sees the R2 tasks only as DSM records their runs. This role
-reads the bucket instead — the destination itself rather than the NAS's account
-of it, which also covers what DSM never could: the bucket gone, the credential
+`offsite_mirror` sees the `reclusiam` tasks only as DSM records their runs and
+knows nothing of `exactis`'s `librarium` bucket. This role reads the buckets
+instead — the destinations themselves rather than a job runner's account of
+them, which also covers what DSM never could: a bucket gone, a credential
 revoked, or an interrupted upload leaving billable parts behind.
 
 ## What it deploys
@@ -24,8 +25,9 @@ like a bucket that had lost objects.
 
 ## Python, not bash
 
-The repo's other scripts are bash; this one is not. The probe signs AWS SigV4
-requests, whose HMAC chain in bash means marshalling binary keys through
+The repo's other non-R2 scripts are bash; this one and `r2_pull` are not. The
+probe signs AWS SigV4 requests, whose HMAC chain in bash means marshalling
+binary keys through
 `openssl dgst -macopt hexkey:` at every step, and whose canonical query string
 must be sorted and percent-encoded — an unsorted one signs a different string
 from the one R2 reconstructs and returns `403 AccessDenied`, indistinguishable
@@ -61,11 +63,13 @@ The cost is that `bin/shellcheck-jinja.sh` does not lint this template.
 
 ## The credential is deliberately not the backup one
 
-The Hyper Backup tasks authenticate with an Admin Read & Write R2 token, because
-Hyper Backup's target wizard needs `ListBuckets` to populate its dropdown. That
-token can delete every object it can see. This probe only lists, so it takes a
-separate read-only token, and the write one never lands on a host — a compromised
-`auspex` must not be able to destroy the last-resort copy it is watching.
+The Hyper Backup tasks authenticate to `reclusiam` with an Admin Read & Write R2
+token (Hyper Backup's target wizard needs `ListBuckets` to populate its
+dropdown), and `exactis-backup` authenticates to `librarium` with a separate
+bucket-scoped Object Read & Write token held in GCP Secret Manager. Both can
+delete every object in their bucket. This probe only lists, so each bucket takes
+its own read-only token, and neither write pair ever lands on a host — a
+compromised `auspex` must not be able to destroy the off-site copies it watches.
 Rotation is in [`docs/secret-rotation.md`](../../docs/secret-rotation.md).
 
 That split forecloses the obvious remediation for `R2MirrorStrandedParts`: this
@@ -125,10 +129,13 @@ Three gaps, none of them cheaply closed from the bucket:
 - **`last_write` means an object arrived, not that the run succeeded.** Hyper
   Backup rewrites its control objects, so a partial run still moves the
   timestamp. The weekly integrity check is what proves the copy is readable.
-- **Whether those integrity checks run or pass.** They are the only thing that
-  reads the copy back, and nothing watches them: DSM's notification mail is the
-  sole signal, with the limits [`docs/backups.md`](../../docs/backups.md) sets
-  out under "What a task notification cannot see".
+- **Whether those integrity checks run or pass, or whether `exactis` archives
+  decrypt cleanly.** Hyper Backup's integrity checks are the only thing that
+  reads `reclusiam` back, and DSM's notification mail is the sole signal (with
+  the limits [`docs/backups.md`](../../docs/backups.md) sets out under "What a
+  task notification cannot see"); for `librarium`, listing proves an archive
+  landed, not that it decrypts with the `age` private key or passes
+  `manifest.sha256` — only a restore drill verifies that.
 
 ## Scenario
 

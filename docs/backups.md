@@ -22,7 +22,7 @@ off-GCP to Cloudflare R2. Nine layers:
 | Immutable NAS snapshots | `scriptorum`, `astropath` and `xenos` (`arr-data` excluded) | WORM btrfs snapshots (`30d` lock on `scriptorum`, `14d` on `astropath`/`xenos`) | daily | DSM Snapshot Replication — NAS-side |
 | Off-site mirror | the podman + home restic repos and the photo library | Hetzner storage box in Finland, via rogue-trader (+ 8 weekly read-only box snapshots) | weekly, staggered | DSM Hyper Backup + Hetzner Console — NAS/provider-side |
 | Second off-site copy | the podman + home restic repos | Cloudflare R2 `reclusiam`, Western Europe | weekly, staggered | DSM Hyper Backup — NAS-side |
-| Cloud app backup (`exactis`) | Firestore `(default)` + `scenarios` and GCS `.portfolio` blobs in `jonnyoc-exactis` | In-GCP PITR / 14w backups + Cloudflare R2 `librarium`, Western Europe (optional `scholam-home-backup` mirror) | continuous + weekly | `terraform/gcp-exactis.tf` + `exactis` repo |
+| Cloud app backup (`exactis`) | Firestore `(default)` + `scenarios` and GCS `.portfolio` blobs in `jonnyoc-exactis` | In-GCP PITR / 14w backups + Cloudflare R2 `librarium`, Western Europe + `scholam-home-backup` mirror | continuous + weekly | `terraform/gcp-exactis.tf` + `exactis` repo + `r2_pull` role — this repo |
 
 One clock end to end. Every fleet host keeps `Europe/London`, held by the
 `common` role rather than left to the image; the NAS keeps it too, though it is
@@ -351,24 +351,29 @@ state like `reclusiam`). Keeping `librarium` separate from `reclusiam`
 isolates credentials: the backup job's bucket-scoped R2 Object Read & Write
 token cannot reach `podman.hbk` or `home.hbk`.
 
-**Optional homelab mirror.** A `scholam` timer at Wednesday `23:00` (three
-hours ahead of `scholam`'s `home_backup` at Thursday `02:00`) can pull the
-`age` ciphertext from `librarium` into `/home/jonny/backups/exactis/`
-using a read-only R2 token from the vault — zero GCP credentials on `scholam`.
-From there it enters the existing homelab chain automatically:
-`scholam-home-backup` (Thu `02:00`) → `administratum` 14-day WORM btrfs
-snapshots (`05:00`) → Hetzner `port-wander` (Thu `04:00`) and R2 `reclusiam`
-(Thu `06:00`).
+**Homelab mirror.** `roles/r2_pull` on `scholam` runs every Wednesday at
+`23:00` (one hour after `exactis-backup` and three hours ahead of `scholam`'s
+`home_backup` at Thursday `02:00`), pulling `exactis/*.tar.gz.age` ciphertext
+from `librarium` into `/home/jonny/backups/exactis/` using the bucket-scoped
+Object Read-only R2 token from the vault — zero GCP credentials on `scholam`.
+It writes atomically, skips already-present archives matching size/ETag, and
+keeps the latest four archives on disk while deeper history enters the homelab
+chain automatically: `scholam-home-backup` (Thu `02:00`, 8 weekly / 6 monthly)
+→ Hetzner `port-wander` (Thu `04:00`), `administratum` 14-day WORM btrfs
+snapshots (`05:00`), and R2 `reclusiam` (Thu `06:00`). Role mechanics:
+[`roles/r2_pull/README.md`](../roles/r2_pull/README.md).
 
-**Monitoring.** `roles/r2_mirror` on `auspex` supports probing `librarium`
-alongside `reclusiam` with its own Object Read-only R2 token, catching an empty
-bucket (`R2MirrorContainerMissing`), missed weekly runs past the 8-day grace
-(`R2MirrorContainerStale`), incomplete uploads (`R2MirrorStrandedParts`), and
-probe faults (`R2MirrorProbeFailed` / `R2MirrorProbeOverdue`). It carries the
-same limit as `reclusiam`: listing the bucket proves an object arrived, not
-that the archive decrypts cleanly or passes `manifest.sha256` — only a restore
-drill verifies that. Role mechanics:
-[`roles/r2_mirror/README.md`](../roles/r2_mirror/README.md); recovery
-(including the mandatory post-restore Cloud Run revision roll) is in
+**Monitoring.** `roles/r2_mirror` on `auspex` probes `librarium`
+(`container="exactis-backup"`) alongside `reclusiam` with its own Object
+Read-only R2 token, catching an empty bucket (`R2MirrorContainerMissing`),
+missed weekly runs past the 8-day grace (`R2MirrorContainerStale`), incomplete
+uploads (`R2MirrorStrandedParts`), and probe faults (`R2MirrorProbeFailed` /
+`R2MirrorProbeOverdue`). On `scholam`, `r2_pull` publishes run-outcome metrics
+watched by `R2PullFailed` and `R2PullOverdue`. Bucket probing carries the same
+limit as `reclusiam`: listing the bucket proves an object arrived, not that the
+archive decrypts cleanly or passes `manifest.sha256` — only a restore drill
+verifies that. Role mechanics:
+[`roles/r2_mirror/README.md`](../roles/r2_mirror/README.md); recovery (including
+the mandatory post-restore Cloud Run revision roll) is in
 [`disaster-recovery.md`](disaster-recovery.md); credential split and rotation
 are in [`secret-rotation.md`](secret-rotation.md).

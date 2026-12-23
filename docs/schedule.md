@@ -30,8 +30,10 @@ The **Owner** column names what to edit: a var in the host's play or the role's
 defaults, or a static timer file. Rows owned by DSM, UniFi, Hetzner or macOS are
 set on the device or provider — no gate, no review, no diff. The DSM backup and
 mirror tasks and the `exactis` R2 export are at least watched from outside by
-`offsite_mirror` and `r2_mirror`, and the UniFi device update by
-`UnifiFirmwareUpdatePending`, which reads the outcome rather than the schedule:
+`offsite_mirror` and `r2_mirror`, `scholam`'s `r2_pull` mirror publishes its own
+run metrics (`R2PullFailed` / `R2PullOverdue`), and the UniFi device update is
+watched by `UnifiFirmwareUpdatePending`, which reads the outcome rather than the
+schedule:
 any 8-day span contains a window, so an update still pending across one has sat
 through it. `nas-raid` records the mdraid parity-scrub phase in `/proc/mdstat`
 while it runs (unalerted), not the Btrfs scrub (which needs root on the NAS);
@@ -66,7 +68,7 @@ Network API: `setting/mgmt` still reports the older combined scheme's
 | Wed 06:00 | `podman-backup-r2` → reclusiam | DSM task config |
 | Wed 07:00 | `autoupdate` — rogue-trader | `autoupdate_oncalendar`, `rogue-trader.yml` |
 | Wed 22:00 | `exactis-backup` Cloud Run Job → R2 `librarium` | `terraform/gcp-exactis.tf` |
-| Wed 23:00 | R2 `librarium` → `scholam` `/home/jonny/backups/exactis/` (optional) | `scholam` timer (if enabled) |
+| Wed 23:00 | `r2_pull` — scholam (`librarium` → `/home/jonny/backups/exactis/`) | `r2_pull_oncalendar`, role default |
 | Thu 01:00 | `home_backup` — solar | `home_backup_oncalendar`, role default |
 | Thu 02:00 | `home_backup` — scholam | `home_backup_oncalendar`, `scholam.yml` |
 | Thu 03:00 | `home_backup` — rogue-trader | `home_backup_oncalendar`, `rogue-trader.yml` |
