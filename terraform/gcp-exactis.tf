@@ -517,6 +517,14 @@ resource "google_service_account_iam_member" "github_action_exactis_act_as_runti
   member             = google_service_account.github_action_exactis.member
 }
 
+resource "google_service_account_iam_member" "github_action_exactis_act_as_backup" {
+  provider = google.exactis
+
+  service_account_id = google_service_account.exactis_backup.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = google_service_account.github_action_exactis.member
+}
+
 # --- Cloud Run v2 service + Direct IAP (fail-closed) ---------------------
 
 resource "google_cloud_run_v2_service" "exactis" {
@@ -703,7 +711,7 @@ resource "google_cloud_run_v2_job" "exactis_backup" {
       max_retries     = 1
 
       containers {
-        # Bootstrap placeholder; operator updates to digest-pinned AR image
+        # Bootstrap placeholder; exactis CI updates the digest in-place to
         # europe-north2-docker.pkg.dev/jonnyoc-exactis/exactis/exactis-backup@sha256:...
         image = "us-docker.pkg.dev/cloudrun/container/job:latest"
 
@@ -777,11 +785,15 @@ resource "google_cloud_run_v2_job" "exactis_backup" {
     google_secret_manager_secret_iam_member.exactis_backup_secrets,
   ]
 
+  # Ignore CI deploy image/label churn while keeping job config, env and
+  # security posture enforced by weekly drift runs.
   lifecycle {
     ignore_changes = [
-      template[0].template[0].containers[0].image,
       client,
       client_version,
+      labels,
+      template[0].labels,
+      template[0].template[0].containers[0].image,
     ]
   }
 }
@@ -794,6 +806,16 @@ resource "google_cloud_run_v2_job_iam_member" "exactis_backup_invoker" {
   name     = google_cloud_run_v2_job.exactis_backup.name
   role     = "roles/run.invoker"
   member   = google_service_account.exactis_backup.member
+}
+
+resource "google_cloud_run_v2_job_iam_member" "github_action_exactis_backup_developer" {
+  provider = google.exactis
+
+  project  = google_project.exactis.project_id
+  location = google_cloud_run_v2_job.exactis_backup.location
+  name     = google_cloud_run_v2_job.exactis_backup.name
+  role     = "roles/run.developer"
+  member   = google_service_account.github_action_exactis.member
 }
 
 resource "google_cloud_scheduler_job" "exactis_backup" {

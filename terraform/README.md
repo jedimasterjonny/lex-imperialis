@@ -179,6 +179,7 @@ service or job whose Secret Manager shells hold zero versions:
       -target=google_secret_manager_secret_iam_member.exactis_backup_secrets \
       -target=google_artifact_registry_repository_iam_member.github_action_exactis_writer \
       -target=google_service_account_iam_member.github_action_exactis_act_as_runtime \
+      -target=google_service_account_iam_member.github_action_exactis_act_as_backup \
       -target=google_iam_workload_identity_pool_provider.github \
       -target=google_service_account_iam_member.github_action_exactis_wif \
       -target=google_project_iam_member.tofu_plan_reads \
@@ -209,10 +210,9 @@ service or job whose Secret Manager shells hold zero versions:
       --service=exactis --region=europe-north2 --project=jonnyoc-exactis \
       --member=user:<WORKSPACE_EMAIL> --role=roles/iap.httpsResourceAccessor
 
-    # Push the exactis-backup image to Artifact Registry and pin its digest:
-    gcloud run jobs update exactis-backup --region=europe-north2 \
-      --project=jonnyoc-exactis \
-      --image=europe-north2-docker.pkg.dev/jonnyoc-exactis/exactis/exactis-backup@sha256:<DIGEST>
+    # Trigger exactis CI (ci.yml workflow_dispatch on main) to push both the
+    # app and exactis-backup digest-pinned images to Artifact Registry and
+    # update the Cloud Run service and job in-place.
 
 If Stage 2 returns `FAILED_PRECONDITION` when binding `gcp-sa-iap` under the
 legacy `iam.allowedPolicyMemberDomains` org policy below, migrate that policy
