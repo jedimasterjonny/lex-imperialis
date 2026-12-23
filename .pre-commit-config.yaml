@@ -58,7 +58,7 @@ repos:
   # golang; the rev is renovate-tracked (:enablePreCommit). Rules live in
   # .markdownlint-cli2.yaml — every default on, only MD013 line-length relaxed.
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: d4df4cec471ce155946474590d7b95920f623ccb # frozen: v0.24.2
+    rev: f9ea9a3fc0aa417e7aa0eef0d2477acbc75278c3 # frozen: v0.25.0
     hooks:
       - id: markdownlint-cli2
   # renovate-config-validator schema-checks renovate.json — its custom regex
