@@ -1,6 +1,8 @@
 ---
 # Developer tooling for the workstation.
 dev_packages:
+  # Decrypts exactis R2 backup archives and rotates its keypair.
+  - age
   # Compiles bootstrap/*.bu; the pre-commit butane hook calls it on PATH.
   - butane
   - direnv
