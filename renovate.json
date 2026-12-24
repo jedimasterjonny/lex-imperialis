@@ -303,6 +303,13 @@
       "enabled": true
     },
     {
+      "description": "Require human review on Go toolchain bumps (Go minor/patch releases would otherwise automerge under :automergeMinor).",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["toolchain"],
+      "automerge": false,
+      "addLabels": ["review"]
+    },
+    {
       "description": "required_version is the OpenTofu CLI, not HashiCorp Terraform; the custom manager above tracks it.",
       "matchManagers": ["terraform"],
       "matchPackageNames": ["hashicorp/terraform"],
