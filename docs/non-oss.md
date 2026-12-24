@@ -17,6 +17,7 @@ fleet on 2026-08-30. The audit archive lives outside the repo.
 | Plex Media Server | `solar`, `arr` role container | proprietary EULA, inside a GPL-3.0 LSIO wrapper | The media server of choice. |
 | Claude Code | `scholam`, `dev` role | Anthropic proprietary | The authoring tool this repo is built around. |
 | Headless Chrome | `scholam`, fetched by puppeteer into `~/.cache/puppeteer`; the `dev` role installs only its shared libraries | Google freeware (Chrome for Testing, not Chromium) | Rides with Claude Code, whose browser automation fetches and prefers its own pinned build; no supported override exists, so a system Chromium cannot be swapped in. |
+| Antigravity CLI (`agy`) | `scholam`, `dev` role | Google proprietary | Second coding agent alongside Claude Code. |
 | HashiCorp Packer | `scholam`, hand-installed — see `packer/README.md` | BUSL-1.1 | Decided 2026-08-04: no viable OSS fork exists (nothing like OpenTofu), both plugins the build uses are MPL-2.0, and the Additional Use Grant covers this use. `bin/packer.sh` asserts the binary against the renovate pin. |
 | google-cloud-cli | `scholam`, `dev` role | Apache-2.0 code, Google Cloud ToS in practice | Authenticates local `tofu` runs against the GCS state backend. |
 | Firmware blobs | `kernel-firmware-*` and `ucode-intel` on the Beelinks (`SUSE-Firmware`); seven `non-free-firmware` packages on `auspex`, `raspi-firmware` among them | redistributable binary, no source | Unavoidable on bare metal; a Pi 5 does not boot without `raspi-firmware`. |
