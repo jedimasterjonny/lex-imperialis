@@ -1359,63 +1359,34 @@ groups:
             unpatched and not updating itself. A failed boot most likely rolled it back to
             the previous snapshot: check `journalctl -u health-checker` and `snapper list`.
 
-      # The third way an update goes wrong, and the only one AutoupdateFailed and
-      # AutoupdateOverdue read as healthy on every host rather than just MicroOS as
-      # the rule above does: `zypper dup` and `apt-get dist-upgrade` skip a locked or
-      # held package and exit 0, so the run succeeds, the timestamp advances, and
-      # that one package stops being patched for as long as the lock stands. Dependency conflicts and an unreachable repository both
-      # fail loudly instead — non-interactive zypper cancels on a solver problem, and
-      # a skipped repository exits 106, which is not in the unit's SuccessExitStatus —
-      # so a lock is the one silent skip left.
+      # No rule on autoupdate_package_hold: a deliberate package lock sits for
+      # weeks waiting on an upstream fix, so a Prometheus rule pages 24/7 for a
+      # known decision. The autoupdate-holds.sh hook still publishes the gauge,
+      # and lexmechanic inspects both the metric and live locks on every sweep to
+      # check whether each hold can be released.
       #
-      # A hold is a deliberate act (autoupdate's README names `apt-mark hold
-      # rpi-eeprom` as the lever for the Pi's EEPROM trade), so this is not a fault to
-      # fix but a decision to re-take, and it stands until the lock goes. Written by
-      # autoupdate.service's ExecStartPost, so it moves at that host's weekly cadence
-      # and no faster: it cannot fire before the update it suppressed has actually
-      # run — and, the asymmetry that matters, clearing the lock does not clear this
-      # until the next weekly update rewrites the file. That is how a warning-severity
-      # rule gets muted for good, so the republish is in the description rather than
-      # left for the operator to work out. 1h because nothing about a lock needs a
-      # fast page; the hook publishes by rename, so there is no half-written scrape
+      # What a successful update leaves behind that is not a fault: `dup` and
+      # `dist-upgrade` update packages, they never uninstall the ones nothing needs
+      # any more. autoupdate.service's ExecStartPost cleanup removes that class
+      # itself, so a healthy host publishes {class="unneeded"} 0 and this fires on
+      # what the cleanup cannot clear — a removal that failed, and MicroOS, where a
+      # second transaction could discard the dup so none runs — plus {class="orphaned"},
+      # the packages no repository offers that are not unneeded either, so something
+      # requires them or a hand asked for them. Those are removed only where they
+      # are also unneeded and never for being orphans: a repository that fails to
+      # load turns every package it carries into an orphan, so keying an unattended
+      # removal on that class would strip a host over a mirror outage.
+      #
+      # Written by autoupdate.service's ExecStartPost (bar MicroOS, where
+      # autoupdate-cleanup.service writes it at boot, once the dup's snapshot is
+      # the one running), so it moves at that host's weekly cadence and no faster:
+      # removing an orphan by hand does not clear this until the next run rewrites
+      # the file — which is why the republish is in the description rather than
+      # left to be worked out. It resolves on the value, not by staleness: the
+      # label set is fixed and two wide, so the hook publishes both classes every
+      # run, zero included. 1h because nothing about accumulated cruft needs a fast
+      # page, and the hook publishes by rename, so there is no half-written scrape
       # to ride out.
-      - alert: AutoupdatePackageHeld
-        expr: autoupdate_package_hold == 1
-        for: 1h
-        labels:
-          severity: warning
-        annotations:
-          summary: "{{ $labels.package }} is held back from updates on {{ $labels.instance }}"
-          description: >-
-            {{ $labels.package }} on {{ $labels.instance }} is locked or held, so the last
-            unattended update skipped it and still exited successfully. Clear it with
-            `apt-mark unhold`, or with `zypper removelock` after checking `zypper locks`
-            for the type — removelock exits 0 having done nothing on a pattern lock
-            without `-t`. Then re-run `autoupdate-holds.sh` to republish, or this stands
-            until that host's next weekly update rewrites the metric.
-
-      # The fourth thing a successful update leaves behind, and the only one that is
-      # not a fault: `dup` and `dist-upgrade` update packages, they never uninstall
-      # the ones nothing needs any more. autoupdate.service's ExecStartPost cleanup
-      # removes that class itself, so a healthy host publishes {class="unneeded"} 0
-      # and this fires on what the cleanup cannot clear — a removal that failed, and
-      # MicroOS, where a second transaction could discard the dup so none runs — plus
-      # {class="orphaned"}, the packages no repository offers that are not unneeded
-      # either, so something requires them or a hand asked for them. Those are removed
-      # only where they are also unneeded and never for being orphans: a repository
-      # that fails to load turns every package it carries into an orphan, so keying an
-      # unattended removal on that class would strip a host over a mirror outage.
-      #
-      # Written by the same hook as the holds gauge and inheriting its cadence — bar
-      # MicroOS, where autoupdate-cleanup.service writes it at boot, once the dup's
-      # snapshot is the one running: it moves at that host's weekly update and no
-      # faster, so removing an orphan by hand does not clear this until the next run
-      # rewrites the file — which is why
-      # the republish is in the description rather than left to be worked out. Unlike
-      # the holds gauge it resolves on the value, not by staleness: the label set is
-      # fixed and two wide, so the hook publishes both classes every run, zero
-      # included. 1h because nothing about accumulated cruft needs a fast page, and
-      # the hook publishes by rename, so there is no half-written scrape to ride out.
       - alert: AutoupdatePackagesUncleaned
         expr: autoupdate_uncleaned_packages > 0
         for: 1h

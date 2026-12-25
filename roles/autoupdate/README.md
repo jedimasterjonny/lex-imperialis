@@ -155,8 +155,8 @@ itself, and it cannot reach the removal. Two interactions worth knowing. A lock
 beats the cleanup rather than fighting it: `zypper remove --clean-deps` skips a
 locked package, removes the rest and still exits 0, and apt drops a held package
 — and anything only it requires — from `autoremove` outright, so neither is
-counted afterwards and this alert stays quiet. `AutoupdatePackageHeld` is what
-reports that package, as it does for the update itself. And `--clean-deps` takes
+counted afterwards and this alert stays quiet. `autoupdate_package_hold` below
+records that package, as it does for the update itself. And `--clean-deps` takes
 the dependencies the listed packages leave unneeded in turn, so the transaction
 is routinely larger than the count that triggered it.
 
@@ -166,23 +166,26 @@ The next `ExecStartPost` hook writes `autoupdate-holds.prom` beside it:
 on Debian — both local reads, with no repository load and nothing to fail on a
 lagging mirror. A hold is the one deliberate skip the outcome metric cannot see: a
 `dup` or `dist-upgrade` that leaves a locked package alone still exits 0, so the
-run reads as a success while that package silently stops being patched.
-`AutoupdatePackageHeld` alerts on it. Blind spots: a lock stanza `addlock` never
-writes — one naming no package, or two names in one entry — is read wrong or not
-at all, and apt's resolver can keep a package back with no hold set.
+run reads as a success while that package silently stops being patched. No
+Prometheus alert fires on it — deliberate holds sit for weeks while waiting on
+upstream fixes — and `lexmechanic` inspects both this gauge and live locks on
+every sweep to check whether each hold can be released. Blind spots: a lock
+stanza `addlock` never writes — one naming no package, or two names in one entry
+— is read wrong or not at all, and apt's resolver can keep a package back with
+no hold set.
 
 It runs from the update rather than a timer of its own, so it cannot report a skip
 before an update has skipped anything — and the gauge then moves only when a run's
-hook succeeds, which cuts both ways. A cleared lock keeps the alert firing and a
-newly set one goes unreported for up to a week. The hook is `-`-prefixed, so the
-reboot never hinges on a metric writer, but strict within: a failed query dies
-before the rename, leaving the last publication standing rather than a hold-free
-lie until a run whose hook succeeds — and nothing alerts on that freeze. Accepted
-rather than fixed: re-running `autoupdate-holds.sh` republishes at once, which is
-what the alert tells the operator to do, and watching the hook properly would want
-a `*_success` metric, a `ScheduledJobMetricMissing` roster entry and the paired
-rules behind it — more machinery than a warning-severity gauge over two local
-reads is worth.
+hook succeeds, which cuts both ways. A cleared lock keeps the gauge populated and
+a newly set one goes unreported in Prometheus for up to a week (re-running
+`autoupdate-holds.sh` republishes at once, and `lexmechanic` cross-checks live
+locks directly). The hook is `-`-prefixed, so the reboot never hinges on a metric
+writer, but strict within: a failed query dies before the rename, leaving the
+last publication standing rather than a hold-free lie until a run whose hook
+succeeds — and nothing alerts on that freeze. Accepted rather than fixed:
+watching the hook properly would want a `*_success` metric, a
+`ScheduledJobMetricMissing` roster entry and the paired rules behind it — more
+machinery than an unalerted gauge over two local reads is worth.
 
 rogue-trader is where the transactional arm runs, and the only place it is
 proven against a real snapshot tree: no molecule tier boots MicroOS, so the

@@ -371,16 +371,15 @@
     - name: The holds hook publishes the lock being set and cleared
       ansible.builtin.assert:
         that:
-          # The whole line, label and value: the package name is what the alert
-          # puts in front of the operator, and a parse that dropped it would still
-          # emit a series the rule fires on.
+          # The whole line, label and value: the package name is what lexmechanic
+          # inspects, and a parse that dropped it would still emit a malformed
+          # series.
           - >-
             'autoupdate_package_hold{package="' ~ autoupdate_held_package ~ '"} 1'
             in (autoupdate_holds_one.content | b64decode)
-          # Dropped, not zeroed. Not for the alert's sake — `== 1` means a 0 would
-          # resolve it too — but for the metric's: a hook that carried cleared
-          # holds forward as zeroes would grow a series per package ever locked, on
-          # every host, forever. This is the assertion that pins the rebuild.
+          # Dropped, not zeroed: a hook that carried cleared holds forward as
+          # zeroes would grow a series per package ever locked, on every host,
+          # forever. This is the assertion that pins the rebuild.
           - "'autoupdate_package_hold{' not in (autoupdate_holds_cleared.content | b64decode)"
           # An on-disk well-formedness check, and only that: the text parser drops
           # a family carrying no samples, so a header-only file and no file at all
@@ -388,7 +387,7 @@
           # something parseable, not that a silent writer would be noticed — that
           # blind spot is the one the README holds as accepted.
           - "'# TYPE autoupdate_package_hold gauge' in (autoupdate_holds_cleared.content | b64decode)"
-        fail_msg: "the holds hook does not publish the held and released states as the alert reads them"
+        fail_msg: "the holds hook does not publish the held and released states cleanly"
         quiet: true
 
     # The cleanup hook, driven directly the way ExecStartPost would, across a
