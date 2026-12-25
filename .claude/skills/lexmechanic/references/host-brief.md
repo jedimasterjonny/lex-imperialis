@@ -38,9 +38,10 @@ something is a finding. Report it; do not act on it.
 
 - Every listed read takes one form, so ssh's ControlMaster reuses one connection:
   `ssh -o BatchMode=yes -o ConnectTimeout=10 ansible@<addr> 'timeout 120 sudo -n <read> | <filter>'`.
-- `sudo -n` on every listed read. The fleet's containers are rootful, so a bare
-  `podman` reads the ansible account's empty rootless store and reports
-  nothing; a bare `journalctl` or `dmesg` is partial or refused.
+- `sudo -n` on every listed read, unless marked no sudo. The fleet's containers
+  are rootful, so a bare `podman` reads the ansible account's empty rootless
+  store and reports nothing; a bare `journalctl` or `dmesg` is partial or
+  refused.
 - Filters run on the right of the pipe, as ansible, never under sudo.
 - Heavy reads (a whole boot's journal, a container's logs) also run under
   `nice -n 19 ionice -c3`.
@@ -161,13 +162,21 @@ The known-safe forms:
   `--trace`, `-L` or `--libcurl` option in any spelling: they write elsewhere, print
   the API key or follow a redirect off the named host. Only to the endpoints your
   add-on names.
+- `rpm -q <pkg>…`, `rpm -q --changelog <pkg> | head -n <n>`, and
+  `zypper --non-interactive --no-refresh se -sx|-s <pkg>…` (openSUSE, no sudo,
+  hence `2>&1 | <mask>`, with `head` before `<mask>`): non-root `zypper` skips
+  `/run/zypp.pid`, cannot refresh or write `/var/log/zypper.log`, and reads
+  only the cached repository metadata (only run when `/etc/zypp/locks` or
+  `autoupdate-holds.prom` reports a hold; exit 104 means no installed or cached
+  package matches). On Debian, `apt-mark showhold` and `apt-cache policy <pkg>…`
+  (no sudo, `2>&1 | <mask>`).
 - **Readable files**, read as `sudo -n cat <file> | <filters>`:
   `/var/log/transactional-update.log`, `/var/log/zypp/history`,
-  `/var/log/apt/history.log`, the node_exporter textfile `*.prom` files,
-  `/proc/pressure/*`, `/sys/fs/selinux/enforce`, `/etc/audit/auditd.conf`, on
-  scholam the `/var/lib/arbites/` state flags (`last-applied-sha`, `pause`,
-  `apply-incomplete`), and on
-  auspex the fan's `/sys/class/thermal/cooling_device*/cur_state` and
+  `/var/log/apt/history.log`, `/etc/zypp/locks`, the node_exporter textfile
+  `*.prom` files, `/proc/pressure/*`, `/sys/fs/selinux/enforce`,
+  `/etc/audit/auditd.conf`, on scholam the `/var/lib/arbites/` state flags
+  (`last-applied-sha`, `pause`, `apply-incomplete`), and on auspex the fan's
+  `/sys/class/thermal/cooling_device*/cur_state` and
   `/sys/devices/platform/cooling_fan/hwmon/hwmon*/fan1_input`. Unit files
   come through `systemctl cat`.
 - `stat` and `ls -l` (never `-R`) of any path, for existence, size and age,
@@ -264,8 +273,11 @@ For example, and anything else that changes state:
 - Any `transactional-update`, and `snapper rollback|delete|cleanup|undochange|create|status|diff|xadiff|mount`.
 - `wp` and any script under `/usr/local`: they start containers, start SMART tests
   or rewrite metrics.
-- Any `zypper` or `apt`, including `zypper lu`, which refreshes and takes the
-  lock.
+- Any `zypper` or `apt` other than the non-sudo read-only hold/version checks
+  in **Allowed reads** (`zypper --non-interactive --no-refresh se -sx|-s`,
+  `apt-mark showhold`, `apt-cache policy`): never `sudo zypper`, `zypper lu`,
+  `zypper ref`, `zypper dup`, `zypper addlock|removelock`, or
+  `apt-mark hold|unhold`.
 - `restorecon`, `chcon`, `semanage`, `semodule`, `setenforce`, `setsebool`,
   `fixfiles`, `audit2allow`.
 - `ethtool`, `wg set`, `ip link set`, `nft`, `firewall-cmd`.
@@ -302,7 +314,17 @@ For example, and anything else that changes state:
    duration, units killed on timeout? On openSUSE (solar, scholam,
    rogue-trader), run `ls -ld /var/log/updateTestcase-*` and report the count
    and dates — flag if old solver-dump directories are accumulating across
-   updates.
+   updates. Check **held packages** on every host: read `/etc/zypp/locks`
+   (absent or empty means none) on openSUSE or `apt-mark showhold 2>&1 | <mask>`
+   on Debian, and compare against `autoupdate-holds.prom` (flag any mismatch —
+   a lock added since the last weekly update or cleared without republishing).
+   For every held package and any blocking companion package named in the
+   baseline, report installed and cached candidate versions (openSUSE, no sudo:
+   `zypper --non-interactive --no-refresh se -sx <pkg>… 2>&1 | <mask>`, or `-s`
+   for glob locks, plus `rpm -q --changelog <pkg> 2>&1 | head -n 30 | <mask>`
+   for companion packages; Debian, no sudo:
+   `apt-cache policy <pkg>… 2>&1 | <mask>`) so the main session can check
+   whether the hold can be released.
 2. **Kernel:** `-p warning` per boot. Look for I/O errors, OOM, hung tasks,
    btrfs/ext4 errors, NIC link flaps, and NFS "not responding". AVC denials
    are item 7's.

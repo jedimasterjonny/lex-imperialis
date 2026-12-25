@@ -39,8 +39,11 @@ including a bare "wander", confirm before fanning out.
   - Reading the repo (code and docs only, never `.vault_pass`) and memory, and
     local filters on its own output. Its only writes are §6's update of the
     baseline memory note and, when it runs from a worktree, §3's two symlinks.
-  - `gh pr list|view`, `gh run list|view` and `gh api -X GET`. Never rerun,
-    dispatch, cancel, comment, review, label, merge or close.
+  - `gh pr list|view`, `gh run list|view` and `gh api -X GET` with relative
+    `api.github.com` paths only (never a full URL or `--hostname`), for this
+    repo plus upstream `repos/<owner>/<repo>/…` explicitly cited in the
+    baseline or pinned in code. Never rerun, dispatch, cancel, comment, review,
+    label, merge or close.
   - `curl -s` GETs to Prometheus, §3's public sites and
     `status.hetzner.com` only, under the brief's curl rule: no method, body,
     upload, auth, config, output-file, `-v`, `--trace`, `-L` or `--libcurl` option
@@ -100,10 +103,12 @@ including a bare "wander", confirm before fanning out.
   to re-flag, and the operator's decisions not to re-raise. If no note is found
   anywhere, say so in the bottom line and mark every finding unbaselined.
 - **What reaches an agent:** each baseline item goes into a brief only as its
-  symptom, how to observe it and its expected answers. Strip every command,
-  workaround, approval and "fixed by" detail. Keep the expected answers beside
-  the finding ones, without the decision behind them: an agent given only the
-  finding half reports the expected answers as ACT.
+  symptom, how to observe it and its expected answers (for held packages, the
+  held and blocking companion package names and what version/changelog state
+  shows the blocker cleared). Strip every command, workaround, approval and
+  "fixed by" detail. Keep the expected answers beside the finding ones, without
+  the decision behind them: an agent given only the finding half reports the
+  expected answers as ACT.
 - **`docs/schedule.md`:** every expected blip. That covers each host's
   autoupdate reboot window, the backup windows, the Saturday UniFi updates, the
   monthly scrubs and the image prune.
@@ -205,6 +210,20 @@ What to query:
 - **UniFi history:** the gateway's `unpoller_device_load_average_15`, memory
   and CPU by day, and WAN latency (`unpoller_device_uplink_latency_seconds`).
   Gateway load and memory creep for days ahead of a Network-app hang.
+- **Held packages:** query `autoupdate_package_hold` (and
+  `min_over_time(timestamp(autoupdate_package_hold)[90d:1h])` or the baseline's
+  `since` date for age across sweeps), cross-checked against each host agent's
+  live `/etc/zypp/locks` or `apt-mark showhold` output; flag any drift between
+  live locks and `autoupdate-holds.prom`. For every held package, check whether
+  it can be released against the baseline's recorded reason and release
+  condition (flag an undocumented hold as `NEW`): compare installed vs cached
+  candidate versions and any unlocked companion package's version and changelog,
+  since unlocked companions advance automatically on weekly `autoupdate`. Where
+  the baseline cites an upstream GitHub issue, PR or release, check its status
+  read-only via `gh api -X GET` with `--jq` field projection only (e.g.
+  `{state, state_reason, closed_at, updated_at}`, `{state, merged_at, updated_at}`,
+  or `{tag_name, published_at}` — never `/comments` or full bodies); an
+  upstream fix still needs to land in the host's distro repo before releasing.
 - **Certificates:** `probe_ssl_earliest_cert_expiry`.
 
 ### UniFi: `unifi.py ping`, `unifi.py health`, `unifi.py events --since <date>`
@@ -290,15 +309,21 @@ within the sweep. Tag each item NEW, CARRIED (since `<date>`) or EXPLORED
    found no note.
 2. **Cleared since last sweep:** baseline items that have resolved.
 3. **Needs action (A):** most important first. Each item gives evidence,
-   counts, first/last time and the likely cause.
+   counts, first/last time and the likely cause. Include any held package whose
+   release condition is met or that has no recorded reason in the baseline.
 4. **UniFi (U):** give UniFi its own section when it had turbulence.
-5. **Watch (W):** degrading or unexplained.
+5. **Watch (W):** degrading or unexplained. Include every active held package
+   whose blocker still stands — with host, package(s), held vs candidate
+   version, age and current blocker status — rather than filing it under Benign
+   or Clean.
 6. **Benign / standing:** brief, each with its reason.
 7. **Clean:** one line per area, plus one naming any off-list reads, per host and
    the main session's.
 8. **Recommendations (R):** grouped by theme and distinct from the action
    list. One that needs a live operation is marked LIVE and names the exact
-   command, host and target.
+   command, host and target (for a releasable hold: `zypper removelock` — with
+   `-t <type>` if non-package — or `apt-mark unhold`, followed by
+   `/usr/local/sbin/autoupdate-holds.sh` to republish).
 
 If no note was found anywhere, end the report with the §6 baseline block for
 the operator to keep.
@@ -311,7 +336,9 @@ repo:
 - the date and window;
 - what cleared;
 - each open item as its symptom, how to observe it and its expected answers,
-  never the fix applied;
+  never the fix applied (for active held packages: host, package(s),
+  first-seen date, reason, blocking companion package(s), and release
+  condition/upstream issue);
 - new benign patterns;
 - the operator's decisions, only as don't-raise or don't-build.
 
