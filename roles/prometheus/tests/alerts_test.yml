@@ -194,69 +194,18 @@ tests:
         alertname: AutoupdateFailed
         exp_alerts: []
 
-  # AutoupdatePackageHeld is the case the two rules above call healthy: the update
-  # ran, exited 0 and advanced its timestamp having skipped the held package. Both
-  # metrics are held green here for exactly that reason — a case carrying only the
-  # hold would pass against a rule that had been keyed on failure by mistake.
+  # The post-update cleanup's case: the update ran, exited 0, removed what it
+  # could, and what it could not remove is still installed. unneeded is held at 0
+  # throughout as the control the label makes necessary — the expression selects
+  # the family rather than one class, so a single firing class has to be shown not
+  # to drag the other in with it.
   #
-  # One case, not two, because the resolve path is the same series: the hook emits
-  # one sample per held package and none at all for a host holding nothing, so
-  # clearing a lock resolves this through staleness — and asserting that needs the
-  # alert to have fired first. Samples stop at 70m; 80m is past the 5m horizon.
-  # What the 80m assertion pins is that the expression stays instant: wrap it in a
-  # lookback (max_over_time, say) and a cleared lock keeps paging. It is not about
-  # a 0 being published instead — `== 1` resolves on that too. Split in two, the
-  # resolve case would restate the for: window and carry a second copy of the
-  # annotations, a reword away from drifting out of step with this one.
-  - interval: 1m
-    name: a package held back from a successful update alerts, and clears with the lock
-    input_series:
-      - series: 'autoupdate_package_hold{job="node",instance="auspex:9100",package="rpi-eeprom"}'
-        values: "1x70 _x50"
-      - series: 'autoupdate_success{job="node",instance="auspex:9100"}'
-        values: "1x120"
-    alert_rule_test:
-      - eval_time: 65m
-        alertname: AutoupdatePackageHeld
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              job: node
-              instance: auspex:9100
-              package: rpi-eeprom
-            exp_annotations:
-              summary: "rpi-eeprom is held back from updates on auspex:9100"
-              description: >-
-                rpi-eeprom on auspex:9100 is locked or held, so the last unattended update
-                skipped it and still exited successfully. Clear it with `apt-mark unhold`,
-                or with `zypper removelock` after checking `zypper locks` for the type —
-                removelock exits 0 having done nothing on a pattern lock without `-t`. Then
-                re-run `autoupdate-holds.sh` to republish, or this stands until that host's
-                next weekly update rewrites the metric.
-      # Still inside for:, so the case above cannot pass against a shortened window.
-      - eval_time: 55m
-        alertname: AutoupdatePackageHeld
-        exp_alerts: []
-      - eval_time: 65m
-        alertname: AutoupdateFailed
-        exp_alerts: []
-      # Past the staleness horizon, so the series is genuinely gone.
-      - eval_time: 80m
-        alertname: AutoupdatePackageHeld
-        exp_alerts: []
-
-  # The cleanup's counterpart to the case above: the update ran, exited 0, removed
-  # what it could, and what it could not remove is still installed. unneeded is held
-  # at 0 throughout as the control the label makes necessary — the expression selects
-  # the family rather than one class, so a single firing class has to be shown not to
-  # drag the other in with it.
-  #
-  # One case, not two, and for the opposite reason to the holds case above: the hook
-  # publishes both classes every run, zero included, so the resolve is a value change
-  # on a live series rather than staleness — and asserting it needs the alert to have
-  # fired first. Written as a run that cleared the orphan, which is the resolve path
-  # that exists: `> 0` is what makes the published zero resolve at all, and a lookback
-  # wrapped round it would keep paging for a package already gone.
+  # One case, not two: the hook publishes both classes every run, zero included,
+  # so the resolve is a value change on a live series rather than staleness — and
+  # asserting it needs the alert to have fired first. Written as a run that
+  # cleared the orphan, which is the resolve path that exists: `> 0` is what makes
+  # the published zero resolve at all, and a lookback wrapped round it would keep
+  # paging for a package already gone.
   - interval: 1m
     name: packages the post-update cleanup could not remove alert, and clear when they go
     input_series:

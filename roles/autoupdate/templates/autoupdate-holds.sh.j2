@@ -32,13 +32,13 @@ held="$(apt-mark showhold)"
 # lock file is package policy on @/etc, and transactional-update honours it like
 # any other dup. <type> is dropped, so a lock on a pattern is published under the
 # package label: it suppresses updates just the same, but `removelock <name>`
-# without the matching `-t` exits 0 having removed nothing, which is why the
-# alert sends the operator to `zypper locks` first. Dropping it is also why
-# sort -u is load-bearing rather than tidiness — locking a name as both a package
-# and a pattern emits the line twice, and a repeated line is a duplicate series
-# that errors the whole scrape. sed -n exits 0 on no match, and pipefail still
-# surfaces a zypper that errors, so a failing query dies here rather than
-# publishing a hold-free run as a success.
+# without the matching `-t` exits 0 having removed nothing, which is why
+# lexmechanic inspects `/etc/zypp/locks` directly alongside this gauge. Dropping
+# it is also why sort -u is load-bearing rather than tidiness — locking a name
+# as both a package and a pattern emits the line twice, and a repeated line is a
+# duplicate series that errors the whole scrape. sed -n exits 0 on no match, and
+# pipefail still surfaces a zypper that errors, so a failing query dies here
+# rather than publishing a hold-free run as a success.
 held="$(zypper --xmlout --non-interactive ll | sed -n 's:.*<name>\([^<]*\)</name>.*:\1:p' | sort -u)"
 {% endif %}
 
@@ -46,8 +46,8 @@ mkdir -p "$dir"
 # Publish atomically: write a temp file the exporter's *.prom glob ignores, then
 # rename it over the target so no scrape reads a half-written file. 0644 so the
 # exporter's unprivileged user can read it. The family is absent on a host
-# holding nothing, which is the fleet's normal state — the alert keys on
-# presence, so there is no denominator to carry.
+# holding nothing, which is the fleet's normal state — there is no denominator
+# to carry.
 tmp="$(mktemp "$dir/.autoupdate-holds.prom.XXXXXX")"
 {
     echo '# HELP autoupdate_package_hold A package held back from unattended updates.'
@@ -56,8 +56,8 @@ tmp="$(mktemp "$dir/.autoupdate-holds.prom.XXXXXX")"
         [ -n "$package" ] || continue
         # Escaped per the text format: a lock is a glob a human typed, so it can
         # carry " or \, and node_exporter drops every metric in a file it cannot
-        # parse — which would take this rule dark while autoupdate.prom beside it
-        # kept reporting a successful run.
+        # parse — which would drop this family (and trip TextfileScrapeError)
+        # while autoupdate.prom beside it kept reporting a successful run.
         esc="${package//\\/\\\\}"
         esc="${esc//\"/\\\"}"
         echo "autoupdate_package_hold{package=\"$esc\"} 1"

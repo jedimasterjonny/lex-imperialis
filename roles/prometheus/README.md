@@ -128,8 +128,8 @@ so the inhibition's source is firing before its targets are.
 The outcome rules read textfile metrics off node_exporter rather than systemd
 state, written by an `ExecStopPost` hook on each unit — bar the drift payload and
 the WordPress update and Jetpack Boost metrics, which the checks write themselves,
-and the autoupdate hold and cleanup gauges, from an `ExecStartPost` hook so they
-land before that run's reboot. That layer is what `SystemdUnitFailed`'s exclusions
+and the autoupdate cleanup gauge, from an `ExecStartPost` hook so it lands
+before that run's reboot. That layer is what `SystemdUnitFailed`'s exclusions
 rest on, and `ScheduledJobMetricMissing` is what notices a family that stops being
 written — which would otherwise disable its own `*Failed` and `*Overdue` rules
 silently.
