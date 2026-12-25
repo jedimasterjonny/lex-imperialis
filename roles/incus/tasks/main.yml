@@ -70,11 +70,22 @@
 
 # incus admin init --preseed errors on existing entities, so guard on the bridge:
 # its presence means the daemon is already initialised. Run-once, not reconciling.
+# List rather than `show` with `failed_when: false`, so a dead daemon fails here
+# instead of falling through into `--preseed`; `timeout` caps the wait when
+# incus.service sits in `activating (start-post)` behind `incusd waitready`.
 - name: Check whether incus is initialised
-  ansible.builtin.command: "incus network show {{ incus_bridge }}"
-  register: incus_initialised
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - --verbose
+      - "30"
+      - incus
+      - network
+      - list
+      - --format
+      - json
+  register: incus_networks
   changed_when: false
-  failed_when: false
   check_mode: false
   become: true
 
@@ -82,7 +93,11 @@
   ansible.builtin.command:
     cmd: incus admin init --preseed
     stdin: "{{ lookup('ansible.builtin.template', 'preseed.yaml.j2') }}"
-  when: incus_initialised.rc != 0
+  when: >-
+    (incus_networks.stdout | from_json | default([], true)
+      | selectattr('name', 'equalto', incus_bridge)
+      | selectattr('managed', 'equalto', true)
+      | list | length) == 0
   changed_when: true
   become: true
 
@@ -90,10 +105,19 @@
 # so no timer; an explicit copy is also exempt from images.remote_cache_expiry,
 # which evicts a launch-cached image after ten idle days.
 - name: Check whether the image is cached
-  ansible.builtin.command: "incus image info {{ incus_image_alias }}"
-  register: incus_image_cached
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - --verbose
+      - "30"
+      - incus
+      - image
+      - alias
+      - list
+      - --format
+      - json
+  register: incus_image_aliases
   changed_when: false
-  failed_when: false
   check_mode: false
   become: true
 
@@ -101,6 +125,8 @@
   ansible.builtin.command: >-
     incus image copy {{ incus_image_source }} local:
     --alias {{ incus_image_alias }} --auto-update
-  when: incus_image_cached.rc != 0
+  when: >-
+    incus_image_alias not in
+    (incus_image_aliases.stdout | from_json | default([], true) | map(attribute='name') | list)
   changed_when: true
   become: true
