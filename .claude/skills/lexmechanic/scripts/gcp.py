@@ -61,12 +61,25 @@ EXACTIS_DATABASES = ("(default)", "scenarios")
 EXACTIS_AR_KEEP = 3
 
 WEBSITE_DISABLED_SA = "firebase-adminsdk-fbsvc@jonnyoc-website.iam.gserviceaccount.com"
-WEBSITE_EXPECTED_REFERRERS = (
-    "https://jonnyoc.uk/*",
-    "https://jonnyoc-website.web.app/*",
-    "https://jonnyoc-website.firebaseapp.com/*",
+WEBSITE_BROWSER_KEY_NAME = "Browser key (auto created by Firebase)"
+# Enabled APIs on jonnyoc-website allowed to intersect the Browser key's
+# apiTargets. Without a registered Web App, setting allowedReferrers causes
+# Hosting deploys to mint a duplicate default key, so posture enforces a single
+# key with no client restrictions and allowlists its live enabled-API surface.
+WEBSITE_EXPECTED_KEY_APIS = frozenset(
+    {
+        "datastore.googleapis.com",
+        "firebase.googleapis.com",
+        "firebasehosting.googleapis.com",
+        "firebaseinstallations.googleapis.com",
+        "firebaseremoteconfig.googleapis.com",
+        "firebaseremoteconfigrealtime.googleapis.com",
+        "firebaserules.googleapis.com",
+        "identitytoolkit.googleapis.com",
+        "logging.googleapis.com",
+        "securetoken.googleapis.com",
+    }
 )
-WEBSITE_EXPECTED_API = "firebasehosting.googleapis.com"
 TOFU_STATE_BUCKET = "jonnyoc-infra-shared-tofu-state"
 
 REQUIRED_ORG_POLICIES = (
@@ -1346,9 +1359,12 @@ def print_billing_posture() -> None:
         say(f"  billing budgets ({len(budgets)}): {', '.join(names)}")
 
 
-def print_sa_keys_and_apis() -> dict[str, list[dict[str, Any]]]:
+def print_sa_keys_and_apis() -> tuple[
+    dict[str, list[dict[str, Any]]], dict[str, set[str]]
+]:
     say("== Enabled APIs & user-managed SA keys across projects")
     sas_by_project: dict[str, list[dict[str, Any]]] = {}
+    apis_by_project: dict[str, set[str]] = {}
     for proj in PROJECTS:
         svcs, err = gcloud_json(
             "services", "list", "--enabled", project=proj, allow_error=True
@@ -1356,7 +1372,14 @@ def print_sa_keys_and_apis() -> dict[str, list[dict[str, Any]]]:
         if err or not isinstance(svcs, list):
             say(f"  {proj}: APIs WARNING: {err}")
         else:
-            names = [(s.get("config") or {}).get("name", "") for s in svcs]
+            names = {
+                n
+                for s in svcs
+                if isinstance(s, dict)
+                and isinstance(n := (s.get("config") or {}).get("name"), str)
+                and n
+            }
+            apis_by_project[proj] = names
             comp = (
                 " WARNING: compute.googleapis.com enabled"
                 if "compute.googleapis.com" in names
@@ -1397,10 +1420,139 @@ def print_sa_keys_and_apis() -> dict[str, list[dict[str, Any]]]:
         else:
             flag = " user_keys=0"
         say(f"  {proj:22s} service_accounts={len(sas)}{flag}")
-    return sas_by_project
+    return sas_by_project, apis_by_project
 
 
-def print_website_hardening(website_sas: list[dict[str, Any]] | None) -> None:
+def parse_api_targets(raw: object) -> tuple[set[str], list[str]]:
+    if raw is None or raw == []:
+        return set(), ["unrestricted apiTargets"]
+    if not isinstance(raw, list):
+        return set(), ["malformed apiTargets"]
+    targets: set[str] = set()
+    malformed = False
+    has_methods = False
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(svc := item.get("service"), str)
+            or not svc
+        ):
+            malformed = True
+            continue
+        targets.add(svc)
+        if item.get("methods"):
+            has_methods = True
+    problems: list[str] = []
+    if malformed:
+        problems.append("malformed apiTargets")
+    if has_methods:
+        problems.append("method restrictions set")
+    if not targets and not malformed:
+        problems.append("unrestricted apiTargets")
+    return targets, problems
+
+
+def website_key_check(
+    key: dict[str, Any], enabled_apis: set[str] | None
+) -> tuple[list[str], int, int]:
+    """Validate a jonnyoc-website Browser API key and its live enabled-API surface.
+
+    >>> website_key_check(
+    ...     {
+    ...         "displayName": WEBSITE_BROWSER_KEY_NAME,
+    ...         "restrictions": {
+    ...             "browserKeyRestrictions": {},
+    ...             "apiTargets": [
+    ...                 {"service": "firebasehosting.googleapis.com"},
+    ...                 {"service": "firestore.googleapis.com"},
+    ...             ],
+    ...         },
+    ...     },
+    ...     {"firebasehosting.googleapis.com"},
+    ... )
+    ([], 2, 1)
+    >>> website_key_check(
+    ...     {"displayName": "Custom key", "restrictions": {}},
+    ...     {"firebasehosting.googleapis.com"},
+    ... )
+    (["displayName='Custom key'", 'unrestricted apiTargets'], 0, 0)
+    >>> website_key_check(
+    ...     {
+    ...         "displayName": WEBSITE_BROWSER_KEY_NAME,
+    ...         "restrictions": {
+    ...             "browserKeyRestrictions": {"allowedReferrers": ["https://a/*"]},
+    ...             "apiTargets": [{"service": "firebasehosting.googleapis.com"}],
+    ...         },
+    ...     },
+    ...     {"firebasehosting.googleapis.com"},
+    ... )
+    (['referrers set (Hosting deploy will mint duplicate)'], 1, 1)
+    >>> bad = website_key_check(
+    ...     {
+    ...         "displayName": WEBSITE_BROWSER_KEY_NAME,
+    ...         "restrictions": {
+    ...             "serverKeyRestrictions": {},
+    ...             "apiTargets": [
+    ...                 {"service": "firebasevertexai.googleapis.com"},
+    ...                 {"service": None},
+    ...             ],
+    ...         },
+    ...     },
+    ...     {"firebasevertexai.googleapis.com"},
+    ... )[0]
+    >>> for p in bad:
+    ...     print(p)
+    unexpected client restrictions=['serverKeyRestrictions']
+    malformed apiTargets
+    unexpected enabled apiTargets=['firebasevertexai.googleapis.com']
+    >>> website_key_check(
+    ...     {
+    ...         "displayName": WEBSITE_BROWSER_KEY_NAME,
+    ...         "restrictions": {
+    ...             "browserKeyRestrictions": {},
+    ...             "apiTargets": [
+    ...                 {"service": "firebasehosting.googleapis.com", "methods": ["x"]}
+    ...             ],
+    ...         },
+    ...     },
+    ...     None,
+    ... )[0]
+    ['method restrictions set', 'enabled APIs unavailable']
+    """
+    problems: list[str] = []
+    name = key.get("displayName", "")
+    if name != WEBSITE_BROWSER_KEY_NAME:
+        problems.append(f"displayName={name!r}")
+    rest_cfg = key.get("restrictions")
+    rest = rest_cfg if isinstance(rest_cfg, dict) else {}
+    if other := sorted(
+        k for k in rest if k not in {"apiTargets", "browserKeyRestrictions"}
+    ):
+        problems.append(f"unexpected client restrictions={other}")
+    targets, target_problems = parse_api_targets(rest.get("apiTargets"))
+    problems.extend(target_problems)
+    live: set[str] = set()
+    if enabled_apis is None:
+        problems.append("enabled APIs unavailable")
+    elif targets:
+        live = targets & enabled_apis
+        if unexpected := sorted(live - WEBSITE_EXPECTED_KEY_APIS):
+            problems.append(f"unexpected enabled apiTargets={unexpected}")
+    browser_cfg = rest.get("browserKeyRestrictions")
+    refs = (
+        browser_cfg.get("allowedReferrers") or []
+        if isinstance(browser_cfg, dict)
+        else []
+    )
+    if refs:
+        problems.append("referrers set (Hosting deploy will mint duplicate)")
+    return problems, len(targets), len(live)
+
+
+def print_website_hardening(
+    website_sas: list[dict[str, Any]] | None,
+    website_apis: set[str] | None,
+) -> None:
     say("== jonnyoc-website out-of-band hardening")
     keys, err = gcloud_json(
         "services", "api-keys", "list", project=WEBSITE_PROJECT, allow_error=True
@@ -1408,21 +1560,17 @@ def print_website_hardening(website_sas: list[dict[str, Any]] | None) -> None:
     if err or not isinstance(keys, list):
         say(f"  api-keys: WARNING: {err}")
     else:
-        say(f"  api-keys: count={len(keys)}")
+        count_flag = (
+            "" if len(keys) == 1 else " WARNING: expected 1 Firebase Browser key"
+        )
+        say(f"  api-keys: count={len(keys)}{count_flag}")
         for k in keys:
             uid = k.get("uid", "?")
-            rest_cfg = k.get("restrictions") or {}
-            refs = (rest_cfg.get("browserKeyRestrictions") or {}).get(
-                "allowedReferrers"
-            ) or []
-            targets = [t.get("service") for t in (rest_cfg.get("apiTargets") or [])]
-            problems = []
-            if set(refs) != set(WEBSITE_EXPECTED_REFERRERS):
-                problems.append(f"referrers={refs}")
-            if targets != [WEBSITE_EXPECTED_API]:
-                problems.append(f"apiTargets={targets}")
+            problems, n_targets, n_live = website_key_check(k, website_apis)
             status = (
-                f"WARNING: {'; '.join(problems)}" if problems else "ok (restricted)"
+                f"WARNING: {'; '.join(problems)}"
+                if problems
+                else f"ok ({n_targets} apiTargets, {n_live} enabled)"
             )
             say(f"    key uid={uid} {status}")
 
@@ -1538,8 +1686,11 @@ def report_posture(_a: argparse.Namespace) -> None:
     say(f"== Org ({ORG_ID}) inventory, policies & billing")
     print_org_posture()
     print_billing_posture()
-    sas_by_project = print_sa_keys_and_apis()
-    print_website_hardening(sas_by_project.get(WEBSITE_PROJECT))
+    sas_by_project, apis_by_project = print_sa_keys_and_apis()
+    print_website_hardening(
+        sas_by_project.get(WEBSITE_PROJECT),
+        apis_by_project.get(WEBSITE_PROJECT),
+    )
     print_exactis_and_infra_posture()
 
 
