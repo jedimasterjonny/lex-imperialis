@@ -16,10 +16,11 @@
 # changes, add a google_identity_platform_config resource here.
 #
 # Post-enablement hardening kept outside OpenTofu (see terraform/README.md):
-#   - Restrict Firebase's auto-created Browser API key to the Hosting origins
-#     and firebasehosting.googleapis.com (CI SAs carry no apiKeys IAM).
 #   - Remove roles/iam.serviceAccountTokenCreator from firebase-adminsdk-fbsvc
-#     and disable that unused SA (leave gcp-sa-firebase untouched).
+#     and disable that unused SA.
+#   - Leave gcp-sa-firebase and Firebase's auto-created Browser API key
+#     untouched: without a registered Web App, setting allowedReferrers causes
+#     Hosting deploys to mint a duplicate default key.
 
 locals {
   firebase_project_id = "jonnyoc-website"

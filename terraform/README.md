@@ -141,10 +141,10 @@ and `age` setup, Direct IAP allowlist, and deploying both Cloud Run images via
 
 Org-level policies and post-enablement GCP hardening stay operator-managed outside
 OpenTofu so CI's `tofu-plan` and `tofu-apply` SAs remain scoped strictly to the
-three managed projects (no org-level `orgpolicy` viewer/admin, no `apiKeysViewer`/
-`apiKeysAdmin`). On a fresh org or from-zero rebuild, apply them once via `gcloud`
-— granting `roles/orgpolicy.policyAdmin` on org `983523067919` for the org-policy
-calls and revoking it afterwards:
+three managed projects (no org-level `orgpolicy` viewer/admin). On a fresh org
+or from-zero rebuild, apply them once via `gcloud` — granting
+`roles/orgpolicy.policyAdmin` on org `983523067919` for the org-policy calls and
+revoking it afterwards:
 
     # Org 983523067919 — enforce legacy + managed SA-key blocks, key-upload block,
     # domain-restricted sharing (Workspace customer ID; intra-org WIF pools stay
@@ -158,11 +158,10 @@ calls and revoking it afterwards:
     # Also enforce iam.managed.disableServiceAccountKeyCreation via `gcloud org-policies set-policy`
     # and delete any project-level override (`gcloud resource-manager org-policies delete ...`) so every project inherits.
 
-    # jonnyoc-website — restrict Firebase's auto-created Browser API key (UID from `gcloud services api-keys list`)
-    # and disable the unused Admin SDK SA (leave gcp-sa-firebase untouched):
-    gcloud services api-keys update <KEY_UID> --project=jonnyoc-website \
-      --allowed-referrers='https://jonnyoc.uk/*,https://jonnyoc-website.web.app/*,https://jonnyoc-website.firebaseapp.com/*' \
-      --api-target=service=firebasehosting.googleapis.com
+    # jonnyoc-website — disable the unused Admin SDK SA. Leave gcp-sa-firebase and
+    # Firebase's auto-created Browser API key untouched: with no registered Web App,
+    # setting allowedReferrers causes Hosting deploys to mint a duplicate default
+    # key, so scope exposure via enabled APIs instead:
     gcloud projects remove-iam-policy-binding jonnyoc-website \
       --member=serviceAccount:firebase-adminsdk-fbsvc@jonnyoc-website.iam.gserviceaccount.com \
       --role=roles/iam.serviceAccountTokenCreator --condition=None
