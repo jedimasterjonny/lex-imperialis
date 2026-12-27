@@ -5,7 +5,8 @@ description: >-
   fans out one read-only agent per fleet host to read journals, kernel logs,
   every container's logs, caddy, storage, SMART, SELinux, timers and arbites.
   Meanwhile the main session reads Prometheus history, UniFi state and its event
-  log, the NAS, GitHub and the public sites. It then checks the headline claims
+  log, the NAS, GitHub (`lex-imperialis` and `exactis`), GCP across the org and
+  three projects, and the public sites. It then checks the headline claims
   itself, reports numbered action, UniFi, watch and recommendation items with
   benign and clean lines, and records the baseline for the next sweep. It
   changes nothing on the fleet. Triggers include "lexmechanic", "the wander", "Monday wander",
@@ -41,9 +42,9 @@ including a bare "wander", confirm before fanning out.
     baseline memory note and, when it runs from a worktree, §3's two symlinks.
   - `gh pr list|view`, `gh run list|view` and `gh api -X GET` with relative
     `api.github.com` paths only (never a full URL or `--hostname`), for this
-    repo plus upstream `repos/<owner>/<repo>/…` explicitly cited in the
-    baseline or pinned in code. Never rerun, dispatch, cancel, comment, review,
-    label, merge or close.
+    repo, `jedimasterjonny/exactis`, plus upstream `repos/<owner>/<repo>/…`
+    explicitly cited in the baseline or pinned in code. Never rerun, dispatch,
+    cancel, comment, review, label, merge or close.
   - `curl -s` GETs to Prometheus, §3's public sites and
     `status.hetzner.com` only, under the brief's curl rule: no method, body,
     upload, auth, config, output-file, `-v`, `--trace`, `-L` or `--libcurl` option
@@ -57,15 +58,23 @@ including a bare "wander", confirm before fanning out.
     read-only command, as the operator's own login, with its output filtered
     locally through the brief's mask. No `ansible@` (it is refused) and no sudo (it prompts).
   - The brief's **Never read** binds these reads too: never `.vault_pass`,
-    vault output other than through `scripts/unifi.py`, `~/.ssh`, or gh or
-    Claude credential files, and no read that can print a credential, such as
-    `gh auth token`, `gh auth status -t` or any `tofu` command.
-  - `scripts/prom.py` and `scripts/unifi.py`. For detail beyond `unifi.py`'s
-    reports, use its `UniFi().stat` and `fetch_events`, printing chosen fields
-    through its `say` or `scrub`, never a whole object or an `x_*` field: the
-    scrub masks only MACs, public and link-local addresses and WireGuard keys.
-    Those are the only way in: UniFi is never hand-called with the key, and the
-    key is never handled directly.
+    vault output other than through `scripts/unifi.py`, `~/.ssh`,
+    `~/.config/gcloud`, or gh or Claude credential files, and no read that can
+    print a credential or read GCP workload data, such as `gh auth token`,
+    `gh auth status -t`, `gcloud auth print-*`,
+    `gcloud auth application-default print-*`, `gcloud config config-helper`,
+    `gcloud secrets versions access`, `gcloud services api-keys get-key-string`,
+    `gcloud firestore` document reads or `export`, `gcloud storage cat|cp|sign-url`,
+    `gsutil cat|cp|signurl`, or any `tofu` command.
+  - `scripts/prom.py`, `scripts/unifi.py` and `scripts/gcp.py`. For detail
+    beyond `unifi.py`'s reports, use its `UniFi().stat` and `fetch_events`,
+    printing chosen fields through its `say` or `scrub`, never a whole object or
+    an `x_*` field: the scrub masks only MACs, public and link-local addresses
+    and WireGuard keys. Those are the only way in: UniFi is never hand-called
+    with the key, and the key is never handled directly. For GCP detail beyond
+    `gcp.py`'s reports, only read-only metadata `gcloud` commands (never
+    mutating, never credential-printing, never data-plane) piped through
+    `gcp.py`'s `scrub`.
   - Fleet hosts only in the brief's ssh form, under its **Allowed reads**,
     **Filters**, **Never read** and **Never run**.
 - **Beyond the checklist.** The lists in this skill are the floor, not the
@@ -150,6 +159,10 @@ If so, defer that host or the whole sweep, and say so. A sweep run into a
 reboot reads the reboot as faults and retries SSH into a host that is going
 down.
 
+Also run `scripts/gcp.py ping` before fanning out. If the operator's `gcloud`
+session has expired, pause and ask whether they want to run `gcloud auth login`
+now or skip GCP for this sweep (recording `GCP: not checked (reauth required)`).
+
 Then spawn one background `general-purpose` agent per inventory host, all in
 one message. Build each brief from `references/host-brief.md`: its rules and
 checklist, only that host's add-on, its open items from the baseline, and the
@@ -160,10 +173,11 @@ and a "harmless" restart is still an unauthorised change.
 
 ## 3. Main-session sources
 
-Do these while the agents run. The two bundled scripts,
-`.claude/skills/lexmechanic/scripts/{prom,unifi}.py`: `prom.py` imports `unifi.py`'s scrub, so keep them together. `unifi.py` needs `.venv` and
-`.vault_pass` in the checkout that holds it; in a worktree, symlink both from
-the main checkout.
+Do these while the agents run. The three bundled scripts,
+`.claude/skills/lexmechanic/scripts/{prom,unifi,gcp}.py`: `prom.py` and `gcp.py`
+import shared helpers from `unifi.py`, so keep them together. `unifi.py` needs
+`.venv` and `.vault_pass` in the checkout that holds it; in a worktree, symlink
+both from the main checkout.
 
 ### Prometheus: `prom.py --prom <url> --since <date> <report>`
 
@@ -199,7 +213,8 @@ What to query:
   peaks, and when they happened (`shmem` already covers `Shmem` and swap peaks).
 - **Hardware:** temperature maxima, NIC errors and drops, and time-sync status.
 - **Backups:** `home_backup_*`, `offsite_mirror_task_last_success_timestamp_seconds`,
-  `offsite_mirror_task_duration_seconds`, and the `r2_mirror_container_bytes`
+  `offsite_mirror_task_duration_seconds`, `r2_pull_*` (`scholam` pulling
+  `exactis` archives from `librarium`), and the `r2_mirror_container_bytes`
   trend. Growth is a finding.
 - **SMART:** `smartmon_self_test_passed`, `smartmon_self_test_age_hours`, and
   `smartmon_nvme_*`.
@@ -265,7 +280,29 @@ notices filtered out.
   same, so compare any image untouched for months with its upstream's latest.
 - Run failures in the window, grouped by workflow and branch.
 - When scheduled runs actually started; GitHub's cron can lag by hours.
+- **`jedimasterjonny/exactis` CI:** check open PRs, Renovate cadence if active,
+  and recent `ci.yml` runs on `main` (`gh run list -R jedimasterjonny/exactis`),
+  flagging failures and cross-checking the latest deploy against `gcp.py
+  exactis`'s active Cloud Run revision.
 - Dependabot and code scanning return 403; that's expected.
+
+### GCP: `gcp.py [--since <date>] <report>`
+
+Uses the operator's active `gcloud` login strictly read-only, with zero
+data-plane reads (no Firestore documents, GCS object contents or Secret Manager
+payloads). Output is scrubbed of `.run.app` hashes, non-SA emails, JWTs, API
+keys, tokens, signed-URL parameters, delimited MACs and public addresses, and
+printed in London time. Routine `tofu-plan`, `tofu-apply`, `github-action-*`,
+`exactis-*` and operator audit entries and clean Wednesday 22:00
+`exactis-backup` runs are benign.
+
+| Report | What to look for |
+| --- | --- |
+| `ping` | active `gcloud` account, all 3 projects `ACTIVE`, token mint succeeds |
+| `exactis` | Cloud Run readiness, revision/image drift vs `exactis` CI, clean Wednesday `exactis-backup` runs and Scheduler state, Cloud Logging warnings/errors/5xx, weekly Sunday Firestore backups (`READY`, <= 8d on both DBs), GCS portfolio size/count and 0 soft-deleted objects, AR pruning (<= 3/pkg, < 0.5 GiB), Secret Manager active versions (1/secret, <= 6 total) |
+| `usage` | Cloud Monitoring free-tier headroom (Cloud Run requests/billable time/p95-p99 memory, Firestore daily peaks by DB, `exactis` logging ingestion); **any delete on WORM `(default)` DB** is ACT; report a 403/disabled Monitoring API rather than skipping silently |
+| `posture` | org project inventory, the 5 org policies and 0 project-level overrides, billing account open and exact project links, `compute.googleapis.com` absent, **0 user-managed SA keys**, `jonnyoc-website` API key restrictions and disabled `firebase-adminsdk-fbsvc`, `exactis` Direct IAP binding counts (never public or 0) and no public Run invoker, `tofu-state` no `.tflock` and version/size growth against baseline |
+| `audit` | Admin Activity and Policy Denied across all 3 projects and org: unexpected principals, sensitive methods (`SetIamPolicy`, keys, secrets, org policies) and any non-zero status (`PERMISSION_DENIED`, failed WIF/STS) |
 
 ### Public sites and providers
 
@@ -340,6 +377,7 @@ repo:
   first-seen date, reason, blocking companion package(s), and release
   condition/upstream issue);
 - new benign patterns;
+- GCP snapshot baseline (`tofu-state` version count/size, `jonnyoc-exactis-portfolios` object count/size) for sweep-over-sweep growth comparison;
 - the operator's decisions, only as don't-raise or don't-build.
 
 Never record an approval to act: a recorded decision never authorises a
