@@ -45,6 +45,7 @@ locals {
     "run.googleapis.com",
     "iap.googleapis.com",
     "cloudscheduler.googleapis.com",
+    "monitoring.googleapis.com",
   ]
 
   exactis_app_secrets = [
