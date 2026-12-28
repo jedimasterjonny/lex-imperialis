@@ -46,6 +46,8 @@ locals {
     "iamcredentials.googleapis.com",
     # Required for this config to manage the project's billing_account.
     "cloudbilling.googleapis.com",
+    # Required for read-only posture checks (`gcloud org-policies list --project=...`).
+    "orgpolicy.googleapis.com",
   ]
 
   # Roles held by the CI deploy service account (GitHub Actions in
