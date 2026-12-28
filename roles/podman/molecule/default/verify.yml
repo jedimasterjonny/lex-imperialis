@@ -522,3 +522,711 @@
         name: podman-image-prune.service
         state: started
       become: true
+
+    - name: Read the NetworkManager aardvark-dns reload hook
+      ansible.builtin.stat:
+        path: /etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload
+      register: podman_nm_reload_hook
+      become: true
+
+    - name: The aardvark-dns reload dispatcher hook is installed executable and root-owned
+      ansible.builtin.assert:
+        that:
+          - podman_nm_reload_hook.stat.exists
+          - podman_nm_reload_hook.stat.mode == "0755"
+          - podman_nm_reload_hook.stat.pw_name == "root"
+          - podman_nm_reload_hook.stat.gr_name == "root"
+        fail_msg: "90-aardvark-dns-reload is missing or not root-owned 0755"
+        quiet: true
+
+    - name: Read the aardvark-dns check timer's state
+      ansible.builtin.systemd_service:
+        name: podman-dns-check.timer
+        daemon_reload: true
+      register: podman_dns_timer
+      become: true
+
+    - name: Slurp the aardvark-dns check timer unit file
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/podman-dns-check.timer
+      register: podman_dns_timer_unit
+      become: true
+
+    # systemctl show emits one TimersMonotonic= line per directive, so
+    # systemd_service's key=value dict keeps only the last one; assert the
+    # active/enabled runtime state alongside both directives in the unit file.
+    - name: The aardvark-dns check timer is enabled and runs every 20 minutes
+      vars:
+        timer_unit: "{{ podman_dns_timer_unit.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - podman_dns_timer.status.ActiveState == 'active'
+          - podman_dns_timer.status.UnitFileState == 'enabled'
+          - "'OnBootUSec=2min' in podman_dns_timer.status.TimersMonotonic"
+          - "'OnBootSec=2min' in timer_unit.splitlines()"
+          - "'OnUnitInactiveSec=20min' in timer_unit.splitlines()"
+        fail_msg: >-
+          podman-dns-check.timer is misconfigured
+          (ActiveState={{ podman_dns_timer.status.ActiveState | default('unset') }},
+          UnitFileState={{ podman_dns_timer.status.UnitFileState | default('unset') }},
+          TimersMonotonic={{ podman_dns_timer.status.TimersMonotonic | default('unset') }})
+        quiet: true
+
+    - name: Read the aardvark-dns check service state
+      ansible.builtin.systemd_service:
+        name: podman-dns-check.service
+      register: podman_dns_service
+      become: true
+
+    - name: Slurp the aardvark-dns check service unit file
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/podman-dns-check.service
+      register: podman_dns_service_unit
+      become: true
+
+    # NoNewPrivileges is asserted against the unit file rather than systemctl
+    # show (distrobuilder's lxc generator overrides it to no in Incus), as are
+    # CapabilityBoundingSet= (omitted when empty) and the Restrict* directives
+    # whose systemctl-show representation differs from the unit syntax.
+    - name: The aardvark-dns check service runs sandboxed with its 30s start timeout
+      vars:
+        unit: "{{ podman_dns_service_unit.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'/usr/local/sbin/podman-dns-check' in podman_dns_service.status.ExecStart"
+          - podman_dns_service.status.TimeoutStartUSec == '30s'
+          - podman_dns_service.status.ProtectSystem == 'strict'
+          - podman_dns_service.status.ProtectHome == 'yes'
+          - podman_dns_service.status.PrivateTmp == 'yes'
+          - podman_dns_service.status.PrivateDevices == 'yes'
+          - "'NoNewPrivileges=yes' in unit.splitlines()"
+          - "'CapabilityBoundingSet=' in unit.splitlines()"
+          - podman_dns_service.status.CapabilityBoundingSet | default('') == ''
+          - "'RestrictAddressFamilies=AF_INET AF_INET6' in unit.splitlines()"
+          - "'RestrictNamespaces=yes' in unit.splitlines()"
+        fail_msg: "podman-dns-check.service lost its ExecStart, sandboxing, or 30s timeout"
+        quiet: true
+
+    # Discard any stale probe fixtures first so verify is re-runnable after a
+    # mid-way failure.
+    - name: Discard any prior aardvark-dns probe containers
+      ansible.builtin.command: podman rm --force --ignore podman-dns-probe-c podman-dns-probe-int-c
+      become: true
+      changed_when: false
+
+    - name: Discard any prior staged primary aardvark-dns fixture directory
+      ansible.builtin.file:
+        path: /run/containers/networks/aardvark-dns
+        state: absent
+      become: true
+
+    - name: Discard any prior aardvark-dns probe networks
+      ansible.builtin.command: podman network rm --force {{ item }}
+      loop:
+        - podman-dns-probe
+        - podman-dns-probe-int
+      register: podman_dns_prior_net_rm
+      failed_when: podman_dns_prior_net_rm.rc != 0 and 'network not found' not in podman_dns_prior_net_rm.stderr
+      become: true
+      changed_when: false
+
+    # Stop podman-dns-check.timer while driving podman-dns-check.service by
+    # hand: OnBootSec=2min can otherwise fire mid-verify and overwrite
+    # ActiveState/InvocationID during the SIGSTOP failure test. Restored in
+    # always: alongside fixture teardown and the clean service reset.
+    - name: Verify idle and live aardvark-dns forwarding check, failure detection, and reload hook
+      block:
+        - name: Stop the aardvark-dns check timer for manual service runs
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.timer
+            state: stopped
+          become: true
+
+        # Idle host path: no bridged containers running, so aardvark-dns is absent.
+        - name: The aardvark-dns check exits cleanly when aardvark-dns is not running
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+
+        - name: Read the idle aardvark-dns check invocation ID
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+          register: podman_dns_idle_run
+          become: true
+
+        - name: Flush journald before reading idle check logs
+          ansible.builtin.command: journalctl --sync
+          become: true
+          changed_when: false
+
+        - name: A clean aardvark-dns check leaves nothing in the journal
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --quiet
+              - INVOCATION_ID={{ podman_dns_idle_run.status.InvocationID }}
+              - +
+              - _SYSTEMD_INVOCATION_ID={{ podman_dns_idle_run.status.InvocationID }}
+          register: podman_dns_idle_journal
+          become: true
+          changed_when: false
+          failed_when: >-
+            podman_dns_idle_journal.rc != 0
+            or podman_dns_idle_journal.stdout | length > 0
+
+        # Exercise both podman-dns-check.service and 90-aardvark-dns-reload
+        # against a live aardvark-dns serving both a regular bridge and an
+        # --internal one. SIGSTOP simulates silent UDP drops independently of
+        # the aardvark-dns version shipped by each distribution.
+        - name: Create a regular bridge network for the aardvark-dns probe
+          ansible.builtin.command: podman network create podman-dns-probe
+          become: true
+          changed_when: false
+
+        - name: Create an internal bridge network for the aardvark-dns probe
+          ansible.builtin.command: podman network create --internal podman-dns-probe-int
+          become: true
+          changed_when: false
+
+        - name: Start a probe container on the regular bridge
+          ansible.builtin.command: >-
+            podman run --detach --replace --name podman-dns-probe-c
+            --network podman-dns-probe --stop-timeout 0 --rootfs /:O sleep infinity
+          become: true
+          changed_when: false
+
+        - name: Start a probe container on the internal bridge
+          ansible.builtin.command: >-
+            podman run --detach --replace --name podman-dns-probe-int-c
+            --network podman-dns-probe-int --stop-timeout 0 --rootfs /:O sleep infinity
+          become: true
+          changed_when: false
+
+        - name: Read the live aardvark-dns pidfile
+          ansible.builtin.slurp:
+            src: /run/containers/storage/networks/aardvark-dns/aardvark.pid
+          register: podman_aardvark_pidfile
+          become: true
+
+        - name: Read the regular bridge's aardvark-dns config
+          ansible.builtin.slurp:
+            src: /run/containers/storage/networks/aardvark-dns/podman-dns-probe
+          register: podman_aardvark_probe_cfg
+          become: true
+
+        - name: Confirm the internal bridge registered a %int config file
+          ansible.builtin.stat:
+            path: /run/containers/storage/networks/aardvark-dns/podman-dns-probe-int%int
+          register: podman_aardvark_int_cfg
+          become: true
+
+        - name: Both regular and internal aardvark-dns configs are present
+          ansible.builtin.assert:
+            that:
+              - podman_aardvark_int_cfg.stat.exists
+              - (podman_aardvark_pidfile.content | b64decode | trim) is regex('^[1-9][0-9]*$')
+            fail_msg: "expected live aardvark.pid and podman-dns-probe-int%int config"
+            quiet: true
+
+        - name: The aardvark-dns check passes against live forwarding and skips internal bridges
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+
+        - name: Read the healthy aardvark-dns check invocation ID
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+          register: podman_dns_ok_run
+          become: true
+
+        - name: Flush journald before reading healthy check logs
+          ansible.builtin.command: journalctl --sync
+          become: true
+          changed_when: false
+
+        - name: A healthy live aardvark-dns check leaves nothing in the journal
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --quiet
+              - INVOCATION_ID={{ podman_dns_ok_run.status.InvocationID }}
+              - +
+              - _SYSTEMD_INVOCATION_ID={{ podman_dns_ok_run.status.InvocationID }}
+          register: podman_dns_ok_journal
+          become: true
+          changed_when: false
+          failed_when: >-
+            podman_dns_ok_journal.rc != 0
+            or podman_dns_ok_journal.stdout | length > 0
+
+        - name: Freeze aardvark-dns to simulate silent UDP query drops
+          ansible.builtin.command:
+            argv:
+              - kill
+              - -STOP
+              - "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+          become: true
+          changed_when: false
+
+        - name: Fire the aardvark-dns check while aardvark-dns is silent
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+          failed_when: false
+
+        - name: Read the failed aardvark-dns check state
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+          register: podman_dns_fail_run
+          become: true
+
+        - name: Flush journald before reading failure check logs
+          ansible.builtin.command: journalctl --sync
+          become: true
+          changed_when: false
+
+        - name: Read the failure log from the journal
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --quiet
+              - _SYSTEMD_INVOCATION_ID={{ podman_dns_fail_run.status.InvocationID }}
+              - --no-pager
+          register: podman_dns_fail_journal
+          become: true
+          changed_when: false
+
+        - name: A silent aardvark-dns fails the unit and logs the failing bridge gateway
+          vars:
+            probe_gw: "{{ (podman_aardvark_probe_cfg.content | b64decode).splitlines()[0].split()[0].split(',')[0] }}"
+          ansible.builtin.assert:
+            that:
+              - podman_dns_fail_run.status.ActiveState == 'failed'
+              - podman_dns_fail_run.status.Result == 'exit-code'
+              - probe_gw in podman_dns_fail_journal.stdout
+              - "'(podman-dns-probe)' in podman_dns_fail_journal.stdout"
+              - "'podman-dns-probe-int' not in podman_dns_fail_journal.stdout"
+            fail_msg: >-
+              podman-dns-check.service did not fail as expected
+              (ActiveState={{ podman_dns_fail_run.status.ActiveState | default('unset') }},
+              Result={{ podman_dns_fail_run.status.Result | default('unset') }},
+              journal={{ podman_dns_fail_journal.stdout }})
+            quiet: true
+
+        - name: Resume aardvark-dns
+          ansible.builtin.command:
+            argv:
+              - kill
+              - -CONT
+              - "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+          become: true
+          changed_when: false
+
+        - name: The aardvark-dns check recovers once aardvark-dns responds again
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+
+        - name: Mark the journal before testing ignored dispatcher events
+          ansible.builtin.command: journalctl --quiet --lines=0 --show-cursor
+          register: podman_reload_ignored_mark
+          become: true
+          changed_when: false
+
+        - name: Run the dispatcher hook for ignored actions and virtual interfaces
+          ansible.builtin.command:
+            argv:
+              - /etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload
+              - "{{ item[0] }}"
+              - "{{ item[1] }}"
+          loop:
+            - [eth0, down]
+            - ["", up]
+            - [podman0, up]
+            - [lo, up]
+            - [veth0, up]
+          become: true
+          changed_when: false
+
+        - name: Flush journald before reading ignored reload-hook entries
+          ansible.builtin.command: journalctl --sync
+          become: true
+          changed_when: false
+
+        - name: Read reload-hook journal entries after ignored events
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --quiet
+              - --after-cursor={{ podman_reload_ignored_mark.stdout.split() | last }}
+              - -t
+              - aardvark-dns-reload
+          register: podman_reload_ignored_journal
+          become: true
+          changed_when: false
+
+        - name: Ignored dispatcher actions and virtual interfaces do not trigger a reload
+          ansible.builtin.assert:
+            that:
+              - podman_reload_ignored_journal.stdout | length == 0
+            fail_msg: "unexpected reload log on ignored event: {{ podman_reload_ignored_journal.stdout }}"
+            quiet: true
+
+        - name: Mark the journal before triggering a dispatcher reload
+          ansible.builtin.command: journalctl --quiet --lines=0 --show-cursor
+          register: podman_reload_mark
+          become: true
+          changed_when: false
+
+        - name: Trigger the dispatcher hook on interface up and global dns-change events
+          ansible.builtin.command:
+            argv:
+              - /etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload
+              - "{{ item[0] }}"
+              - "{{ item[1] }}"
+          loop:
+            - [eth0, up]
+            - ["", dns-change]
+          become: true
+          changed_when: false
+
+        - name: Flush journald before reading reload-hook entries
+          ansible.builtin.command: journalctl --sync
+          become: true
+          changed_when: false
+
+        - name: Read reload-hook journal entries after reload events
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --quiet
+              - --after-cursor={{ podman_reload_mark.stdout.split() | last }}
+              - -t
+              - aardvark-dns-reload
+          register: podman_reload_journal
+          become: true
+          changed_when: false
+
+        - name: The dispatcher hook signalled aardvark-dns and logged both reload events
+          vars:
+            aardvark_pid: "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+          ansible.builtin.assert:
+            that:
+              - "('reloaded aardvark-dns (pid ' ~ aardvark_pid ~ ') on eth0 up') in podman_reload_journal.stdout"
+              - "('reloaded aardvark-dns (pid ' ~ aardvark_pid ~ ') on dns-change') in podman_reload_journal.stdout"
+            fail_msg: "expected reload logs for pid {{ aardvark_pid }}: {{ podman_reload_journal.stdout }}"
+            quiet: true
+
+        # Confirm the original PID survived SIGHUP before starting the check
+        # unit, which otherwise exits 0 on an absent daemon.
+        - name: Read aardvark-dns process comm after SIGHUP
+          ansible.builtin.slurp:
+            src: "/proc/{{ podman_aardvark_pidfile.content | b64decode | trim }}/comm"
+          register: podman_aardvark_post_hup_comm
+          become: true
+
+        - name: The same aardvark-dns process is still running after SIGHUP
+          ansible.builtin.assert:
+            that:
+              - (podman_aardvark_post_hup_comm.content | b64decode | trim) == 'aardvark-dns'
+            fail_msg: "aardvark-dns did not survive SIGHUP from 90-aardvark-dns-reload"
+            quiet: true
+
+        - name: Forwarding stays live after SIGHUP from the dispatcher hook
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+
+        # Real rootful hosts use /run/containers/networks/aardvark-dns, whereas
+        # Incus containers use /run/containers/storage/networks/aardvark-dns.
+        # Stage a distinct config name on the primary path alongside the live
+        # fallback dir so both scripts' primary-path preference (and single
+        # reload emission without double-signalling) are proven non-vacuously.
+        - name: Stage the primary /run/containers/networks/aardvark-dns fixture directory
+          ansible.builtin.file:
+            path: /run/containers/networks/aardvark-dns
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          become: true
+
+        - name: Write the live PID and distinct primary-path bridge configs
+          vars:
+            probe_gw: "{{ (podman_aardvark_probe_cfg.content | b64decode).splitlines()[0].split()[0].split(',')[0] }}"
+          ansible.builtin.copy:
+            dest: "/run/containers/networks/aardvark-dns/{{ item.name }}"
+            content: "{{ item.content }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - name: aardvark.pid
+              content: "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+            - name: primary-path-probe
+              content: "{{ probe_gw }}\n"
+            - name: primary-path-int%int
+              content: "192.0.2.1\n"
+          become: true
+
+        - name: The aardvark-dns check passes via the primary path and skips its %int config
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+
+        - name: Freeze aardvark-dns to confirm the primary path takes precedence over the fallback
+          ansible.builtin.command:
+            argv:
+              - kill
+              - -STOP
+              - "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+          become: true
+          changed_when: false
+
+        - name: Fire the aardvark-dns check against the staged primary path while silent
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+          failed_when: false
+
+        - name: Read the primary-path failure state
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+          register: podman_dns_primary_fail_run
+          become: true
+
+        - name: Flush journald before reading primary-path failure logs
+          ansible.builtin.command: journalctl --sync
+          become: true
+          changed_when: false
+
+        - name: Read the primary-path failure log from the journal
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --quiet
+              - _SYSTEMD_INVOCATION_ID={{ podman_dns_primary_fail_run.status.InvocationID }}
+              - --no-pager
+          register: podman_dns_primary_fail_journal
+          become: true
+          changed_when: false
+
+        - name: Primary /run/containers/networks/aardvark-dns takes precedence and skips %int
+          vars:
+            probe_gw: "{{ (podman_aardvark_probe_cfg.content | b64decode).splitlines()[0].split()[0].split(',')[0] }}"
+          ansible.builtin.assert:
+            that:
+              - podman_dns_primary_fail_run.status.ActiveState == 'failed'
+              - podman_dns_primary_fail_run.status.Result == 'exit-code'
+              - probe_gw in podman_dns_primary_fail_journal.stdout
+              - "'(primary-path-probe)' in podman_dns_primary_fail_journal.stdout"
+              - "'(podman-dns-probe)' not in podman_dns_primary_fail_journal.stdout"
+              - "'primary-path-int' not in podman_dns_primary_fail_journal.stdout"
+            fail_msg: >-
+              podman-dns-check did not prefer /run/containers/networks/aardvark-dns
+              (journal={{ podman_dns_primary_fail_journal.stdout }})
+            quiet: true
+
+        - name: Resume aardvark-dns after primary-path check
+          ansible.builtin.command:
+            argv:
+              - kill
+              - -CONT
+              - "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+          become: true
+          changed_when: false
+
+        - name: Mark the journal before testing dispatcher primary-path reload
+          ansible.builtin.command: journalctl --quiet --lines=0 --show-cursor
+          register: podman_primary_reload_mark
+          become: true
+          changed_when: false
+
+        # Also prove 90-aardvark-dns-reload actually reads the primary path
+        # itself (not just falling through to storage/) by briefly hiding the
+        # fallback pidfile while running the hook, then testing with both
+        # present to confirm it signals once rather than twice.
+        - name: Trigger dispatcher reload with only the primary pidfile present, then with both
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import pathlib, subprocess
+                fallback = pathlib.Path("/run/containers/storage/networks/aardvark-dns/aardvark.pid")
+                # Keep the stashed pidfile outside aardvark-dns's --config dir
+                # (same /run tmpfs for atomic rename) so SIGHUP never parses it.
+                hidden = fallback.parent.parent / "aardvark.pid.hidden"
+                fallback.rename(hidden)
+                try:
+                    subprocess.run(
+                        ["/etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload", "eth0", "dhcp4-change"],
+                        check=True,
+                    )
+                finally:
+                    hidden.rename(fallback)
+                subprocess.run(
+                    ["/etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload", "eth0", "reapply"],
+                    check=True,
+                )
+          become: true
+          changed_when: false
+
+        - name: Flush journald before reading primary-path reload-hook entries
+          ansible.builtin.command: journalctl --sync
+          become: true
+          changed_when: false
+
+        - name: Read reload-hook journal entries from the primary-path tests
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --quiet
+              - --after-cursor={{ podman_primary_reload_mark.stdout.split() | last }}
+              - -t
+              - aardvark-dns-reload
+          register: podman_primary_reload_journal
+          become: true
+          changed_when: false
+
+        - name: The dispatcher hook reads the primary path directly and never double-signals
+          vars:
+            aardvark_pid: "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+          ansible.builtin.assert:
+            that:
+              - podman_primary_reload_journal.stdout_lines | length == 2
+              - "('reloaded aardvark-dns (pid ' ~ aardvark_pid ~ ') on eth0 dhcp4-change') in podman_primary_reload_journal.stdout"
+              - "('reloaded aardvark-dns (pid ' ~ aardvark_pid ~ ') on eth0 reapply') in podman_primary_reload_journal.stdout"
+            fail_msg: "expected exactly two reload logs (primary-only + both-present): {{ podman_primary_reload_journal.stdout_lines }}"
+            quiet: true
+      always:
+        - name: Remove staged primary aardvark-dns fixture directory
+          ansible.builtin.file:
+            path: /run/containers/networks/aardvark-dns
+            state: absent
+          become: true
+
+        - name: Resume aardvark-dns if still stopped
+          ansible.builtin.command:
+            argv:
+              - kill
+              - -CONT
+              - "{{ podman_aardvark_pidfile.content | b64decode | trim }}"
+          when: podman_aardvark_pidfile is defined and podman_aardvark_pidfile.content is defined
+          become: true
+          changed_when: false
+          failed_when: false
+
+        - name: Remove aardvark-dns probe containers
+          ansible.builtin.command: podman rm --force --ignore podman-dns-probe-c podman-dns-probe-int-c
+          become: true
+          changed_when: false
+
+        - name: Remove aardvark-dns probe networks
+          ansible.builtin.command: podman network rm --force {{ item }}
+          loop:
+            - podman-dns-probe
+            - podman-dns-probe-int
+          register: podman_dns_cleanup_net_rm
+          failed_when: podman_dns_cleanup_net_rm.rc != 0 and 'network not found' not in podman_dns_cleanup_net_rm.stderr
+          become: true
+          changed_when: false
+
+        # Leave no failed unit behind even if an assertion above failed right
+        # after the SIGSTOP sub-test, then re-arm the timer.
+        - name: Reset podman-dns-check.service cleanly once probe fixtures are gone
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.service
+            state: started
+          become: true
+
+        - name: Restore the aardvark-dns check timer
+          ansible.builtin.systemd_service:
+            name: podman-dns-check.timer
+            state: started
+          become: true
+
+    # Guard against a stale pidfile pointing at a recycled PID: neither the
+    # dispatcher hook nor podman-dns-check may treat a non-aardvark process as
+    # aardvark-dns. Spawning sleep in Python with SIGHUP reset to SIG_DFL and
+    # checking proc.poll() defeats both inherited SIG_IGN and dash zombies.
+    - name: Mark the journal before testing a recycled PID
+      ansible.builtin.command: journalctl --quiet --lines=0 --show-cursor
+      register: podman_recycled_mark
+      become: true
+      changed_when: false
+
+    - name: Stage a non-aardvark process PID in both candidate paths and exercise both scripts
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import pathlib, signal, subprocess, sys
+            dirs = [
+                pathlib.Path("/run/containers/networks/aardvark-dns"),
+                pathlib.Path("/run/containers/storage/networks/aardvark-dns"),
+            ]
+            proc = subprocess.Popen(
+                ["sleep", "60"],
+                preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
+            )
+            created_primary = not dirs[0].exists()
+            try:
+                for d in dirs:
+                    d.mkdir(parents=True, exist_ok=True)
+                    pidfile, stale = d / "aardvark.pid", d / "stale-net"
+                    try:
+                        pidfile.write_text(str(proc.pid), encoding="utf-8")
+                        stale.write_text("192.0.2.1\n", encoding="utf-8")
+                        subprocess.run(
+                            ["/etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload", "eth0", "up"],
+                            check=True,
+                        )
+                        subprocess.run(["/usr/local/sbin/podman-dns-check"], check=True)
+                        if proc.poll() is not None:
+                            sys.exit(f"decoy exited with {proc.returncode} for {d}")
+                    finally:
+                        pidfile.unlink(missing_ok=True)
+                        stale.unlink(missing_ok=True)
+            finally:
+                proc.terminate()
+                proc.wait()
+                if created_primary:
+                    try:
+                        dirs[0].rmdir()
+                    except OSError:
+                        pass
+      become: true
+      changed_when: false
+
+    - name: Flush journald before reading recycled-PID reload-hook entries
+      ansible.builtin.command: journalctl --sync
+      become: true
+      changed_when: false
+
+    - name: Read reload-hook journal entries after recycled-PID test
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --quiet
+          - --after-cursor={{ podman_recycled_mark.stdout.split() | last }}
+          - -t
+          - aardvark-dns-reload
+      register: podman_recycled_journal
+      become: true
+      changed_when: false
+
+    - name: A recycled PID was neither signalled nor logged
+      ansible.builtin.assert:
+        that:
+          - podman_recycled_journal.stdout | length == 0
+        fail_msg: "reload hook logged on a non-aardvark PID: {{ podman_recycled_journal.stdout }}"
+        quiet: true
