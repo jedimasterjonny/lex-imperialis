@@ -136,6 +136,12 @@ common_disabled_services: []
 # link with no DHCP answer then does, and does not do.
 common_online_requires_ipv4: true
 
+# Opt-in Hetzner Cloud static IPv6 configuration sourced from the Hetzner IMDS
+# and saved into the default NetworkManager connection profile (never bounced
+# live; activates on the next reboot). Enabled only on Hetzner VPS hosts.
+common_hetzner_ipv6: false
+common_hetzner_metadata_url: "http://169.254.169.254/hetzner/v1/metadata"
+
 # Base tools, plus python3-selinux — the binding ansible.posix.selinux imports —
 # and chrony, whose sources the role configures. Debian also receives auditd and
 # AppArmor userspace tooling (openSUSE hosts already carry audit and SELinux).

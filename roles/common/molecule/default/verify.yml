@@ -943,3 +943,69 @@
       loop: "{{ common_key_file_stat.results }}"
       loop_control:
         label: "{{ item.item.home }}"
+
+    - name: Verify Hetzner IMDS IPv6 extraction and fail-closed assertions
+      when: "'debian' not in group_names"
+      block:
+        - name: Gather network facts for Hetzner IMDS MAC matching
+          ansible.builtin.setup:
+            gather_subset:
+              - "!all"
+              - network
+
+        - name: Extract IPv6 from embedded mapping network-config with %eth0 gateway suffix
+          ansible.builtin.include_role:
+            name: common
+            tasks_from: hetzner_ipv6
+          vars:
+            common_hetzner_metadata_url: http://127.0.0.1:18080/hetzner/v1/metadata
+
+        - name: Embedded mapping fixture yields canonical /64 address and stripped fe80::1 gateway
+          ansible.builtin.assert:
+            that:
+              - common_hetzner_ipv6_address == '2001:db8:1234:5678::1/64'
+              - common_hetzner_ipv6_gateway == 'fe80::1'
+            fail_msg: >-
+              unexpected Hetzner IPv6 parse result:
+              address={{ common_hetzner_ipv6_address }}, gateway={{ common_hetzner_ipv6_gateway }}
+
+        - name: Extract IPv6 from stringified YAML network-config
+          ansible.builtin.include_role:
+            name: common
+            tasks_from: hetzner_ipv6
+          vars:
+            common_hetzner_metadata_url: http://127.0.0.1:18080/hetzner/v1/metadata-str
+
+        - name: Stringified network-config fixture yields distinct /64 address and fe80::2 gateway
+          ansible.builtin.assert:
+            that:
+              - common_hetzner_ipv6_address == '2001:db8:1234:5679::2/64'
+              - common_hetzner_ipv6_gateway == 'fe80::2'
+            fail_msg: >-
+              unexpected stringified Hetzner IPv6 parse result:
+              address={{ common_hetzner_ipv6_address }}, gateway={{ common_hetzner_ipv6_gateway }}
+
+        - name: Assert every malformed Hetzner IMDS fixture fails closed with expected reason
+          ansible.builtin.include_tasks: tasks/verify_hetzner_fail_closed.yml
+          loop:
+            - name: metadata-bad-mac
+              error: expected 1 matching physical NIC, got 0
+            - name: metadata-bad-ula
+              error: global unicast 2000::/3
+            - name: metadata-bad-linklocal
+              error: global unicast 2000::/3
+            - name: metadata-bad-loopback
+              error: global unicast 2000::/3
+            - name: metadata-bad-prefix
+              error: expected /64 prefix length, got /128
+            - name: metadata-bad-anycast
+              error: subnet-router anycast
+            - name: metadata-bad-zone
+              error: zone index
+            - name: metadata-bad-gw
+              error: link-local unicast
+            - name: metadata-dup-subnet
+              error: expected 1 static IPv6 subnet, got 2
+          loop_control:
+            loop_var: common_bad_imds_fixture
+            label: "{{ common_bad_imds_fixture.name }}"

@@ -163,3 +163,235 @@
         - "::1 {{ inventory_hostname }}#stale"
       become: true
       when: "'debian' in group_names"
+
+    # Serve mock Hetzner IMDS responses on 127.0.0.1 for the openSUSE platform
+    # so converge exercises common_hetzner_ipv6: true end-to-end and verify can
+    # assert gateway %<iface> stripping, stringified network-config parsing, and
+    # fail-closed rejection of malformed metadata.
+    - name: Stage mock Hetzner IMDS fixtures and local HTTP server
+      when: "'debian' not in group_names"
+      vars:
+        common_imds_mac: "{{ ansible_facts['default_ipv4']['macaddress'] | upper }}"
+      block:
+        - name: Create mock Hetzner IMDS fixture directory
+          ansible.builtin.file:
+            path: /var/tmp/lex-hetzner-imds/hetzner/v1
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          become: true
+
+        - name: Write mock Hetzner IMDS YAML fixtures
+          ansible.builtin.copy:
+            dest: "/var/tmp/lex-hetzner-imds/hetzner/v1/{{ item.name }}"
+            content: "{{ item.content }}"
+            owner: root
+            group: root
+            mode: "0644"
+          become: true
+          loop:
+            # Primary converge fixture: embedded mapping, uppercase MAC, non-eth0
+            # name (proves MAC matching), decoy NIC, non-canonical IPv6 spelling
+            # (proves RFC 5952 canonicalization), and %eth0 zone suffix on gateway.
+            - name: metadata
+              content: |
+                availability-zone: fsn1-dc14
+                vendor_data: "fixture-placeholder-not-logged"
+                network-config:
+                  version: 1
+                  config:
+                    - type: nameserver
+                      address:
+                        - 192.0.2.53
+                    - type: physical
+                      name: eth0
+                      mac_address: "02:00:00:00:00:01"
+                      subnets:
+                        - type: static
+                          address: "2001:db8:ffff::1/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+                    - type: physical
+                      name: ens99
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: dhcp
+                          ipv4: true
+                        - type: static
+                          address: "2001:0DB8:1234:5678:0:0:0:1/64"
+                          ipv6: true
+                          gateway: "FE80:0:0:0::1%eth0"
+            # Stringified YAML network-config variant (distinct address/gateway
+            # and static6 without ipv6: true to prove fresh parse and static6).
+            - name: metadata-str
+              content: |
+                network-config: |
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac | lower }}"
+                      subnets:
+                        - type: static6
+                          address: "2001:db8:1234:5679::2/64"
+                          gateway: "fe80::2"
+            # Negative fixtures for fail-closed assertion tests in verify.yml.
+            - name: metadata-bad-mac
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "02:00:00:00:00:ff"
+                      subnets:
+                        - type: static
+                          address: "2001:db8:1234:5678::1/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+            - name: metadata-bad-ula
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "fd89::1/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+            - name: metadata-bad-linklocal
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "fe80::1/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+            - name: metadata-bad-loopback
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "::1/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+            - name: metadata-bad-prefix
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "2001:db8:1234:5678::1/128"
+                          ipv6: true
+                          gateway: "fe80::1"
+            - name: metadata-bad-anycast
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "2001:db8:1234:5678::/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+            - name: metadata-bad-zone
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "2001:db8:1234:5678::1%eth0/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+            - name: metadata-bad-gw
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "2001:db8:1234:5678::1/64"
+                          ipv6: true
+                          gateway: "2001:db8::1"
+            - name: metadata-dup-subnet
+              content: |
+                network-config:
+                  version: 1
+                  config:
+                    - type: physical
+                      name: eth0
+                      mac_address: "{{ common_imds_mac }}"
+                      subnets:
+                        - type: static
+                          address: "2001:db8:1234:5678::1/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+                        - type: static
+                          address: "2001:db8:1234:5679::1/64"
+                          ipv6: true
+                          gateway: "fe80::1"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Install systemd unit for mock Hetzner IMDS HTTP server
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/lex-hetzner-imds.service
+            content: |
+              [Unit]
+              Description=Molecule mock Hetzner IMDS server
+
+              [Service]
+              ExecStart=/usr/bin/python3 -m http.server 18080 --bind 127.0.0.1 --directory /var/tmp/lex-hetzner-imds
+              Restart=on-failure
+
+              [Install]
+              WantedBy=multi-user.target
+            owner: root
+            group: root
+            mode: "0644"
+          become: true
+
+        - name: Start mock Hetzner IMDS HTTP server
+          ansible.builtin.systemd_service:
+            name: lex-hetzner-imds.service
+            daemon_reload: true
+            enabled: true
+            state: started
+          become: true
+
+        - name: Wait for mock Hetzner IMDS HTTP server
+          ansible.builtin.uri:
+            url: http://127.0.0.1:18080/hetzner/v1/metadata
+            status_code: 200
+          register: common_imds_ready
+          until: common_imds_ready.status == 200
+          retries: 15
+          delay: 1

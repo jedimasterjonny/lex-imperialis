@@ -1,0 +1,139 @@
+---
+# Fetch and validate the host's static IPv6 allocation from Hetzner IMDS before
+# touching NetworkManager. Runs outside the NetworkManager-running gate so
+# Molecule exercises the full fetch, YAML parse, MAC match, gateway-zone strip,
+# RFC 5952 canonicalization, and fail-closed validation. no_log stays on for the
+# fetch, parse, and fact extraction because live IMDS includes cloud-init
+# vendor_data alongside the host's public IPv6 and MAC.
+- name: Fetch Hetzner instance metadata for IPv6 configuration
+  ansible.builtin.uri:
+    url: "{{ common_hetzner_metadata_url }}"
+    return_content: true
+    timeout: 5
+  register: common_hetzner_metadata_response
+  check_mode: false
+  no_log: true
+
+# Parse YAML on the controller (no PyYAML needed on the target) and validate +
+# RFC 5952-canonicalize with Python stdlib ipaddress (no netaddr needed on the
+# controller). Canonicalization prevents nmcli string-comparison drift when IMDS
+# emits uppercase hex or uncompressed zero groups.
+- name: Parse and validate Hetzner static IPv6 configuration for the default NIC
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts['python']['executable'] | default('/usr/bin/python3') }}"
+      - -c
+      - |
+        import ipaddress, json, sys
+
+        def fail(reason):
+            print(json.dumps({"ok": False, "error": reason}))
+            sys.exit(0)
+
+        payload = json.load(sys.stdin)
+        host_mac = (payload.get("mac") or "").strip().lower()
+        if not host_mac:
+            fail("default IPv4 interface MAC address is unavailable")
+
+        netcfg = payload.get("network_config")
+        entries = netcfg.get("config") if isinstance(netcfg, dict) else None
+        if not isinstance(entries, list):
+            fail("network-config is missing a config list")
+
+        nics = [
+            e for e in entries
+            if isinstance(e, dict)
+            and e.get("type") == "physical"
+            and isinstance(e.get("mac_address"), str)
+            and e["mac_address"].strip().lower() == host_mac
+        ]
+        if len(nics) != 1:
+            fail(f"expected 1 matching physical NIC, got {len(nics)}")
+
+        raw_subnets = nics[0].get("subnets")
+        if not isinstance(raw_subnets, list):
+            fail("matching physical NIC has no subnets list")
+
+        subnets = [
+            s for s in raw_subnets
+            if isinstance(s, dict)
+            and (
+                s.get("type") == "static6"
+                or (s.get("type") == "static" and s.get("ipv6") is True)
+            )
+        ]
+        if len(subnets) != 1:
+            fail(f"expected 1 static IPv6 subnet, got {len(subnets)}")
+
+        addr_raw = subnets[0].get("address")
+        gw_raw = subnets[0].get("gateway")
+        if not isinstance(addr_raw, str) or not isinstance(gw_raw, str):
+            fail("static IPv6 subnet is missing address or gateway string")
+        if "%" in addr_raw:
+            fail("address must not carry a zone index")
+
+        try:
+            iface = ipaddress.IPv6Interface(addr_raw.strip())
+        except ValueError:
+            fail("address is not a valid IPv6 interface CIDR")
+
+        if iface.network.prefixlen != 64:
+            fail(f"expected /64 prefix length, got /{iface.network.prefixlen}")
+        if iface.ip not in ipaddress.IPv6Network("2000::/3"):
+            fail("address is not in global unicast 2000::/3")
+        if iface.ip == iface.network.network_address:
+            fail("address is the /64 subnet-router anycast address")
+
+        gw_stripped = gw_raw.strip().split("%", 1)[0]
+        try:
+            gw_ip = ipaddress.IPv6Address(gw_stripped)
+        except ValueError:
+            fail("gateway is not a valid IPv6 address")
+
+        if not gw_ip.is_link_local or gw_ip == ipaddress.IPv6Address("fe80::"):
+            fail("gateway is not a link-local unicast IPv6 address")
+
+        print(json.dumps({
+            "ok": True,
+            "address": str(iface),
+            "gateway": str(gw_ip),
+        }))
+    stdin: "{{ {'mac': common_hetzner_host_mac, 'network_config': common_hetzner_netcfg} | to_json }}"
+  vars:
+    common_hetzner_default_iface: "{{ ansible_facts.get('default_ipv4', {}).get('interface', '') }}"
+    common_hetzner_host_mac: >-
+      {{ (ansible_facts.get(common_hetzner_default_iface, {}).get('macaddress')
+          or ansible_facts.get(common_hetzner_default_iface | replace('-', '_'), {}).get('macaddress')
+          or ansible_facts.get('default_ipv4', {}).get('macaddress', '')) | lower }}
+    common_hetzner_raw_meta: "{{ common_hetzner_metadata_response.content | from_yaml }}"
+    common_hetzner_raw_netcfg: >-
+      {{ common_hetzner_raw_meta.get('network-config', {})
+         if common_hetzner_raw_meta is mapping
+         else {} }}
+    common_hetzner_netcfg: >-
+      {{ (common_hetzner_raw_netcfg | from_yaml)
+         if common_hetzner_raw_netcfg is string
+         else common_hetzner_raw_netcfg }}
+  register: common_hetzner_ipv6_parse
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Record validated Hetzner static IPv6 facts
+  ansible.builtin.set_fact:
+    common_hetzner_ipv6_ok: "{{ common_hetzner_ipv6_result.ok | default(false) | bool }}"
+    common_hetzner_ipv6_error: "{{ common_hetzner_ipv6_result.error | default('unknown parse error') }}"
+    common_hetzner_ipv6_address: "{{ common_hetzner_ipv6_result.address | default('') }}"
+    common_hetzner_ipv6_gateway: "{{ common_hetzner_ipv6_result.gateway | default('') }}"
+  vars:
+    common_hetzner_ipv6_result: "{{ common_hetzner_ipv6_parse.stdout | from_json }}"
+  no_log: true
+
+# Separate non-no_log assert surfaces only the sanitised generic error reason
+# above (never IPv6 addresses, MACs, or raw IMDS content).
+- name: Assert Hetzner IMDS returned a valid global unicast /64 IPv6 subnet and link-local gateway
+  ansible.builtin.assert:
+    that:
+      - common_hetzner_ipv6_ok | bool
+    fail_msg: "Hetzner IMDS IPv6 validation failed: {{ common_hetzner_ipv6_error }}"
+    quiet: true
