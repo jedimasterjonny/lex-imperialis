@@ -333,6 +333,41 @@
           loop_control:
             label: "{{ item.item }}"
 
+        # Proves the installed systemd accepts RestartSteps/RestartMaxDelaySec
+        # and every other directive in the unit (--recursive-errors=no exits
+        # non-zero on any warning in this unit alone). systemd-analyze --user
+        # creates $XDG_RUNTIME_DIR/systemd during manager startup; a throwaway
+        # dir avoids racing loginctl enable-linger's async runtime-dir setup.
+        - name: Claude Remote Control unit passes systemd-analyze verify
+          ansible.builtin.shell:
+            cmd: |
+              set -eu
+              runtime_dir="$(mktemp -d)"
+              trap 'rm -rf "$runtime_dir"' EXIT
+              XDG_RUNTIME_DIR="$runtime_dir" systemd-analyze verify --user --man=no --recursive-errors=no \
+                {{ (dev_user_home ~ '/.config/systemd/user/claude-remote-control.service') | quote }}
+          become: true
+          become_user: "{{ dev_user }}"
+          environment:
+            HOME: "{{ dev_user_home }}"
+          changed_when: false
+
+        - name: Claude Remote Control retries indefinitely with exponential backoff
+          ansible.builtin.assert:
+            that:
+              - "'StartLimitIntervalSec=0' in dev_claude_unit_lines"
+              - "'Restart=always' in dev_claude_unit_lines"
+              - "'RestartSec=30' in dev_claude_unit_lines"
+              - "'RestartSteps=5' in dev_claude_unit_lines"
+              - "'RestartMaxDelaySec=15min' in dev_claude_unit_lines"
+            fail_msg: "claude-remote-control.service is missing the expected restart backoff directives"
+            quiet: true
+          vars:
+            dev_claude_unit_lines: >-
+              {{ ((dev_remote_control_unit_files.results
+                  | selectattr('item', 'equalto', 'claude-remote-control.service')
+                  | first).content | b64decode).splitlines() }}
+
         - name: Read the owner's Claude config
           ansible.builtin.slurp:
             src: "{{ dev_claude_config }}"
