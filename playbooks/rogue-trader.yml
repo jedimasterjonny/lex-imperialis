@@ -10,6 +10,10 @@
       - time.cloudflare.com
       - nts.time.nl
       - ptbtime1.ptb.de
+    # Configure static IPv6 from Hetzner IMDS into NetworkManager's default
+    # ethernet profile (saved only; activates on next reboot without bouncing
+    # enp1s0 or wg0).
+    common_hetzner_ipv6: true
     # Narrower than the fleet list: the owner account here authorises only the
     # control host. The other two declared keys are laptops, one of them
     # employer-controlled, and this is the public VPS — the one host where a
@@ -72,13 +76,23 @@
     # No long-running media streams on this host; bounds slow response delivery
     # alongside the global read_header/read_body/idle defaults.
     caddy_write_timeout: "120s"
-    # Publish only 443/tcp on the public IPv4 address: PublishPort forwards via
+    # Enable dual-stack container networking on caddy.network (static IPv6 host,
+    # so netavark enabling net.ipv6.conf.all.forwarding=1 does not break SLAAC).
+    caddy_network_ipv6_subnet: "fd89::/64"
+    # Publish only 443/tcp on the public addresses: PublishPort forwards via
     # netavark DNAT (bypassing firewalld zone port rules), so bare 443:443 also
     # exposed Caddy on wg0, and Cloudflare terminates HTTP->HTTPS and talks to
     # the origin over TCP only. wg0 routes only 192.168.0.0/16, so default_ipv4
-    # belongs to the public NIC; caddy.network is IPv4-only.
-    caddy_publish_ports:
-      - "{{ ansible_facts['default_ipv4']['address'] }}:443:443/tcp"
+    # and default_ipv6 belong to the public NIC. Guarded on default_ipv6 holding
+    # a global unicast (2000::/3) address on the same interface as default_ipv4
+    # so a pre-reboot converge stays IPv4-only and a stray RA or container ULA
+    # can never be bound as the public listener.
+    caddy_publish_ports: >-
+      {{ [ansible_facts['default_ipv4']['address'] ~ ':443:443/tcp']
+         + (['[' ~ ansible_facts['default_ipv6']['address'] ~ ']:443:443/tcp']
+            if (ansible_facts['default_ipv6']['interface'] | default('') == ansible_facts['default_ipv4']['interface'] | default('')
+                and ansible_facts['default_ipv6']['address'] | default('') is match('^[23][0-9a-fA-F]{3}:'))
+            else []) }}
     wordpress_domains:
       - emmasedit.com
       - www.emmasedit.com
@@ -163,11 +177,12 @@
             rule family="ipv4"
             source address="{{ rogue_trader_auspex_getent.ansible_facts['getent_ahostsv4'] | list | first }}/32"
             port port="23" protocol="tcp" accept
-    # Isolate caddy.network (10.89.0.0/24) and wordpress-backend.network
-    # (10.89.1.0/24) via negative-priority policies so netavark's runtime
-    # addition of container subnets to trusted cannot bypass them. Both reach
-    # only DNS on the host; caddy.network gets public addresses beyond it
-    # (blocking host services, the WireGuard LAN and cloud metadata), while
+    # Isolate caddy.network (10.89.0.0/24 and fd89::/64) and
+    # wordpress-backend.network (10.89.1.0/24) via negative-priority policies so
+    # netavark's runtime addition of container subnets to trusted cannot bypass
+    # them. Both reach only DNS (plus ICMPv6 for fd89::/64) on the host;
+    # caddy.network gets public addresses beyond it (blocking host services, the
+    # WireGuard LAN, ULA/link-local, IPv4-mapped/NAT64 and cloud metadata), while
     # wordpress-backend.network (Internal=true) gets no egress past its subnet.
     firewalld_policies:
       caddy-host:
@@ -180,6 +195,9 @@
         rich_rules:
           - rule priority="-10" family="ipv4" source address="10.89.0.0/24" service name="dns" accept
           - rule priority="0" family="ipv4" source address="10.89.0.0/24" drop
+          - rule priority="-10" family="ipv6" source address="fd89::/64" service name="dns" accept
+          - rule priority="-10" family="ipv6" source address="fd89::/64" protocol value="ipv6-icmp" accept
+          - rule priority="0" family="ipv6" source address="fd89::/64" drop
       caddy-egress:
         ingress_zones:
           - ANY
@@ -188,16 +206,21 @@
         target: CONTINUE
         priority: -10
         rich_rules:
-          # br_netfilter (bridge-nf-call-iptables=1) passes intra-bridge L2
-          # traffic through FORWARD; allow sibling containers on caddy.network
-          # before dropping the rest of 10.0.0.0/8 (host gateway stays gated by
-          # caddy-host above).
+          # br_netfilter (bridge-nf-call-iptables=1 / bridge-nf-call-ip6tables=1)
+          # passes intra-bridge L2 traffic through FORWARD; allow sibling
+          # containers on caddy.network before dropping private/link-local/
+          # translation ranges (host gateway stays gated by caddy-host above).
           - rule priority="-10" family="ipv4" source address="10.89.0.0/24" destination address="10.89.0.0/24" accept
           - rule family="ipv4" source address="10.89.0.0/24" destination address="10.0.0.0/8" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="172.16.0.0/12" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="192.168.0.0/16" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="169.254.0.0/16" drop
           - rule family="ipv4" source address="10.89.0.0/24" destination address="100.64.0.0/10" drop
+          - rule priority="-10" family="ipv6" source address="fd89::/64" destination address="fd89::/64" accept
+          - rule family="ipv6" source address="fd89::/64" destination address="fc00::/7" drop
+          - rule family="ipv6" source address="fd89::/64" destination address="fe80::/10" drop
+          - rule family="ipv6" source address="fd89::/64" destination address="::ffff:0:0/96" drop
+          - rule family="ipv6" source address="fd89::/64" destination address="64:ff9b::/96" drop
       wordpress-backend-host:
         ingress_zones:
           - ANY
