@@ -56,6 +56,41 @@
         key: "{{ common_fixture_owner_key_bare }}"
       become: true
 
+    # The 2026-12-02 Tumbleweed cloud image predates aaa_base adding
+    # create-import-pubring.{path,service}; update aaa_base when the unit is
+    # absent and start the path watcher (as on a booted host whose preset
+    # enabled it) so converge and verify exercise the real packaged units.
+    - name: Check whether the image ships create-import-pubring.service
+      ansible.builtin.stat:
+        path: /usr/lib/systemd/system/create-import-pubring.service
+      register: common_prepare_pubring_unit
+      when: "'debian' not in group_names"
+
+    - name: Upgrade aaa_base so create-import-pubring.service is present
+      ansible.builtin.command:
+        argv:
+          - zypper
+          - --non-interactive
+          - --no-refresh
+          - install
+          - --no-recommends
+          - aaa_base
+      register: common_prepare_aaa_base
+      changed_when: true
+      failed_when: common_prepare_aaa_base.rc not in [0, 102]
+      become: true
+      when:
+        - "'debian' not in group_names"
+        - not common_prepare_pubring_unit.stat.exists
+
+    - name: Start create-import-pubring.path as on a booted Tumbleweed host
+      ansible.builtin.systemd_service:
+        name: create-import-pubring.path
+        state: started
+        daemon_reload: true
+      become: true
+      when: "'debian' not in group_names"
+
     # The fleet's openSUSE hosts run auditd and the image does not ship it, so
     # the role's audit tasks would skip and go untested. Debian receives auditd
     # from common_packages during converge.

@@ -156,6 +156,16 @@ every snapper snapshot and its `ExecStartPre` fails without that directory, whic
 only a TPM2 LUKS enrolment would otherwise create — so an unenrolled TPM2 host
 raises `SystemdUnitFailed` on its next zypper transaction.
 
+Installs `/etc/systemd/system/create-import-pubring.service.d/10-no-start-limit.conf`
+(`[Unit]`, `StartLimitIntervalSec=0`) whenever
+`/usr/lib/systemd/system/create-import-pubring.service` exists, skipping Debian
+and images without the unit. `create-import-pubring.path` activates the oneshot
+service on every `/usr/lib/sysimage/rpm/Packages.db` update, so multi-package
+RPM transactions otherwise trip systemd's default 5 starts per 10 s limit and
+strand both units failed (`SystemdUnitFailed`). Handlers flush ahead of `Install
+base packages` to reload systemd and start either unit if already failed with
+`start-limit-hit` or `unit-start-limit-hit`, leaving genuine failures untouched.
+
 `common_disabled_repos` holds zypper repositories disabled — the NON-OSS and
 Cisco openh264 repos, which every openSUSE host enables and none installs from.
 No role otherwise adds or edits a stock repository, so what was an observation is

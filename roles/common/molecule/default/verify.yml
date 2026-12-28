@@ -499,6 +499,87 @@
           - common_pcrlock_dir.stat.gr_name == 'root'
         fail_msg: "/var/lib/pcrlock.d is missing or not owned root:root mode 0755"
 
+    - name: Verify the create-import-pubring start-limit drop-in
+      when: "'debian' not in group_names"
+      block:
+        - name: Stat the create-import-pubring drop-in
+          ansible.builtin.stat:
+            path: /etc/systemd/system/create-import-pubring.service.d/10-no-start-limit.conf
+          register: common_pubring_dropin
+
+        - name: The create-import-pubring drop-in is installed and root-owned
+          ansible.builtin.assert:
+            that:
+              - common_pubring_dropin.stat.exists
+              - common_pubring_dropin.stat.mode == '0644'
+              - common_pubring_dropin.stat.pw_name == 'root'
+              - common_pubring_dropin.stat.gr_name == 'root'
+            fail_msg: >-
+              /etc/systemd/system/create-import-pubring.service.d/10-no-start-limit.conf
+              is missing or not owned root:root mode 0644
+
+        - name: Read the create-import-pubring drop-in
+          ansible.builtin.slurp:
+            src: /etc/systemd/system/create-import-pubring.service.d/10-no-start-limit.conf
+          register: common_pubring_dropin_content
+
+        - name: The create-import-pubring drop-in disables start-rate limiting under [Unit]
+          ansible.builtin.assert:
+            that:
+              - "(common_pubring_dropin_content.content | b64decode) == '[Unit]\\nStartLimitIntervalSec=0\\n'"
+            fail_msg: "10-no-start-limit.conf does not set [Unit] StartLimitIntervalSec=0"
+            quiet: true
+
+        # No daemon_reload here: reading the live unit state without reloading
+        # proves the role's handler reloaded systemd during converge.
+        - name: Read the loaded create-import-pubring unit properties
+          ansible.builtin.systemd_service:
+            name: create-import-pubring.service
+          register: common_pubring_unit_state
+          become: true
+
+        - name: Read the create-import-pubring path unit state
+          ansible.builtin.systemd_service:
+            name: create-import-pubring.path
+          register: common_pubring_path_state
+          become: true
+
+        - name: Systemd has loaded the create-import-pubring drop-in with rate limiting disabled
+          ansible.builtin.assert:
+            that:
+              - common_pubring_unit_state.status.LoadState == 'loaded'
+              - common_pubring_unit_state.status.ActiveState != 'failed'
+              - common_pubring_path_state.status.ActiveState == 'active'
+              - common_pubring_unit_state.status.NeedDaemonReload == 'no'
+              - common_pubring_unit_state.status.StartLimitIntervalUSec == '0'
+              - >-
+                '/etc/systemd/system/create-import-pubring.service.d/10-no-start-limit.conf'
+                in (common_pubring_unit_state.status.DropInPaths | default('')).split()
+            fail_msg: >-
+              create-import-pubring.service did not load the drop-in cleanly
+              (LoadState={{ common_pubring_unit_state.status.LoadState | default('unset') }},
+              ActiveState={{ common_pubring_unit_state.status.ActiveState | default('unset') }},
+              Result={{ common_pubring_unit_state.status.Result | default('unset') }},
+              PathActiveState={{ common_pubring_path_state.status.ActiveState | default('unset') }},
+              PathResult={{ common_pubring_path_state.status.Result | default('unset') }},
+              NeedDaemonReload={{ common_pubring_unit_state.status.NeedDaemonReload | default('unset') }},
+              StartLimitIntervalUSec={{ common_pubring_unit_state.status.StartLimitIntervalUSec | default('unset') }},
+              DropInPaths={{ common_pubring_unit_state.status.DropInPaths | default('unset') }})
+            quiet: true
+
+    - name: Stat the create-import-pubring drop-in directory on Debian
+      ansible.builtin.stat:
+        path: /etc/systemd/system/create-import-pubring.service.d
+      register: common_debian_pubring_dir
+      when: "'debian' in group_names"
+
+    - name: No create-import-pubring drop-in directory is created on Debian
+      ansible.builtin.assert:
+        that:
+          - not common_debian_pubring_dir.stat.exists
+        fail_msg: "the role created /etc/systemd/system/create-import-pubring.service.d on Debian"
+      when: "'debian' in group_names"
+
     # python3-selinux is a Provides of a versioned python3XX-selinux, which is the
     # name package_facts records — so resolve through rpm instead. One call takes
     # the whole list; its non-zero exit is the assertion.

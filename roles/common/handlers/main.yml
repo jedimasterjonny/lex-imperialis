@@ -44,3 +44,36 @@
   changed_when: true
   when: common_nm_running.stdout | default('') == 'running'
   become: true
+
+- name: Reload systemd for common
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: ansible_facts['service_mgr'] | default('') == 'systemd'
+  become: true
+
+# daemon-reload lifts the start limit for future activations but preserves any
+# pre-existing failed state on the service and its .path watcher. Start only
+# units already failed specifically from rate limiting so genuine script errors
+# are never masked.
+- name: Query create-import-pubring units for common
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+  loop:
+    - create-import-pubring.service
+    - create-import-pubring.path
+  register: common_pubring_units
+  when: ansible_facts['service_mgr'] | default('') == 'systemd'
+  become: true
+
+- name: Recover rate-limited create-import-pubring units for common
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: started
+  loop: "{{ common_pubring_units.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - not (item.skipped | default(false))
+    - item.status.ActiveState | default('') == 'failed'
+    - item.status.Result | default('') in ['start-limit-hit', 'unit-start-limit-hit']
+  become: true
