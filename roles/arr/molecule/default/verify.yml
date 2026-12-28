@@ -252,7 +252,7 @@
         - {name: sonarr, pids: 256, memory_max: 1073741824, cpu_quota: 2s, read_only: false}
         - {name: lidarr, pids: 256, memory_max: 1073741824, cpu_quota: 2s, read_only: false}
         - {name: prowlarr, pids: 256, memory_max: 536870912, cpu_quota: 1s, read_only: false}
-        - {name: flaresolverr, pids: 256, memory_max: 2147483648, cpu_quota: 2s, read_only: false}
+        - {name: flaresolverr, pids: 512, memory_max: 2147483648, cpu_quota: 2s, read_only: false}
         - {name: beets, pids: 128, memory_max: 1073741824, cpu_quota: 2s, read_only: false}
         - {name: plex, pids: 512, memory_max: 6442450944, cpu_quota: 3s, read_only: false}
         - {name: tautulli, pids: 128, memory_max: 536870912, cpu_quota: 1s, read_only: false}

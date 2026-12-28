@@ -112,7 +112,9 @@ arr_apps:
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
     netns: wireguard
-    pids_limit: 256
+    # Overlapping solves spawn Chromium and chromedriver processes and
+    # threads, exhausting 256 PIDs.
+    pids_limit: 512
     ulimits: [core=0]
     memory_max: 2G
     cpu_quota: 200%
