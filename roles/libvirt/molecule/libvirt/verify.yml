@@ -12,6 +12,14 @@
       IMAGE_URL: "file://{{ libvirt_refresh_image }}"
       IMAGE_DIR: "{{ libvirt_refresh_tmp.path }}/store"
   tasks:
+    # python3-libvirt-python and python3-lxml are Provides of versioned rpms;
+    # confirm every entry in libvirt_packages satisfies the same rpmdb query
+    # the role guards on.
+    - name: Every libvirt package resolves to an installed provider
+      ansible.builtin.command:
+        argv: "{{ ['rpm', '--query', '--whatprovides', '--'] + libvirt_packages }}"
+      changed_when: false
+
     - name: The libvirt daemon answers on the system socket
       ansible.builtin.command: virsh -c qemu:///system version
       changed_when: false
