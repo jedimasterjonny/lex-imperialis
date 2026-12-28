@@ -70,3 +70,16 @@
         name: podman
       vars:
         podman_storage_journal: "{{ 'debian' in group_names }}"
+
+    # Debian's apparmor package (installed by common on auspex) ships
+    # /etc/apparmor.d/crun. Installed after podman rather than before so the
+    # first converge proves the role creates the disable symlink cleanly before
+    # apparmor exists and dpkg installs over it, while the idempotence pass
+    # proves the steady state with apparmor present and verify can invoke
+    # apparmor_parser against the real profile.
+    - name: Install apparmor to verify the disable symlink against the real profile
+      ansible.builtin.package:
+        name: apparmor
+        state: present
+      become: true
+      when: "'debian' in group_names"

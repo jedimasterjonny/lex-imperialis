@@ -191,6 +191,56 @@
     mode: "0644"
   become: true
 
+# Symlinking into /etc/apparmor.d/disable/ makes apparmor.service and package
+# upgrades skip the profile; creating the directory, force: true, and
+# follow: false let this run cleanly whether apparmor is installed before or
+# after podman.
+- name: Create the AppArmor disable directory
+  ansible.builtin.file:
+    path: /etc/apparmor.d/disable
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: podman_apparmor_disabled_profiles | length > 0
+  become: true
+
+- name: Disable conflicting OCI runtime AppArmor profiles
+  ansible.builtin.file:
+    src: "/etc/apparmor.d/{{ item }}"
+    dest: "/etc/apparmor.d/disable/{{ item }}"
+    state: link
+    force: true
+    follow: false
+  loop: "{{ podman_apparmor_disabled_profiles }}"
+  become: true
+
+# The disable symlink only prevents future loads, so unload any matching profile
+# already live in the kernel. Skipped inside containers so nothing reads or
+# mutates a runner host's AppArmor policy.
+- name: Read loaded AppArmor profiles
+  ansible.builtin.slurp:
+    src: /sys/kernel/security/apparmor/profiles
+  register: podman_apparmor_profiles
+  when:
+    - podman_apparmor_disabled_profiles | length > 0
+    - ansible_facts['apparmor']['status'] == 'enabled'
+    - "'container' not in (ansible_facts['virtualization_tech_guest'] | default([]))"
+  become: true
+
+- name: Unload disabled OCI runtime AppArmor profiles
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/apparmor_parser
+      - -R
+      - "/etc/apparmor.d/{{ item }}"
+  loop: "{{ podman_apparmor_disabled_profiles }}"
+  when:
+    - podman_apparmor_profiles.content is defined
+    - (podman_apparmor_profiles.content | b64decode) is search('^' ~ (item | regex_escape) ~ ' \\(', multiline=True)
+  changed_when: true
+  become: true
+
 # One health_status event per run, at notice, past the LogLevelMax=notice podman
 # sets on its transient healthcheck unit. Nothing reads them; see the README.
 - name: Turn off podman's per-run healthcheck events

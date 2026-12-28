@@ -14,6 +14,20 @@ podman_packages:
   - aardvark-dns
   - "{{ podman_runtime }}"
 
+# Named AppArmor profiles under /etc/apparmor.d/ (matching their kernel name in
+# /sys/kernel/security/apparmor/profiles) to keep disabled. Debian's apparmor
+# package ships flags=(unconfined) profiles for OCI runtimes (crun, runc);
+# running crun under a named profile causes its change_onexec to stack
+# containers as containers-default-*//&crun, breaking intra-container signals
+# whose containers-default-* policy matches peer=containers-default-*.
+# Disabling the profile leaves the runtime truly unconfined while keeping
+# containers confined under containers-default-*. Distro-derived: empty on
+# openSUSE, which runs SELinux rather than AppArmor.
+podman_apparmor_disabled_profiles: >-
+  {{ [podman_runtime]
+     if ansible_facts['os_family'] == 'Debian'
+     else [] }}
+
 # Block device to mount at /var/lib/containers, so podman's whole store — images
 # and named volumes both — lands on it. Empty means no mount at all, following
 # nfs_shares: [], so the role is unchanged on the hosts that keep their store on

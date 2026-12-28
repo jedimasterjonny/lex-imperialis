@@ -269,3 +269,44 @@ start, so no drop-in can reach them by name.
 
 Molecule runs a 1s healthcheck three times and asserts that only the probe's
 own `start` event reached the journal.
+
+## AppArmor runtime profile
+
+`podman_apparmor_disabled_profiles` disables named OCI runtime profiles under
+`/etc/apparmor.d/` (matching their kernel names in
+`/sys/kernel/security/apparmor/profiles`): `[podman_runtime]` on Debian and `[]`
+on openSUSE, which runs SELinux rather than AppArmor.
+
+Debian's `apparmor` package ships `/etc/apparmor.d/crun` (and `runc`) with
+`flags=(unconfined)`. Running `crun` under a named profile causes its
+`change_onexec` to stack every container as `containers-default-*//&crun`
+instead of `containers-default-*`. Single-process containers still receive
+`SIGTERM` from unconfined `conmon`, whereas intra-container `SIGTERM` in
+multi-process containers fails `containers-default-*`'s
+`peer=containers-default-*` rule and stops time out to `SIGKILL`.
+
+Symlinking `/etc/apparmor.d/disable/<name>` to `/etc/apparmor.d/<name>` causes
+`apparmor.service` and `apparmor` package upgrades to skip the profile. `crun`
+then runs unconfined, while every container stays confined under unstacked
+`containers-default-*`. Creating `/etc/apparmor.d/disable` and using
+`force: true` with `follow: false` lets this role run cleanly whether `apparmor`
+is installed before `podman` (as `common` does on `auspex`) or after it.
+
+The symlink only prevents future loads. Outside containers, when
+`ansible_facts['apparmor']['status'] == 'enabled'`, the role reads
+`/sys/kernel/security/apparmor/profiles` and unloads any listed profile still
+loaded in the kernel via `/usr/sbin/apparmor_parser -R /etc/apparmor.d/<name>`.
+As with `10-runtime.conf`, running containers are not restarted; any container
+started before the unload keeps its stacked label until its next restart or
+reboot. Reverting the commit or dropping a profile from
+`podman_apparmor_disabled_profiles` leaves its symlink on disk — to re-enable
+`crun`, remove `/etc/apparmor.d/disable/crun` and run
+`/usr/sbin/apparmor_parser -r /etc/apparmor.d/crun`.
+
+Molecule installs `apparmor` after `podman` on the Debian platform so the first
+converge proves pre-seeding ahead of `dpkg` and the idempotence pass proves the
+steady state with `apparmor` present. Verify asserts the symlink, runs
+`apparmor_parser --skip-kernel-load --skip-cache --verbose` on `crun` and `runc`
+to prove the parser skips `crun` while still parsing `runc`, and asserts no
+symlink is created on openSUSE. The live kernel unload is skipped inside
+containers and unexercised in CI.
