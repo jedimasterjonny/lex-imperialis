@@ -4,6 +4,49 @@
     name: "{{ common_hostname }}"
   become: true
 
+# Debian/Raspberry Pi OS ships a stock 127.0.1.1 entry and cloud-init's
+# manage_etc_hosts would map the hostname to 127.0.1.1, which breaks
+# host-networked services bound to the LAN address. Strip 127.0.1.1 and any
+# non-canonical single-host entries for common_hostname before ensuring the
+# canonical default IPv4 line, so local resolution (exporters, probers, sudo)
+# survives router DNS blips without accumulating stale entries on IP changes.
+- name: Manage /etc/hosts for the host's default IPv4 address
+  when: common_manage_etc_hosts | bool
+  vars:
+    common_etc_hosts_line: "{{ ansible_facts['default_ipv4']['address'] }} {{ common_hostname }}"
+  block:
+    - name: Assert a non-loopback default IPv4 address is known before managing /etc/hosts
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['default_ipv4']['address'] is defined
+          - ansible_facts['default_ipv4']['address'] | length > 0
+          - ansible_facts['default_ipv4']['address'] is not match('^127\\.')
+        fail_msg: >-
+          common_manage_etc_hosts requires a non-loopback default IPv4 address,
+          got {{ ansible_facts['default_ipv4']['address'] | default('none') }}
+        quiet: true
+
+    - name: Remove 127.0.1.1 entries from /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^\s*127\.0\.1\.1(?:\s|#|$)'
+        state: absent
+      become: true
+
+    - name: Remove stale entries for the hostname from /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^(?!{{ common_etc_hosts_line | regex_escape }}$)\s*[^#\s]+\s+{{ common_hostname | regex_escape }}(?:\s*#.*)?\s*$'
+        state: absent
+      become: true
+
+    - name: Map the default IPv4 address to the hostname in /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: "{{ common_etc_hosts_line }}"
+        state: present
+      become: true
+
 # kmod owns /etc/modprobe.d and every fleet host has it, but a minimal Debian
 # image can ship without kmod entirely — and template does not create a parent,
 # so the drop-in below fails outright rather than landing somewhere inert.

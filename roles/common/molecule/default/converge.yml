@@ -67,6 +67,13 @@
       become: true
       when: "'debian' in group_names"
 
+    # Enable /etc/hosts management on Debian only (mirroring auspex) so openSUSE
+    # exercises the role's false default rather than an explicit override.
+    - name: Enable /etc/hosts management on Debian
+      ansible.builtin.set_fact:
+        common_manage_etc_hosts: true
+      when: "'debian' in group_names"
+
     - name: Apply the common role
       ansible.builtin.include_role:
         name: common

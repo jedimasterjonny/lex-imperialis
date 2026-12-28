@@ -646,6 +646,77 @@
           - common_hostname_cmd.stdout == common_hostname
         fail_msg: "hostname is {{ common_hostname_cmd.stdout }}, expected {{ common_hostname }}"
 
+    - name: Verify /etc/hosts management
+      vars:
+        common_default_ipv4: >-
+          {{ (common_default_route.stdout | regex_search('\bsrc\s+(\S+)', '\1') | default([], true)) | first | default('') }}
+        common_hosts_lines: "{{ (common_etc_hosts.content | b64decode).splitlines() }}"
+      block:
+        - name: Query the container's default IPv4 route
+          ansible.builtin.command:
+            argv:
+              - ip
+              - -4
+              - route
+              - get
+              - 1.1.1.1
+          register: common_default_route
+          changed_when: false
+
+        - name: Read /etc/hosts
+          ansible.builtin.slurp:
+            path: /etc/hosts
+          register: common_etc_hosts
+
+        - name: Managed /etc/hosts maps the hostname to the default IPv4 without 127.0.1.1
+          ansible.builtin.assert:
+            that:
+              - common_default_ipv4 | length > 0
+              - common_default_ipv4 is not match('^127\\.')
+              - common_hosts_lines | select('match', '^\\s*127\\.0\\.1\\.1(?:\\s|#|$)') | list | length == 0
+              - common_hosts_lines | select('match', '^\\s*192\\.0\\.2\\.1(?:\\s|#|$)') | list | length == 0
+              - common_hosts_lines | select('match', '^\\s*127\\.0\\.0\\.1\\s+.*\\blocalhost\\b') | list | length >= 1
+              - common_hosts_lines | select('match', '^\\s*::1\\s+') | list | length >= 1
+              - common_hostname_entries == [common_default_ipv4 ~ ' ' ~ common_hostname]
+            fail_msg: "/etc/hosts did not reconcile cleanly for {{ common_hostname }} ({{ common_default_ipv4 }}): {{ common_hosts_lines }}"
+            quiet: true
+          vars:
+            common_hostname_entries: >-
+              {{ common_hosts_lines
+                 | select('match', '^[^#]*(?:^|\s)' ~ (common_hostname | regex_escape) ~ '(?:\s|#|$)')
+                 | list }}
+          when: "'debian' in group_names"
+
+        - name: Resolve the managed hostname via NSS
+          ansible.builtin.command:
+            argv:
+              - getent
+              - ahosts
+              - "{{ common_hostname }}"
+          register: common_resolved_hosts
+          changed_when: false
+          when: "'debian' in group_names"
+
+        - name: NSS resolves the managed hostname solely to the default IPv4 address
+          ansible.builtin.assert:
+            that:
+              - common_resolved_ips == [common_default_ipv4]
+            fail_msg: "getent ahosts {{ common_hostname }} returned {{ common_resolved_ips }}, expected [{{ common_default_ipv4 }}]"
+          vars:
+            common_resolved_ips: "{{ common_resolved_hosts.stdout_lines | map('split') | map('first') | unique | list }}"
+          when: "'debian' in group_names"
+
+        - name: Unmanaged /etc/hosts leaves localhost and seeded 127.0.1.1 intact without adding a default IPv4 entry
+          ansible.builtin.assert:
+            that:
+              - common_default_ipv4 | length > 0
+              - common_hosts_lines | select('match', '^\\s*127\\.0\\.0\\.1\\s+.*\\blocalhost\\b') | list | length >= 1
+              - common_hosts_lines | select('match', '^\\s*127\\.0\\.1\\.1\\s+raspberrypi\\s*$') | list | length == 1
+              - (common_default_ipv4 ~ ' ' ~ common_hostname) not in common_hosts_lines
+            fail_msg: "/etc/hosts was unexpectedly modified when common_manage_etc_hosts is false: {{ common_hosts_lines }}"
+            quiet: true
+          when: "'debian' not in group_names"
+
     - name: Read the staged Raspberry Pi kernel command line
       ansible.builtin.slurp:
         path: /boot/firmware/cmdline.txt
