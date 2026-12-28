@@ -201,6 +201,64 @@
         fail_msg: "the probe container did not run under {{ podman_expected_runtime }}"
         quiet: true
 
+    # Debian's apparmor package ships /etc/apparmor.d/crun, which must stay
+    # disabled so podman does not stack containers as containers-default-*//&crun.
+    - name: Stat the disabled crun AppArmor profile symlink
+      ansible.builtin.stat:
+        path: /etc/apparmor.d/disable/crun
+      register: podman_apparmor_disable_crun
+      become: true
+
+    - name: The crun AppArmor profile is disabled via symlink on Debian
+      ansible.builtin.assert:
+        that:
+          - podman_apparmor_disable_crun.stat.exists
+          - podman_apparmor_disable_crun.stat.islnk
+          - podman_apparmor_disable_crun.stat.lnk_target == '/etc/apparmor.d/crun'
+        fail_msg: "/etc/apparmor.d/disable/crun is not a symlink to /etc/apparmor.d/crun"
+        quiet: true
+      when: "'debian' in group_names"
+
+    # Invoke apparmor_parser in no-load mode on crun and runc to prove the
+    # parser itself honours /etc/apparmor.d/disable/crun rather than relying on
+    # the symlink's existence alone. Passing only these two avoids compiling
+    # unrelated Debian profiles; runc acts as the control so the absence of crun
+    # cannot pass vacuously.
+    - name: Parse the runtime AppArmor profiles without loading into the kernel
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/apparmor_parser
+          - --skip-kernel-load
+          - --skip-cache
+          - --verbose
+          - --
+          - /etc/apparmor.d/crun
+          - /etc/apparmor.d/runc
+      register: podman_apparmor_parse
+      changed_when: false
+      become: true
+      when: "'debian' in group_names"
+
+    - name: AppArmor skips crun while still parsing other runtime profiles
+      ansible.builtin.assert:
+        that:
+          - "'Skipping profile in /etc/apparmor.d/disable: crun' in podman_apparmor_parse.stderr_lines"
+          - "'Addition succeeded for \"crun\".' not in podman_apparmor_parse.stdout_lines"
+          - "'Addition succeeded for \"runc\".' in podman_apparmor_parse.stdout_lines"
+        fail_msg: >-
+          apparmor_parser did not skip crun as expected
+          (stdout={{ podman_apparmor_parse.stdout }}, stderr={{ podman_apparmor_parse.stderr }})
+        quiet: true
+      when: "'debian' in group_names"
+
+    - name: No crun AppArmor disable symlink is written on openSUSE
+      ansible.builtin.assert:
+        that:
+          - not podman_apparmor_disable_crun.stat.exists
+        fail_msg: "the role wrote /etc/apparmor.d/disable/crun on openSUSE"
+        quiet: true
+      when: "'debian' not in group_names"
+
     - name: Mark the journal before the healthcheck probe
       ansible.builtin.command: journalctl --quiet --lines=0 --show-cursor
       become: true
