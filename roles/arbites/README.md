@@ -47,7 +47,7 @@ jitter; `Persistent`, so a reboot-missed run catches up). The script:
 
 The unit's `ExecCondition` skips a cycle outright while `autoupdate.service` is
 running on scholam itself: this timer's 15-minute cycle can land inside the weekly dup, and
-the dup holds the zypper lock the role's package query needs. It reads
+the dup holds the zypper lock the play's package queries need. It reads
 `ActiveState` as step 4 does — a oneshot is `activating` for its whole run and
 its `Restart=` wait, which `is-active` denies. The skip is a success, not a
 failure: the metric hook reads `exec-condition` as one. The other hosts' dups

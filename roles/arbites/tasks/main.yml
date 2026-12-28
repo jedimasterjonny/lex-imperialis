@@ -4,16 +4,34 @@
 # install the matching flavour's package (e.g. python313-packaging for 3.13).
 # ansible.cfg pins that interpreter, so the flavour follows the distro rather
 # than whichever python is newest on disk.
+#
+# python3-pip resolves through a Provides of a versioned rpm, so the zypper
+# module's own name prefilter misses it on every converge (roles/CLAUDE.md).
+# Querying rpmdb directly checks both package names and Provides without
+# touching mirrors; check_mode: false keeps --check accurate.
 - name: Install git, the venv builder, the deployment API tools, and the pip module's packaging dependency
-  community.general.zypper:
-    name:
+  vars:
+    arbites_packages:
       - curl
       - git
       - jq
       - python3-pip
       - "python{{ ansible_facts['python']['version']['major'] }}{{ ansible_facts['python']['version']['minor'] }}-packaging"
-    state: present
-  become: true
+  block:
+    - name: Check whether arbites packages are already provided
+      ansible.builtin.command:
+        argv: "{{ ['rpm', '--query', '--whatprovides', '--'] + arbites_packages }}"
+      register: arbites_packages_probe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Install arbites packages
+      community.general.zypper:
+        name: "{{ arbites_packages }}"
+        state: present
+      when: arbites_packages_probe.rc | default(1) != 0
+      become: true
 
 - name: Create the arbites system group
   ansible.builtin.group:

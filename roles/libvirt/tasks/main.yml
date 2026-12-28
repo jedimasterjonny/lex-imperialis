@@ -1,8 +1,24 @@
 ---
+# python3-libvirt-python and python3-lxml resolve through Provides of versioned
+# rpms, so the zypper module's own name prefilter misses them on every converge
+# (roles/CLAUDE.md). Querying rpmdb directly checks both package names and
+# Provides without touching mirrors; check_mode: false keeps --check accurate.
+- name: Check whether libvirt packages are already provided
+  ansible.builtin.command:
+    argv: "{{ ['rpm', '--query', '--whatprovides', '--'] + libvirt_packages }}"
+  register: libvirt_packages_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: libvirt_packages | length > 0
+
 - name: Install libvirt and virtualisation tooling
   community.general.zypper:
     name: "{{ libvirt_packages }}"
     state: present
+  when:
+    - libvirt_packages | length > 0
+    - libvirt_packages_probe.rc | default(1) != 0
   become: true
 
 # Socket activation, the modular-daemon model: the .socket listens on boot and

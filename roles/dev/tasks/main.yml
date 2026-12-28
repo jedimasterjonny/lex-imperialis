@@ -1,8 +1,24 @@
 ---
+# python3, python3-pip and python3-uv resolve through Provides of versioned
+# rpms, so the zypper module's own name prefilter misses them on every converge
+# (roles/CLAUDE.md). Querying rpmdb directly checks both package names and
+# Provides without touching mirrors; check_mode: false keeps --check accurate.
+- name: Check whether developer packages are already provided
+  ansible.builtin.command:
+    argv: "{{ ['rpm', '--query', '--whatprovides', '--'] + dev_packages }}"
+  register: dev_packages_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: dev_packages | length > 0
+
 - name: Install developer tooling
   community.general.zypper:
     name: "{{ dev_packages }}"
     state: present
+  when:
+    - dev_packages | length > 0
+    - dev_packages_probe.rc | default(1) != 0
   become: true
 
 # The package puts promtool at /usr/bin, but /usr/local/bin outranks that on PATH
@@ -48,10 +64,28 @@
 - name: Provision the owner's npm toolchain
   become: true
   block:
+    # npm resolves through a Provides of versioned npmXX/npm-default rpms, so
+    # the zypper module's own name prefilter misses it on every converge
+    # (roles/CLAUDE.md).
+    - name: Check whether npm is already provided
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - --query
+          - --whatprovides
+          - --
+          - npm
+      register: dev_npm_probe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: false
+
     - name: Install npm
       community.general.zypper:
         name: npm
         state: present
+      when: dev_npm_probe.rc | default(1) != 0
 
     # no_log because lineinfile returns the whole file as its diff, and `npm login`
     # stores a registry token here. See README.

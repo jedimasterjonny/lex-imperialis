@@ -11,7 +11,7 @@
     # One call takes the whole list; its non-zero exit is the assertion.
     - name: Every developer package resolves to an installed provider
       ansible.builtin.command:
-        argv: "{{ ['rpm', '--query', '--whatprovides'] + dev_packages }}"
+        argv: "{{ ['rpm', '--query', '--whatprovides', '--'] + dev_packages }}"
       changed_when: false
 
     - name: Python 3 and pip are usable
@@ -39,6 +39,16 @@
       environment:
         HOME: "{{ dev_user_home }}"
       block:
+        - name: The npm package resolves to an installed provider
+          ansible.builtin.command:
+            argv:
+              - rpm
+              - --query
+              - --whatprovides
+              - --
+              - npm
+          changed_when: false
+
         - name: Gated npm is usable when enabled
           ansible.builtin.command: npm --version
           changed_when: false

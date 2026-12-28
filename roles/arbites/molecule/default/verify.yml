@@ -5,6 +5,17 @@
   vars_files:
     - ../../defaults/main.yml
   tasks:
+    # python3-pip is a Provides of a versioned python3XX-pip; confirm every
+    # package the role installs satisfies the same rpmdb query it guards on.
+    - name: Every arbites package resolves to an installed provider
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          py_ver="$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info.major}{sys.version_info.minor}")')"
+          rpm --query --whatprovides -- curl git jq python3-pip "python${py_ver}-packaging"
+        executable: /bin/bash
+      changed_when: false
+
     - name: Stat the reconcile and metric scripts
       ansible.builtin.stat:
         path: "{{ item }}"
