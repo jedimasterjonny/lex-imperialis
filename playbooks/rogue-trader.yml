@@ -3,6 +3,13 @@
   hosts: rogue-trader
   vars:
     common_hostname: rogue-trader
+    # nts.netnod.se from the role default is unreachable from this host; replace
+    # it with nts.time.nl to keep three independent authenticated NTS operators
+    # for falseticker quorum.
+    common_ntp_sources:
+      - time.cloudflare.com
+      - nts.time.nl
+      - ptbtime1.ptb.de
     # Narrower than the fleet list: the owner account here authorises only the
     # control host. The other two declared keys are laptops, one of them
     # employer-controlled, and this is the public VPS — the one host where a
