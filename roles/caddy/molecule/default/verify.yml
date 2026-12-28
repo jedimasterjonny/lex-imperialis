@@ -270,22 +270,152 @@
           cpu={{ caddy_unit.status.CPUQuotaPerSecUSec | default('') }}
         quiet: true
 
+    - name: Read the rendered caddy.network quadlet
+      ansible.builtin.slurp:
+        src: /etc/containers/systemd/caddy.network
+      register: caddy_network_unit
+      become: true
+
     - name: Inspect the caddy podman network
       ansible.builtin.command: podman network inspect caddy
       become: true
       register: caddy_net_inspect
       changed_when: false
 
-    - name: Caddy pins its network subnet and default published ports
+    - name: Default caddy network stays IPv4-only with default published ports
       vars:
+        caddy_net_file: "{{ caddy_network_unit.content | b64decode }}"
         caddy_net: "{{ caddy_net_inspect.stdout | from_json | first }}"
         caddy: "{{ caddy_inspect.stdout | from_json | first }}"
       ansible.builtin.assert:
         that:
-          - caddy_net.subnets[0].subnet == '10.89.0.0/24'
+          - "'IPv6=true' not in caddy_net_file"
+          - not (caddy_net.ipv6_enabled | default(false) | bool)
+          - caddy_net.subnets | map(attribute='subnet') | list == ['10.89.0.0/24']
           - caddy.HostConfig.PortBindings | default({}, true) | list | sort == ['443/tcp', '443/udp', '80/tcp']
         fail_msg: >-
-          caddy network subnet or published ports drifted:
-          subnet={{ caddy_net.subnets[0].subnet | default('unset') }},
+          default IPv4-only caddy network or published ports drifted:
+          ipv6={{ caddy_net.ipv6_enabled | default(false) }},
+          subnets={{ caddy_net.subnets | map(attribute='subnet') | list }},
           ports={{ caddy.HostConfig.PortBindings | default({}, true) | list | sort }}
         quiet: true
+      when: "'dualstack' not in group_names"
+
+    # Non-destructively exercise both IPv6 preflight fail-closed guards in
+    # check_mode against the live IPv4-only caddy network on the default platform.
+    - name: Verify fail-closed IPv6 PublishPort guards on IPv4-only host
+      when: "'dualstack' not in group_names"
+      block:
+        - name: IPv6 PublishPort with empty caddy_network_ipv6_subnet fails closed
+          block:
+            - name: Reset missing-subnet guard state
+              ansible.builtin.set_fact:
+                caddy_missing_subnet_rejected: false
+                caddy_missing_subnet_msg: ""
+
+            - name: Apply caddy in check mode with IPv6 PublishPort and no IPv6 subnet
+              ansible.builtin.include_role:
+                name: caddy
+                apply:
+                  check_mode: true
+              vars:
+                caddy_network_ipv6_subnet: ""
+                caddy_publish_ports:
+                  - "[2001:db8:1234:5678::1]:443:443/tcp"
+          rescue:
+            - name: Record missing-subnet guard rejection
+              ansible.builtin.set_fact:
+                caddy_missing_subnet_rejected: true
+                caddy_missing_subnet_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+        - name: Assert missing-subnet guard rejected IPv6 PublishPort
+          ansible.builtin.assert:
+            that:
+              - caddy_missing_subnet_rejected | bool
+              - "'caddy_network_ipv6_subnet is empty' in caddy_missing_subnet_msg"
+            fail_msg: >-
+              caddy missing-subnet guard failed unexpectedly:
+              rejected={{ caddy_missing_subnet_rejected }}, msg={{ caddy_missing_subnet_msg }}
+
+        - name: IPv6 PublishPort against existing IPv4-only caddy network fails closed
+          block:
+            - name: Reset existing-network guard state
+              ansible.builtin.set_fact:
+                caddy_ipv4_net_rejected: false
+                caddy_ipv4_net_msg: ""
+
+            - name: Apply caddy in check mode with IPv6 PublishPort on existing IPv4-only network
+              ansible.builtin.include_role:
+                name: caddy
+                apply:
+                  check_mode: true
+              vars:
+                caddy_network_ipv6_subnet: "fd89::/64"
+                caddy_publish_ports:
+                  - "[2001:db8:1234:5678::1]:443:443/tcp"
+          rescue:
+            - name: Record existing-network guard rejection
+              ansible.builtin.set_fact:
+                caddy_ipv4_net_rejected: true
+                caddy_ipv4_net_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+        - name: Assert existing-network guard rejected IPv6 PublishPort on IPv4-only caddy network
+          ansible.builtin.assert:
+            that:
+              - caddy_ipv4_net_rejected | bool
+              - "'existing caddy podman network is IPv4-only' in caddy_ipv4_net_msg"
+              - caddy_existing_network.rc | default(1) == 0
+              - not ((caddy_existing_network.stdout | from_json | first).ipv6_enabled | default(false) | bool)
+            fail_msg: >-
+              caddy existing-network guard failed unexpectedly:
+              rejected={{ caddy_ipv4_net_rejected }}, msg={{ caddy_ipv4_net_msg }}
+
+    - name: Verify opt-in dual-stack caddy network and IPv6 PublishPort DNAT
+      when: "'dualstack' in group_names"
+      block:
+        - name: Dual-stack caddy network carries IPv6 subnet and container address
+          vars:
+            caddy_net_file: "{{ caddy_network_unit.content | b64decode }}"
+            caddy_net: "{{ caddy_net_inspect.stdout | from_json | first }}"
+            caddy: "{{ caddy_inspect.stdout | from_json | first }}"
+          ansible.builtin.assert:
+            that:
+              - "'IPv6=true' in caddy_net_file"
+              - "'Subnet=fd89::/64' in caddy_net_file"
+              - caddy_net.ipv6_enabled | default(false) | bool
+              - caddy_net.subnets | map(attribute='subnet') | list | sort == ['10.89.0.0/24', 'fd89::/64']
+              - caddy.NetworkSettings.Networks.caddy.GlobalIPv6Address | default('') is match('^fd89::')
+              - >-
+                '2001:db8:1234:5678::1' in
+                (caddy.HostConfig.PortBindings['80/tcp'] | default([]) | map(attribute='HostIp') | list)
+            fail_msg: >-
+              dual-stack caddy network or IPv6 port binding drifted:
+              ipv6={{ caddy_net.ipv6_enabled | default(false) }},
+              subnets={{ caddy_net.subnets | map(attribute='subnet') | list }},
+              container_ipv6={{ caddy.NetworkSettings.Networks.caddy.GlobalIPv6Address | default('unset') }},
+              port_bindings={{ caddy.HostConfig.PortBindings | default({}) }}
+            quiet: true
+
+        - name: Read netavark nftables ruleset
+          ansible.builtin.command: nft list table inet netavark
+          register: caddy_netavark_nft
+          changed_when: false
+          become: true
+
+        - name: Netavark installed the IPv6 DNAT rule to caddy's fd89::/64 address
+          vars:
+            caddy: "{{ caddy_inspect.stdout | from_json | first }}"
+            caddy_ipv6: "{{ caddy.NetworkSettings.Networks.caddy.GlobalIPv6Address }}"
+          ansible.builtin.assert:
+            that:
+              - "'ip6 daddr 2001:db8:1234:5678::1' in caddy_netavark_nft.stdout"
+              - "('dnat ip6 to [' ~ caddy_ipv6 ~ ']:80') in caddy_netavark_nft.stdout"
+            fail_msg: "netavark nftables rules lack IPv6 DNAT to [{{ caddy_ipv6 }}]:80: {{ caddy_netavark_nft.stdout }}"
+            quiet: true
+
+        - name: Health endpoint answers over IPv6 through netavark DNAT
+          ansible.builtin.uri:
+            url: "http://[2001:db8:1234:5678::1]/"
+            headers:
+              Host: localhost
+            status_code: 204

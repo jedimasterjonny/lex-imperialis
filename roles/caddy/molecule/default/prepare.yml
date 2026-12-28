@@ -1,0 +1,21 @@
+---
+- name: Prepare dual-stack IPv6 test address
+  hosts: dualstack
+  gather_facts: false
+  tasks:
+    # CI's incusbr0 disables IPv6, so stage an RFC 3849 address on lo (nodad so
+    # it is immediately bindable) to exercise explicit bracketed IPv6 PublishPort
+    # and netavark IPv6 DNAT end-to-end.
+    - name: Add an RFC 3849 IPv6 test address on loopback
+      ansible.builtin.command:
+        argv:
+          - ip
+          - -6
+          - addr
+          - replace
+          - 2001:db8:1234:5678::1/128
+          - dev
+          - lo
+          - nodad
+      changed_when: true
+      become: true

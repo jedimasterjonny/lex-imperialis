@@ -66,15 +66,59 @@
   no_log: true
   notify: Restart caddy
 
+# An explicit IPv6 PublishPort requires a dual-stack caddy network so netavark
+# has an IPv6 container target for DNAT. Validate the subnet variable first,
+# then render caddy.network so the updated quadlet is on disk before probing
+# any pre-existing podman network (quadlet runs `podman network create --ignore`,
+# so a pre-existing IPv4-only network must be removed once while
+# caddy-network.service is stopped). Failing here aborts before rewriting
+# caddy.container or flushing `Restart caddy`, leaving live IPv4 Caddy intact.
+- name: Assert IPv6 PublishPort pairs with a dual-stack caddy network subnet
+  ansible.builtin.assert:
+    that:
+      - caddy_network_ipv6_subnet | length > 0
+    fail_msg: >-
+      caddy_publish_ports contains an IPv6 host binding but
+      caddy_network_ipv6_subnet is empty
+    quiet: true
+  when: caddy_publish_ports | select('match', '^\\[') | list | length > 0
+
 - name: Create the container network
-  ansible.builtin.copy:
-    src: caddy.network
+  ansible.builtin.template:
+    src: caddy.network.j2
     dest: /etc/containers/systemd/caddy.network
     owner: root
     group: root
     mode: "0644"
   become: true
   notify: Restart caddy
+
+- name: Verify existing caddy podman network is IPv6-enabled before publishing IPv6 ports
+  when: caddy_publish_ports | select('match', '^\\[') | list | length > 0
+  block:
+    - name: Probe existing caddy podman network before publishing IPv6 ports
+      ansible.builtin.command:
+        argv:
+          - podman
+          - network
+          - inspect
+          - caddy
+      register: caddy_existing_network
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: true
+
+    - name: Assert existing caddy podman network is IPv6-enabled before publishing IPv6 ports
+      ansible.builtin.assert:
+        that:
+          - (caddy_existing_network.stdout | from_json | first).ipv6_enabled | default(false) | bool
+        fail_msg: >-
+          existing caddy podman network is IPv4-only; run
+          `systemctl stop caddy-network.service && podman network rm caddy`
+          (or reboot after removing it) before publishing IPv6 ports
+        quiet: true
+      when: caddy_existing_network.rc | default(1) == 0
 
 - name: Install the caddy container unit
   ansible.builtin.template:

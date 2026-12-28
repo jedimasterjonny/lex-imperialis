@@ -13,6 +13,11 @@
       appliance:
         upstream: https://127.0.0.1:9
         insecure: true
+    caddy_network_ipv6_subnet: "{{ 'fd89::/64' if 'dualstack' in group_names else '' }}"
+    caddy_publish_ports: >-
+      {{ ['127.0.0.1:80:80/tcp', '[2001:db8:1234:5678::1]:80:80/tcp']
+         if 'dualstack' in group_names
+         else ['80:80', '443:443', '443:443/udp'] }}
   tasks:
     - name: Apply the podman role
       ansible.builtin.include_role:
