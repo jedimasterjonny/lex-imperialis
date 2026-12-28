@@ -3,6 +3,11 @@
   hosts: auspex
   vars:
     common_hostname: auspex
+    # Strip Raspberry Pi OS's stock 127.0.1.1 entry and map auspex to its LAN
+    # IPv4 address in /etc/hosts so local resolution (Prometheus scrapes,
+    # blackbox probes, sudo) survives router DHCP DNS blips without mapping the
+    # hostname to loopback.
+    common_manage_etc_hosts: true
     common_apparmor_cmdline: true
     # Headless wired box: Bluetooth and mDNS services and wireless radios are
     # unused. btusb and hci_uart hold bluetooth, so they unload first.
