@@ -2,6 +2,12 @@
 # common_hostname has no default — each play sets it per host, since the
 # inventory name isn't always the real one (this_host is the alias for scholam).
 
+# When true, strip Debian/Raspberry Pi OS 127.0.1.1 entries from /etc/hosts and
+# map the host's default IPv4 address to common_hostname, keeping local
+# resolution independent of router DNS without shadowing the LAN address with
+# loopback.
+common_manage_etc_hosts: false
+
 # Owner account: the identity mirrors the local Tumbleweed install. wheel is
 # added for sudo; no password is managed.
 common_user_name: jonny

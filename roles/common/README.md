@@ -85,6 +85,15 @@ files it did not write.
 
 Also sets each host's hostname from the required `common_hostname`.
 
+`common_manage_etc_hosts` (default `false`, enabled on `auspex`) asserts a
+non-loopback `ansible_facts['default_ipv4']['address']`, removes any `127.0.1.1`
+lines and non-canonical single-host entries for `common_hostname`, and writes
+`<default_ipv4> <common_hostname>` to `/etc/hosts` — leaving `localhost`
+loopback and non-`127.0.1.1` multi-hostname entries untouched. This keeps local
+hostname resolution independent of router DHCP DNS without mapping
+`common_hostname` to loopback. Podman snapshots `/etc/hosts` when a container
+starts, so running containers pick up changes on their next restart.
+
 Sets the SELinux mode from `common_selinux_mode` (default `enforcing`) via
 `ansible.posix.selinux`, so the fleet's mode is config-as-code rather than the OS
 default. Every fleet host already enforces, so it holds the mode rather than

@@ -102,3 +102,29 @@
         enabled: true
         state: started
       become: true
+
+    # Mirror Raspberry Pi OS's stock tab-separated 127.0.1.1 entry on both
+    # platforms: Debian (common_manage_etc_hosts: true) must strip it, while
+    # openSUSE (false default) must leave it untouched. Emit the tab via
+    # format(9) so ansible-lint's no-tabs rule stays clean without hitting
+    # Ansible's backslash escaping inside {{ ... }}.
+    - name: Seed stock 127.0.1.1 /etc/hosts fixture on both platforms
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: "127.0.1.1{{ '%c' | format(9) }}raspberrypi"
+        state: present
+      become: true
+
+    # Seed stale single-host entries on Debian (RFC 5737 TEST-NET-1 plus an IPv6
+    # loopback line with an attached comment) so converge proves stale IPv4/IPv6
+    # cleanup before inserting the canonical default IPv4 entry.
+    - name: Seed stale hostname /etc/hosts entries on Debian
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: "{{ item }}"
+        state: present
+      loop:
+        - "192.0.2.1 {{ inventory_hostname }}"
+        - "::1 {{ inventory_hostname }}#stale"
+      become: true
+      when: "'debian' in group_names"
