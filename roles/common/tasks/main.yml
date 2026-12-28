@@ -278,6 +278,47 @@
     mode: "0755"
   become: true
 
+# create-import-pubring.path watches /usr/lib/sysimage/rpm/Packages.db and
+# activates create-import-pubring.service whenever the RPM database is updated.
+# Multi-package RPM transactions update it faster than systemd's default 5
+# starts per 10 s, hitting start-limit-hit and stranding the unit failed. Gate
+# on the packaged unit so Debian and images without it create no orphan drop-in,
+# and flush the reload ahead of Install base packages so the first converge's
+# own zypper transaction runs with the limit lifted.
+- name: Check whether create-import-pubring.service is installed
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system/create-import-pubring.service
+  register: common_pubring_unit
+
+- name: Ensure the create-import-pubring drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/create-import-pubring.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: common_pubring_unit.stat.exists
+  become: true
+
+- name: Disable start-rate limiting on create-import-pubring
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/create-import-pubring.service.d/10-no-start-limit.conf
+    content: |
+      [Unit]
+      StartLimitIntervalSec=0
+    owner: root
+    group: root
+    mode: "0644"
+  when: common_pubring_unit.stat.exists
+  become: true
+  notify:
+    - Reload systemd for common
+    - Query create-import-pubring units for common
+    - Recover rate-limited create-import-pubring units for common
+
+- name: Apply the create-import-pubring drop-in before installing packages
+  ansible.builtin.meta: flush_handlers
+
 # ansible.builtin.package dispatches to apt on Debian but cannot refresh its
 # lists — it has no update_cache — and autoupdate masks apt-daily.timer, so
 # nothing else refreshes them either. Do it here, ahead of the install below and
