@@ -131,8 +131,9 @@ The known-safe forms:
   whole call.
 - `podman exec <c> <form>` only to run a form on this list or in your add-on.
   No exec that writes.
-- `ps -eo pid,comm,pcpu,pmem,etimes`, never with arguments, which can hold tokens
-  the mask misses: no `ps auxww`, `pgrep -a`, `podman top` or `/proc/*/cmdline`.
+- `ps -eo pid,comm,pcpu,pmem,etimes` (and `ps -eo pid,comm,label` for LSM
+  confinement checks), never with arguments, which can hold tokens the mask
+  misses: no `ps auxww`, `pgrep -a`, `podman top` or `/proc/*/cmdline`.
 - `smartctl -a|-x|-c|-j|-l selftest <dev>`.
 - `btrfs device stats <mnt>`, `btrfs scrub status <mnt>`,
   `btrfs filesystem usage <mnt>`; `snapper list --disable-used-space`, never a
@@ -174,7 +175,8 @@ The known-safe forms:
   `/var/log/transactional-update.log`, `/var/log/zypp/history`,
   `/var/log/apt/history.log`, `/etc/zypp/locks`, the node_exporter textfile
   `*.prom` files, `/proc/pressure/*`, `/sys/fs/selinux/enforce`,
-  `/etc/audit/auditd.conf`, on scholam the `/var/lib/arbites/` state flags
+  `/sys/module/apparmor/parameters/enabled`, `/etc/audit/auditd.conf`, on
+  scholam the `/var/lib/arbites/` state flags
   (`last-applied-sha`, `pause`, `apply-incomplete`), and on auspex the fan's
   `/sys/class/thermal/cooling_device*/cur_state` and
   `/sys/devices/platform/cooling_fan/hwmon/hwmon*/fan1_input`. Unit files
@@ -218,7 +220,7 @@ go before it.
 That mask knows no addresses. A read that prints them goes through this one as
 well, after it: sshd's `Accepted` lines (key fingerprints and client addresses),
 `chronyc sources`, probe and proxy errors, web server and Plex request lines,
-kernel NIC lines and `nmcli`. It masks MACs, SSH key fingerprints and every IPv4
+kernel NIC and command lines and `nmcli`. It masks MACs, SSH key fingerprints and every IPv4
 address outside `10.*`, `127.*` and `192.168.*`, so the fleet's own stay
 readable; it does not know IPv6, so mask a public one by hand before quoting:
 
@@ -279,7 +281,9 @@ For example, and anything else that changes state:
   `zypper ref`, `zypper dup`, `zypper addlock|removelock`, or
   `apt-mark hold|unhold`.
 - `restorecon`, `chcon`, `semanage`, `semodule`, `setenforce`, `setsebool`,
-  `fixfiles`, `audit2allow`.
+  `fixfiles`, `audit2allow`, `aa-enforce`, `aa-complain`, `aa-disable`,
+  `aa-audit`, `aa-teardown`, `aa-genprof`, `aa-logprof`, `apparmor_parser`,
+  `augenrules`, `auditctl`.
 - `ethtool`, `wg set`, `ip link set`, `nft`, `firewall-cmd`.
 - `coredumpctl debug|dump`: they write the core out.
 - `chronyc` anything but `tracking` and `sources`.
@@ -332,8 +336,11 @@ For example, and anything else that changes state:
    first/last times. Include `systemctl --failed`, `NRestarts`, and every
    timer's run and failure counts.
 4. **Containers:** every one in `podman ps -a` (status, health, its unit's
-   `NRestarts`), and counts of error/warn/fatal/panic/timeout in its unit's
-   journal since `<start>`, with a few masked samples.
+   `NRestarts`), whether stops in the window exited cleanly on `SIGTERM` rather
+   than timing out to `SIGKILL` / exit 137 (`resorting to SIGKILL` or
+   `status=137` in the unit's journal), and counts of
+   error/warn/fatal/panic/timeout in its unit's journal since `<start>`, with a
+   few masked samples.
 5. **Caddy, where it runs:** TLS and ACME renewals, upstream dial errors,
    4xx/5xx volume and scanner paths. Note whether an access log exists at all.
 6. **Storage:** `df -l`, btrfs usage, device stats and last scrub, SMART
@@ -353,7 +360,11 @@ For example, and anything else that changes state:
    `/var/log/audit` actually hold?
 8. **Network:** NetworkManager state changes, DHCP, `ipv4.may-fail` on the
    default connection, the node_exporter boot bind race
-   (`cannot assign requested address`) at every boot, and chrony sync.
+   (`cannot assign requested address`) at every boot, container DNS
+   (`aardvark-dns`) recovery after network blips (especially both Saturday
+   UniFi update windows on LAN hosts — flag prolonged DNS timeout or
+   lookup-failure clusters in container journals persisting after host
+   networking recovers), and chrony sync.
 9. **Resources:** memory, swap, OOM, load, PSI, coredumps, journal disk usage,
    and podman storage.
 10. **Inquisition** (solar, auspex, rogue-trader; scholam runs none): its
@@ -426,17 +437,39 @@ Tumbleweed; media stack in a WireGuard netns; caddy publishes.
   Check `podman exec plex du -sh /transcode`: Plex keeps every segment of a
   session until it ends, so an orphaned session holds gigabytes there.
 
-- **Also check:** WireGuard health kills, the beets jobs, recyclarr's sync,
-  and whether anything is actually being acquired (arr-data free space,
-  grabs).
+- **Also check:** WireGuard health kills, post-blip container DNS
+  (`aardvark-dns`) recovery across containers on `caddy.network` and
+  `plex.network` (especially `caddy`, `recyclarr`, `plex`, `beets`, `grafana`,
+  `homepage` and `tautulli`) after Saturday UniFi update windows (no prolonged
+  DNS timeout clusters after host networking is back), the beets jobs,
+  recyclarr's sync, and whether anything is actually being acquired (arr-data
+  free space, grabs).
 
 ### auspex
 
 Raspberry Pi OS; the monitoring stack; NVMe for containers and journal.
 
-- **Not applicable here:** ext4, so no btrfs or snapper; no SELinux, so no
-  `ausearch`; no `coredumpctl`; apt, not zypper; `e2scrub_all` is the distro's
-  own timer.
+- **Not applicable here:** ext4, so no btrfs or snapper; no SELinux (AppArmor
+  and `auditd` run here instead — see below); no `coredumpctl`; apt, not zypper;
+  `e2scrub_all` is the distro's own timer.
+- **AppArmor and `auditd`:** enabled since 2026-12-18 (replaces checklist item
+  7's SELinux checks). Verify AppArmor is active (`aa-enabled` and
+  `/sys/module/apparmor/parameters/enabled` reading `Y`) and each boot's kernel
+  command line carries `apparmor=1 security=apparmor`
+  (`journalctl -k -b <n> -g 'apparmor="denied"|command line:'` piped through the
+  address mask — Pi firmware injects `smsc95xx.macaddr` into the command line —
+  reporting early-boot denials per boot). Check process confinement with
+  `ps -eo pid,comm,label` — confirm container processes carry their AppArmor
+  profile and flag unexpected `unconfined` or stacked (`//&`) labels, which can
+  block intra-container signalling and force `SIGKILL` (exit 137) on stop in
+  multi-process containers such as `uptime-kuma`. Confirm `auditd` is active,
+  check AppArmor denials via
+  `env LC_ALL=C ausearch -i --input-logs -m avc,user_avc --start "$(LC_ALL=C date -d <start> +%x)"`
+  through the mask (counting `apparmor=DENIED` lines — `-i` strips quotes, and
+  `AVC` records also log `apparmor=STATUS` profile loads), and check
+  `/var/log/audit/` (`ls -l /var/log/audit/`) against `/etc/audit/auditd.conf`
+  for file sizes, growth rate and retention days (audit logs sit on the SD card
+  root, not the NVMe).
 - **Prometheus API, from scholam:** `curl -s` GETs of `<prom>/api/v1/status/tsdb`,
   `<prom>/api/v1/status/runtimeinfo`, `<prom>/api/v1/targets?state=any`
   (anything not up) and `<prom>/api/v1/rules` (any `health != ok`) only,
