@@ -156,6 +156,23 @@
   when: podman_nm_confd.stat.exists
   notify: Reload NetworkManager for podman
 
+# SIGHUP aardvark-dns whenever NetworkManager updates link/DHCP/DNS state; see
+# files/nm-dispatcher-aardvark-dns. Skipped where NetworkManager is absent.
+- name: Detect the NetworkManager dispatcher
+  ansible.builtin.stat:
+    path: /etc/NetworkManager/dispatcher.d
+  register: podman_nm_dispatcherd
+
+- name: Reload aardvark-dns when NetworkManager updates resolv.conf
+  ansible.builtin.copy:
+    src: nm-dispatcher-aardvark-dns
+    dest: /etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: podman_nm_dispatcherd.stat.exists
+
 - name: Create the quadlet directory
   ansible.builtin.file:
     path: /etc/containers/systemd
@@ -278,6 +295,35 @@
 - name: Enable and start the prune timer
   ansible.builtin.systemd_service:
     name: podman-image-prune.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+
+- name: Install the aardvark-dns check script
+  ansible.builtin.copy:
+    src: podman-dns-check.py
+    dest: /usr/local/sbin/podman-dns-check
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Install the aardvark-dns check service and timer
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - podman-dns-check.service
+    - podman-dns-check.timer
+  become: true
+
+- name: Enable and start the aardvark-dns check timer
+  ansible.builtin.systemd_service:
+    name: podman-dns-check.timer
     enabled: true
     state: started
     daemon_reload: true

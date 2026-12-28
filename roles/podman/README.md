@@ -310,3 +310,54 @@ steady state with `apparmor` present. Verify asserts the symlink, runs
 to prove the parser skips `crun` while still parsing `runc`, and asserts no
 symlink is created on openSUSE. The live kernel unload is skipped inside
 containers and unexercised in CI.
+
+## aardvark-dns reload and forwarding check
+
+aardvark-dns < 1.17 (Debian 13) never watches `/etc/resolv.conf` and only
+re-reads it on start or `SIGHUP`. aardvark-dns >= 1.17 (Tumbleweed) registers a
+single-file inotify watch on `/etc/resolv.conf`: when NetworkManager or
+`netconfig` atomically replaces the file across a link blip — first with no
+nameservers, then with the real ones on link-up — unlinking the old inode
+destroys the watch (`IN_IGNORED`) and leaves aardvark-dns with an empty upstream
+list, silently dropping every forwarded query until it receives `SIGHUP` or
+restarts.
+
+`/etc/NetworkManager/dispatcher.d/90-aardvark-dns-reload` closes that gap by
+sending `SIGHUP` on `dns-change` and on `up`, `dhcp4-change`, `dhcp6-change`,
+and `reapply` for any non-empty interface except `lo`, `podman*`, and `veth*`.
+Once `/etc/resolv.conf` holds a non-comment `nameserver` entry, it checks
+`/run/containers/networks/aardvark-dns` first (real rootful hosts) and
+`/run/containers/storage/networks/aardvark-dns` second (user-namespace
+fallback), signalling the first `aardvark.pid` whose `/proc/<pid>/comm` still
+reads `aardvark-dns` and logging each reload under syslog tag
+`aardvark-dns-reload`. Skipped where `/etc/NetworkManager/dispatcher.d` is
+absent.
+
+`podman-dns-check.timer` (`OnBootSec=2min`, `OnUnitInactiveSec=20min`) runs
+`/usr/local/sbin/podman-dns-check`, a stdlib Python 3 host probe that resolves
+the active aardvark-dns directory using the same primary/fallback order and
+PID check, sends `. IN NS` UDP queries in parallel to up to three host
+nameservers from `/etc/resolv.conf` (5 s budget, stopping on the first valid
+reply) and, if one answers, queries every non-internal (`*%int` excluded)
+bridge gateway in that directory in parallel with a 1.5 s budget. It exits 0
+when aardvark-dns is not running, no non-internal bridge is registered, or no
+host upstream returns a `NOERROR` answer with records or `TC=1`, suppressing
+pages during a WAN or router outage. Failing gateways are retried once after
+0.5 s with a 5 s budget — matching aardvark-dns's sequential upstream failover
+— after re-checking upstream reachability, before exiting 1.
+
+`podman-dns-check.service` runs as root with `CapabilityBoundingSet=` and
+filesystem/network sandboxing rather than `DynamicUser=yes` because the
+`/run/containers/storage` fallback is `0700 root:root`. `LogLevelMax=notice`
+and `SyslogLevel=notice` suppress clean ticks while keeping failure lines in
+the journal. `SystemdUnitFailed` does not exclude this unit;
+`OnUnitInactiveSec=20min` keeps a failed run in `failed` past its `for: 15m`
+window rather than flipping back to `activating` mid-window and resetting the
+alert.
+
+Molecule stages `/etc/NetworkManager/dispatcher.d` on both platforms and proves
+the idle path, primary-path preference for `/run/containers/networks/aardvark-dns`
+alongside the user-namespace fallback, live forwarding on a regular bridge while
+skipping an `--internal` one, failure detection and recovery via
+`SIGSTOP`/`SIGCONT`, dispatcher event filtering and `SIGHUP` survival, and
+recycled-PID protection across both paths.

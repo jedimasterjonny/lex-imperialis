@@ -1,0 +1,12 @@
+[Unit]
+Description=Check aardvark-dns UDP forwarding every 20 minutes
+
+[Timer]
+OnBootSec=2min
+# Strictly above SystemdUnitFailed's 15m for: window (with 5m margin for scrape
+# and evaluation alignment): re-running a failing oneshot flips it back to
+# activating (failed == 0) during the timeout window, which can reset for: 15m.
+OnUnitInactiveSec=20min
+
+[Install]
+WantedBy=timers.target

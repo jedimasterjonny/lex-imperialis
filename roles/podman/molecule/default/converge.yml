@@ -63,6 +63,18 @@
     - name: Clear the flag before the role restarts journald
       ansible.builtin.meta: flush_handlers
 
+    # NetworkManager is absent from the cloud images; stage only dispatcher.d
+    # (not conf.d, whose drop-in notifies a NetworkManager reload) so both
+    # platforms install and exercise the reload hook under their own /bin/sh.
+    - name: Stage the NetworkManager dispatcher directory
+      ansible.builtin.file:
+        path: /etc/NetworkManager/dispatcher.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+
     # The journal arm on the Debian platform only, as on auspex; openSUSE keeps
     # the default, so verify can pin that it touches nothing there.
     - name: Apply the podman role

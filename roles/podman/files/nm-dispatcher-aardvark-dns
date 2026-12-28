@@ -1,0 +1,50 @@
+#!/bin/sh
+# Reload aardvark-dns on NetworkManager link, DHCP, and DNS updates.
+#
+# aardvark-dns < 1.17 (Debian 13) does not watch /etc/resolv.conf and only
+# re-reads it on start or SIGHUP. aardvark-dns >= 1.17 (Tumbleweed) registers a
+# single-file inotify watch that is destroyed (IN_IGNORED) when NM or netconfig
+# atomically replaces /etc/resolv.conf across a link blip, leaving its upstream
+# list empty until SIGHUP or restart.
+set -eu
+
+iface=${1:-}
+action=${2:-}
+
+# dns-change is global and passes an empty interface name; interface-scoped
+# events skip virtual/container devices.
+case "$action" in
+  dns-change) ;;
+  up | dhcp4-change | dhcp6-change | reapply)
+    case "$iface" in
+      "" | lo | podman* | veth*) exit 0 ;;
+    esac
+    ;;
+  *) exit 0 ;;
+esac
+
+# Never reload against a nameserver-less /etc/resolv.conf mid-blip.
+grep -qE '^[[:space:]]*nameserver[[:space:]]+[^[:space:]#;]' /etc/resolv.conf 2>/dev/null || exit 0
+
+# Real rootful hosts use /run/containers/networks/aardvark-dns; inside a user
+# namespace (such as Incus containers) podman/netavark falls back to
+# /run/containers/storage/networks/aardvark-dns. Check the primary path first
+# and verify /proc/<pid>/comm to guard against a stale pidfile or recycled PID.
+for dir in \
+  /run/containers/networks/aardvark-dns \
+  /run/containers/storage/networks/aardvark-dns; do
+  pidfile="${dir}/aardvark.pid"
+  [ -r "$pidfile" ] || continue
+  pid=$(tr -d '[:space:]' 2>/dev/null <"$pidfile") || continue
+  case "$pid" in
+    "" | 0* | *[!0-9]*) continue ;;
+  esac
+  [ -r "/proc/${pid}/comm" ] || continue
+  comm=$(cat "/proc/${pid}/comm" 2>/dev/null) || continue
+  [ "$comm" = "aardvark-dns" ] || continue
+
+  if kill -HUP "$pid" 2>/dev/null; then
+    logger -t aardvark-dns-reload "reloaded aardvark-dns (pid ${pid}) on ${iface:+$iface }${action}" || true
+  fi
+  exit 0
+done
