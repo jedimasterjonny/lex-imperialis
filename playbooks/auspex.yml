@@ -9,6 +9,12 @@
     # hostname to loopback.
     common_manage_etc_hosts: true
     common_apparmor_cmdline: true
+    # Raspberry Pi Foundation kernel omits CONFIG_SECURITY_YAMA, CONFIG_KEXEC
+    # and CONFIG_USERFAULTFD.
+    common_excluded_sysctls:
+      - kernel.yama.ptrace_scope
+      - kernel.kexec_load_disabled
+      - vm.unprivileged_userfaultfd
     # Headless wired box: Bluetooth and mDNS services and wireless radios are
     # unused. btusb and hci_uart hold bluetooth, so they unload first.
     common_disabled_services:

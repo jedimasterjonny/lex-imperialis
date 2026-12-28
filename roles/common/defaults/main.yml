@@ -52,6 +52,10 @@ common_blacklisted_modules: []
 # this to 1.
 common_ptrace_scope: 2
 
+# Sysctl keys omitted from /etc/sysctl.d/90-hardening.conf on hosts whose
+# kernel lacks them.
+common_excluded_sysctls: []
+
 # zypper repositories held disabled, by alias. Both NON-OSS spellings are listed
 # because the alias tracks how a host was installed, not its distro — see README.
 # Distro-derived rather than gated in tasks/: empty on Debian, which has no

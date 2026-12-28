@@ -12,3 +12,13 @@ platforms:
     image: images:debian/13/cloud
     groups:
       - debian
+# Exercise common_excluded_sysctls on Debian while openSUSE keeps the empty
+# default, so verify covers both the full set and the exclusion path.
+provisioner:
+  inventory:
+    group_vars:
+      debian:
+        common_excluded_sysctls:
+          - kernel.yama.ptrace_scope
+          - kernel.kexec_load_disabled
+          - vm.unprivileged_userfaultfd

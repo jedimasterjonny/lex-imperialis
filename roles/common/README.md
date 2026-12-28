@@ -316,11 +316,15 @@ Renders `/etc/sysctl.d/90-hardening.conf` across both distributions (kernel and
 network hardening, including loose `rp_filter = 2` so asymmetric/WireGuard
 routing continues to work), creating `/etc/sysctl.d` first for minimal Debian
 images, and leaves `user.max_user_namespaces` untouched so Incus, libvirt and
-rootless containers continue to work. `common_ptrace_scope` sets
-`kernel.yama.ptrace_scope` and defaults to `2`; plays may override it. A handler
-applies the drop-in via `/usr/lib/systemd/systemd-sysctl` on change, gated off
-inside containers where `/proc/sys/kernel` is read-only; `systemd-sysctl`
-tolerates keys absent from the running kernel.
+rootless containers continue to work. `common_ptrace_scope` (default `2`) sets
+`kernel.yama.ptrace_scope`, and `common_excluded_sysctls` (default `[]`) omits
+keys absent from a host's kernel — `auspex`'s Raspberry Pi Foundation kernel
+lacks `CONFIG_SECURITY_YAMA`, `CONFIG_KEXEC` and `CONFIG_USERFAULTFD`. The
+template validates and applies the drop-in via
+`/usr/lib/systemd/systemd-sysctl --strict %s` before replacing the file on disk:
+any missing or unwriteable key fails the task and leaves the previous file
+intact, rather than landing a drop-in that logs `ENOENT` warnings at boot.
+Validation is omitted inside containers, where `/proc/sys/kernel` is read-only.
 
 Disables core dumps via `/etc/systemd/coredump.conf.d/10-disable.conf`
 (`Storage=none`, `ProcessSizeMax=0`) and

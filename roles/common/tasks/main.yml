@@ -135,6 +135,11 @@
     mode: "0755"
   become: true
 
+# validate applies the drop-in via systemd-sysctl --strict before replacing the
+# file on disk: any missing or unwriteable key fails the task and leaves the
+# previous file intact, so retries keep failing instead of seeing an unchanged
+# broken file and skipping a handler. Omitted inside containers, where
+# /proc/sys/kernel is read-only.
 - name: Configure kernel hardening sysctls
   ansible.builtin.template:
     src: hardening.conf.j2
@@ -142,8 +147,11 @@
     owner: root
     group: root
     mode: "0644"
+    validate: >-
+      {{ omit
+         if 'container' in (ansible_facts['virtualization_tech_guest'] | default([]))
+         else '/usr/lib/systemd/systemd-sysctl --strict %s' }}
   become: true
-  notify: Apply kernel hardening sysctls for common
 
 - name: Ensure the systemd-coredump drop-in directory exists
   ansible.builtin.file:
