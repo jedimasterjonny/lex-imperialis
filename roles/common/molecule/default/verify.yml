@@ -177,15 +177,13 @@
         src: /etc/sysctl.d/90-hardening.conf
       register: common_sysctl_hardening_content
 
-    - name: Kernel hardening sysctl drop-in carries every required setting and leaves user namespaces untouched
+    - name: Kernel hardening sysctl drop-in carries every universal setting strictly and leaves user namespaces untouched
       ansible.builtin.assert:
         that:
           - "'kernel.kptr_restrict = 2' in common_sysctl_lines"
           - "'kernel.dmesg_restrict = 1' in common_sysctl_lines"
           - "'kernel.unprivileged_bpf_disabled = 2' in common_sysctl_lines"
           - "'net.core.bpf_jit_harden = 2' in common_sysctl_lines"
-          - "'kernel.yama.ptrace_scope = 2' in common_sysctl_lines"
-          - "'kernel.kexec_load_disabled = 1' in common_sysctl_lines"
           - "'kernel.perf_event_paranoid = 2' in common_sysctl_lines"
           - "'fs.protected_hardlinks = 1' in common_sysctl_lines"
           - "'fs.protected_symlinks = 1' in common_sysctl_lines"
@@ -195,7 +193,6 @@
           - "'vm.mmap_min_addr = 65536' in common_sysctl_lines"
           - "'kernel.sysrq = 0' in common_sysctl_lines"
           - "'dev.tty.ldisc_autoload = 0' in common_sysctl_lines"
-          - "'vm.unprivileged_userfaultfd = 0' in common_sysctl_lines"
           - "'net.ipv4.conf.all.accept_redirects = 0' in common_sysctl_lines"
           - "'net.ipv4.conf.default.accept_redirects = 0' in common_sysctl_lines"
           - "'net.ipv4.conf.all.secure_redirects = 0' in common_sysctl_lines"
@@ -216,23 +213,59 @@
           - "'net.ipv4.conf.default.log_martians = 1' in common_sysctl_lines"
           - "'net.ipv4.conf.all.rp_filter = 2' in common_sysctl_lines"
           - "'net.ipv4.conf.default.rp_filter = 2' in common_sysctl_lines"
-          - "'user.max_user_namespaces' not in (common_sysctl_hardening_content.content | b64decode)"
-        fail_msg: "90-hardening.conf does not match the fleet kernel hardening sysctl set"
+          - "'user.max_user_namespaces' not in common_sysctl_text"
+          - common_sysctl_lines | map('trim') | select('match', '^-') | list | length == 0
+        fail_msg: "90-hardening.conf does not match the universal kernel hardening sysctl set"
+        quiet: true
+      vars:
+        common_sysctl_text: "{{ common_sysctl_hardening_content.content | b64decode }}"
+        common_sysctl_lines: "{{ common_sysctl_text.splitlines() }}"
+
+    - name: Default platform renders the full hardening set including Yama, kexec and userfaultfd
+      ansible.builtin.assert:
+        that:
+          - "'kernel.yama.ptrace_scope = 2' in common_sysctl_lines"
+          - "'kernel.kexec_load_disabled = 1' in common_sysctl_lines"
+          - "'vm.unprivileged_userfaultfd = 0' in common_sysctl_lines"
+        fail_msg: "90-hardening.conf omitted default hardening sysctls on the openSUSE platform"
         quiet: true
       vars:
         common_sysctl_lines: "{{ (common_sysctl_hardening_content.content | b64decode).splitlines() }}"
+      when: "'debian' not in group_names"
 
-    - name: Stat systemd-sysctl on both distributions
-      ansible.builtin.stat:
-        path: /usr/lib/systemd/systemd-sysctl
-      register: common_systemd_sysctl_bin
-
-    - name: The systemd-sysctl helper exists and is executable
+    - name: Excluded sysctl keys are omitted from 90-hardening.conf
       ansible.builtin.assert:
         that:
-          - common_systemd_sysctl_bin.stat.exists
-          - common_systemd_sysctl_bin.stat.executable
-        fail_msg: "/usr/lib/systemd/systemd-sysctl is missing or not executable"
+          - "'kernel.yama.ptrace_scope' not in common_sysctl_text"
+          - "'kernel.kexec_load_disabled' not in common_sysctl_text"
+          - "'vm.unprivileged_userfaultfd' not in common_sysctl_text"
+        fail_msg: "90-hardening.conf still rendered keys listed in common_excluded_sysctls"
+        quiet: true
+      vars:
+        common_sysctl_text: "{{ common_sysctl_hardening_content.content | b64decode }}"
+      when: "'debian' in group_names"
+
+    # /dev/stdin rather than `-` (systemd 257 on Debian 13 predates stdin `-`).
+    - name: Probe systemd-sysctl --strict against an absent key
+      ansible.builtin.command:
+        argv:
+          - /usr/lib/systemd/systemd-sysctl
+          - --strict
+          - /dev/stdin
+        stdin: "kernel.lex_absent_sysctl = 0"
+      register: common_systemd_sysctl_strict
+      changed_when: false
+      failed_when: false
+
+    - name: The systemd-sysctl helper supports --strict and fails on an absent key
+      ansible.builtin.assert:
+        that:
+          - common_systemd_sysctl_strict.rc != 0
+          - "'kernel/lex_absent_sysctl' in (common_systemd_sysctl_strict.stderr | default(''))"
+        fail_msg: >-
+          /usr/lib/systemd/systemd-sysctl --strict did not reject an absent key
+          (rc={{ common_systemd_sysctl_strict.rc }},
+          stderr={{ common_systemd_sysctl_strict.stderr | default(common_systemd_sysctl_strict.msg | default('')) }})
 
     - name: Stat the systemd-coredump and PAM limits drop-ins
       ansible.builtin.stat:
