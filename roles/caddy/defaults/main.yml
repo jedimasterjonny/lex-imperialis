@@ -22,6 +22,12 @@ caddy_publish_ports:
   - "443:443"
   - "443:443/udp"
 
+# Optional IPv6 ULA subnet for caddy.network (e.g. "fd89::/64"). Empty by
+# default: enabling IPv6 on a podman bridge makes netavark set
+# net.ipv6.conf.all.forwarding=1, which drops Router Advertisements on SLAAC LAN
+# hosts unless accept_ra=2 is configured. Opt in only on hosts with static IPv6.
+caddy_network_ipv6_subnet: ""
+
 # Global HTTP server timeouts (Caddy duration strings). An empty value omits the
 # directive; leaving all four empty omits the servers block. read_body leaves
 # headroom for 64 MB WordPress uploads on slower links while bounding slow-POST;

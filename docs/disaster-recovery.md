@@ -332,6 +332,12 @@ throwaway, never on this server.** So step 7 is mandatory, not optional, and ste
    The reconciler pins each host against that file and never re-seeds it, so
    until this runs every reconcile aborts at the connect — permanently, and
    reading like a machine-in-the-middle rather than a missing step.
+
+   Static IPv6 saved by `common` activates on `rogue-trader`'s next reboot (or
+   via `sudo nmcli device reapply <public-iface>` on `rogue-trader`). Run a
+   follow-up `make apply PLAY=rogue-trader` from `scholam` once IPv6 is live so
+   `caddy` binds `[<default_ipv6>]:443` — a reboot alone does not trigger a full
+   re-converge.
 7. Once its play has converged, restore on rogue-trader. A rebuild has no
    `wordpress-db-dump` volume — nothing creates it but the first dump run, and
    its timer will not have fired — so create it first, or the restore names it

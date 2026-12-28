@@ -1,0 +1,7 @@
+[Network]
+NetworkName=caddy
+Subnet=10.89.0.0/24
+{% if caddy_network_ipv6_subnet | length > 0 %}
+IPv6=true
+Subnet={{ caddy_network_ipv6_subnet }}
+{% endif %}

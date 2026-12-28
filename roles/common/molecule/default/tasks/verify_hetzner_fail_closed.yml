@@ -1,0 +1,30 @@
+---
+- name: "Verify fail-closed rejection for {{ common_bad_imds_fixture.name }}"
+  block:
+    - name: "Reset validation state for {{ common_bad_imds_fixture.name }}"
+      ansible.builtin.set_fact:
+        common_bad_imds_rejected: false
+        common_hetzner_ipv6_ok: true
+        common_hetzner_ipv6_error: ""
+
+    - name: "Run Hetzner IMDS parser against {{ common_bad_imds_fixture.name }}"
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: hetzner_ipv6
+      vars:
+        common_hetzner_metadata_url: "http://127.0.0.1:18080/hetzner/v1/{{ common_bad_imds_fixture.name }}"
+  rescue:
+    - name: "Record fail-closed rejection for {{ common_bad_imds_fixture.name }}"
+      ansible.builtin.set_fact:
+        common_bad_imds_rejected: true
+
+- name: "Assert expected fail-closed error for {{ common_bad_imds_fixture.name }}"
+  ansible.builtin.assert:
+    that:
+      - common_bad_imds_rejected | bool
+      - not (common_hetzner_ipv6_ok | bool)
+      - common_bad_imds_fixture.error in common_hetzner_ipv6_error
+    fail_msg: >-
+      fixture {{ common_bad_imds_fixture.name }} failed unexpectedly:
+      rejected={{ common_bad_imds_rejected }}, ok={{ common_hetzner_ipv6_ok }},
+      error={{ common_hetzner_ipv6_error }}

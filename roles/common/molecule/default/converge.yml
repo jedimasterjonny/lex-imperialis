@@ -40,6 +40,10 @@
     common_disabled_services:
       - lex-disabled-fixture.service
       - lex-absent-fixture.service
+    # Opt-in Hetzner IMDS IPv6 parsing on openSUSE against the local fixture
+    # server; Debian stays false (matching auspex).
+    common_hetzner_ipv6: "{{ 'debian' not in group_names }}"
+    common_hetzner_metadata_url: http://127.0.0.1:18080/hetzner/v1/metadata
   vars_files:
     - fixtures.yml
   tasks:

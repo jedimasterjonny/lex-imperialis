@@ -274,18 +274,37 @@ which times out and is marked failed while the target is reached regardless,
 and sshd is ordered on `network.target`, not network-online. With no cable there
 is no carrier, the profile is never attempted, and the boot is unchanged. With a
 cable but no DHCP answer the activation fails after the DHCP timeout and NM keeps
-retrying it, where before it would have come up IPv6-only — which nothing on
-the fleet uses, the tunnel and every scrape included. On rogue-trader that is the
-Hetzner uplink; console recovery there does not depend on network state.
+retrying it, where before it would have come up IPv6-only — which neither the
+tunnel nor any scrape uses. On rogue-trader that is the Hetzner uplink; console
+recovery there does not depend on network state.
 
 The connection is looked up rather than assumed (`enp1s0` on the Beelinks,
-`Wired connection 1` on auspex and the VPS), and so is its `ipv4.method`, which
-the module needs alongside `may_fail4` and would otherwise be told — a static
-host must not be flipped to DHCP. A default route on anything but ethernet
+`Wired connection 1` on auspex and the VPS), along with its `ipv4.method` (the
+module requires it alongside `may_fail4`, so reading it preserves static hosts)
+and `ipv4.may-fail` (the module defaults `may_fail4` to `true`, so reading it
+preserves the existing value when `common_online_requires_ipv4` is false and
+only `common_hetzner_ipv6` runs). A default route on anything but ethernet
 skips. The module only modifies the saved profile: the live connection is left
-alone and the setting takes effect at the next boot. Gated on NetworkManager
-*running*, so the incus containers skip the whole block — no molecule tier can
-exercise this, and the fleet's weekly autoupdate reboots are what do.
+alone and the settings take effect at the next boot. Gated on NetworkManager
+*running*, so the incus containers skip the `nmcli` tasks, and the fleet's
+weekly autoupdate reboots exercise them.
+
+`common_hetzner_ipv6` (default `false`) fetches `common_hetzner_metadata_url`
+(`http://169.254.169.254/hetzner/v1/metadata`), parses `network-config` (mapping
+or stringified YAML), matches the single `physical` entry by the default IPv4
+NIC's MAC address, strips any `%<iface>` gateway zone suffix, and canonicalises
+address and gateway to RFC 5952 lowercase. It fails closed unless it finds
+exactly one matching NIC, one static global unicast `/64` host address, and one
+link-local unicast gateway. The IMDS fetch, parse, and fact tasks carry
+`no_log: true` because live IMDS includes cloud-init `vendor_data` alongside
+the host's public IPv6 and MAC; only sanitised generic validation errors surface
+on failure. Static IPv6 is merged into the same single `community.general.nmcli`
+task above so a second task cannot default `may_fail4` back to `true`, setting
+`no_log` there only when `common_hetzner_ipv6` is enabled so non-Hetzner hosts
+keep `--diff`. `ipv6.may-fail` stays at NM's default so IPv6 errors never block
+IPv4 or `wg0`, and `dns6` is left unset. IMDS fetch, parse, and validation run
+outside the NetworkManager-running gate so Molecule's openSUSE platform
+exercises them against a local HTTP fixture server.
 
 NetworkManager's connectivity check is off fleet-wide
 (`/etc/NetworkManager/conf.d/common-connectivity.conf`). On openSUSE the

@@ -226,6 +226,8 @@
           - "'egress-zones: HOST' in firewalld_policy_perm_out.results[0].stdout"
           - "'10.89.10.0/24' in firewalld_policy_perm_out.results[0].stdout"
           - "'dns' in firewalld_policy_perm_out.results[0].stdout"
+          - "'fd89::/64' in firewalld_policy_perm_out.results[0].stdout"
+          - "'ipv6-icmp' in firewalld_policy_perm_out.results[0].stdout"
           - "'target: CONTINUE' in firewalld_policy_perm_out.results[1].stdout"
           - "'priority: -10' in firewalld_policy_perm_out.results[1].stdout"
           - "'ingress-zones: ANY' in firewalld_policy_perm_out.results[1].stdout"
@@ -233,6 +235,11 @@
           - "'10.0.0.0/8' in firewalld_policy_perm_out.results[1].stdout"
           - "'172.16.0.0/12' in firewalld_policy_perm_out.results[1].stdout"
           - "'192.168.0.0/16' in firewalld_policy_perm_out.results[1].stdout"
+          - "'fd89::/64' in firewalld_policy_perm_out.results[1].stdout"
+          - "'fc00::/7' in firewalld_policy_perm_out.results[1].stdout"
+          - "'fe80::/10' in firewalld_policy_perm_out.results[1].stdout"
+          - "'::ffff:0:0/96' in firewalld_policy_perm_out.results[1].stdout"
+          - "'64:ff9b::/96' in firewalld_policy_perm_out.results[1].stdout"
         fail_msg: "permanent policies are incomplete: {{ firewalld_policy_perm_out.results | map(attribute='stdout') | list }}"
 
     # The immediate half. The --permanent queries above prove each opening and
@@ -362,6 +369,8 @@
           - "'egress-zones: HOST' in firewalld_policy_runtime_out.results[0].stdout"
           - "'10.89.10.0/24' in firewalld_policy_runtime_out.results[0].stdout"
           - "'dns' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'fd89::/64' in firewalld_policy_runtime_out.results[0].stdout"
+          - "'ipv6-icmp' in firewalld_policy_runtime_out.results[0].stdout"
           - "'target: CONTINUE' in firewalld_policy_runtime_out.results[1].stdout"
           - "'priority: -10' in firewalld_policy_runtime_out.results[1].stdout"
           - "'ingress-zones: ANY' in firewalld_policy_runtime_out.results[1].stdout"
@@ -369,13 +378,26 @@
           - "'10.0.0.0/8' in firewalld_policy_runtime_out.results[1].stdout"
           - "'172.16.0.0/12' in firewalld_policy_runtime_out.results[1].stdout"
           - "'192.168.0.0/16' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'fd89::/64' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'fc00::/7' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'fe80::/10' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'::ffff:0:0/96' in firewalld_policy_runtime_out.results[1].stdout"
+          - "'64:ff9b::/96' in firewalld_policy_runtime_out.results[1].stdout"
         fail_msg: "running policies are incomplete: {{ firewalld_policy_runtime_out.results | map(attribute='stdout') | list }}"
+
+    - name: Verify runtime trusted zone still carries both IPv4 and IPv6 container subnets
+      ansible.builtin.command: "firewall-cmd --zone=trusted --query-source={{ item }}"
+      changed_when: false
+      become: true
+      loop:
+        - 10.89.10.0/24
+        - fd89::/64
 
     # Verify negative-priority ANY->HOST and ANY->ANY policies jump ahead of
     # trusted's terminal ACCEPT verdict in nftables (so Netavark placing
-    # 10.89.10.0/24 in trusted at runtime cannot bypass them). Tumbleweed's
-    # firewalld uses per-zone-pair dispatch chains; Debian 13 uses global
-    # *_POLICIES_pre chains evaluated ahead of *_ZONES.
+    # 10.89.10.0/24 and fd89::/64 in trusted at runtime cannot bypass them).
+    # Tumbleweed's firewalld uses per-zone-pair dispatch chains; Debian 13 uses
+    # global *_POLICIES chains evaluated ahead of *_ZONES.
     - name: Read firewalld trusted dispatch nftables chains (openSUSE)
       ansible.builtin.command: "{{ item }}"
       changed_when: false
@@ -385,6 +407,10 @@
       loop:
         - nft list chain inet firewalld filter_IN_trusted_to_HOST
         - nft list chain inet firewalld filter_FWD_trusted_to_public
+        - nft list chain inet firewalld filter_IN_policy_plex-host_pre
+        - nft list chain inet firewalld filter_IN_policy_plex-host_deny
+        - nft list chain inet firewalld filter_FWD_policy_plex-egress_pre
+        - nft list chain inet firewalld filter_FWD_policy_plex-egress_deny
 
     - name: Negative-priority policies jump ahead of trusted's accept verdict (openSUSE)
       ansible.builtin.assert:
@@ -397,7 +423,11 @@
           - >-
             firewalld_nft_trusted.results[1].stdout.index('filter_FWD_policy_plex-egress')
             < firewalld_nft_trusted.results[1].stdout.index('accept')
-        fail_msg: "policies do not precede trusted accept: {{ firewalld_nft_trusted.results | map(attribute='stdout') | list }}"
+          - "'ip6 saddr fd89::/64' in firewalld_nft_trusted.results[2].stdout"
+          - "'ip6 saddr fd89::/64' in firewalld_nft_trusted.results[3].stdout"
+          - "'ip6 saddr fd89::/64' in firewalld_nft_trusted.results[4].stdout"
+          - "'ip6 saddr fd89::/64' in firewalld_nft_trusted.results[5].stdout"
+        fail_msg: "policies do not precede trusted accept or lack IPv6 rules: {{ firewalld_nft_trusted.results | map(attribute='stdout') | list }}"
       when: "'debian' not in group_names"
 
     - name: Read firewalld policy dispatch nftables chains (Debian)
@@ -417,6 +447,9 @@
           - >-
             firewalld_nft_debian.results[0].stdout.index('ip saddr 10.89.10.0/24 jump filter_IN_policy_plex-host')
             < firewalld_nft_debian.results[0].stdout.index('ip saddr 10.89.10.0/24 accept')
+          - >-
+            firewalld_nft_debian.results[0].stdout.index('ip6 saddr fd89::/64 jump filter_IN_policy_plex-host')
+            < firewalld_nft_debian.results[0].stdout.index('ip6 saddr fd89::/64 accept')
           - "'filter_FWD_policy_plex-egress' in firewalld_nft_debian.results[1].stdout"
           - >-
             firewalld_nft_debian.results[1].stdout.index('filter_FWD_policy_plex-egress')

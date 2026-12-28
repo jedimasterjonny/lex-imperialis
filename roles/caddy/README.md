@@ -105,9 +105,24 @@ read-only (`ReadOnly=true`) with a `noexec,nosuid,nodev` tmpfs on `/tmp`
 `caddy_publish_ports` lists the quadlet `PublishPort=` mappings (default
 `["80:80", "443:443", "443:443/udp"]`). Because `PublishPort` forwards via
 netavark DNAT and bypasses firewalld zone port rules, override it with an
-explicit host address and protocol (such as `<ip>:443:443/tcp`) when scoping
-exposure to one interface or closing unused ports. `caddy.network` pins
-`Subnet=10.89.0.0/24` so host `firewalld_policies` can isolate it.
+explicit host address and protocol (such as `<ip>:443:443/tcp` or
+`[<ipv6>]:443:443/tcp`) when scoping exposure to one interface or closing unused
+ports. `caddy.network` pins `Subnet=10.89.0.0/24` so host `firewalld_policies`
+can isolate it.
+
+`caddy_network_ipv6_subnet` (default `""`) optionally adds `IPv6=true` and a
+second `Subnet=` to `caddy.network`. It is opt-in because enabling IPv6 on a
+podman bridge causes netavark to set `net.ipv6.conf.all.forwarding=1`, which
+suppresses SLAAC Router Advertisements on LAN hosts unless `accept_ra=2` is
+configured. When any `caddy_publish_ports` entry carries a bracketed IPv6 host
+address, the role fails closed before modifying `caddy.container` or restarting
+caddy if `caddy_network_ipv6_subnet` is empty or if an already-created `caddy`
+podman network on disk has `ipv6_enabled: false`. Because quadlet runs
+`podman network create --ignore`, migrating an already-provisioned host from
+IPv4-only to dual-stack requires removing the old network once after the updated
+`caddy.network` quadlet lands (`systemctl stop caddy-network.service && podman
+network rm caddy && systemctl daemon-reload`), then re-applying the play (or
+rebooting) to recreate the network dual-stack and start dependent units.
 
 The Caddyfile sets `admin off` globally — config updates always recreate the
 container (to re-apply the `:ro,Z` SELinux relabel), so port `2019` is never

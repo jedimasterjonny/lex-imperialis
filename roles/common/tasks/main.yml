@@ -581,6 +581,10 @@
   when: "'container' not in (ansible_facts['virtualization_tech_guest'] | default([]))"
   become: true
 
+- name: Resolve Hetzner static IPv6 configuration from IMDS
+  ansible.builtin.include_tasks: hetzner_ipv6.yml
+  when: common_hetzner_ipv6 | bool
+
 # network-online means the IPv4 address is configured. NetworkManager marks a
 # DHCP connection activated as soon as either family is up, and IPv6 link-local
 # wins by a second, so network-online.target — which every quadlet waits on — is
@@ -621,20 +625,20 @@
   changed_when: false
   check_mode: false
   when:
-    - common_online_requires_ipv4
+    - (common_online_requires_ipv4 | bool) or (common_hetzner_ipv6 | bool)
     - common_nm_running.rc == 0
     - common_nm_running.stdout == 'running'
 
-# The module carries may-fail only alongside an ipv4.method, so the method is
-# read and handed back unchanged — a static host must not be flipped to DHCP —
-# and the type is read so a default route on anything but ethernet skips rather
-# than being told it is.
-- name: Read that connection's type and IPv4 method
+# The module carries may-fail only alongside an ipv4.method, so the method and
+# existing may-fail are read and handed back unchanged when not overridden — a
+# static host must not be flipped to DHCP — and the type is read so a default
+# route on anything but ethernet skips rather than being told it is.
+- name: Read that connection's type and IPv4 settings
   ansible.builtin.command:
     argv:
       - nmcli
       - --get-values
-      - connection.type,ipv4.method
+      - connection.type,ipv4.method,ipv4.may-fail
       - connection
       - show
       - "{{ common_default_connection.stdout }}"
@@ -644,17 +648,26 @@
   when: common_default_connection.stdout | default('') | length > 0
 
 # Modifies the saved profile only; the live connection is left as it is, and the
-# setting takes effect at the next activation, which is the next boot.
-- name: Hold network-online until the default connection has its IPv4 address
+# settings take effect at the next activation, which is the next boot. Static
+# IPv6 (when common_hetzner_ipv6 is true) is merged into this single nmcli task
+# because community.general.nmcli defaults may_fail4 to true — a second task
+# touching the same profile would silently flip ipv4.may-fail back to yes.
+# ipv6.may-fail stays at NM's default (yes) so IPv6 errors never block IPv4/wg0.
+- name: Configure the default NetworkManager connection
   community.general.nmcli:
     conn_name: "{{ common_default_connection.stdout }}"
     type: ethernet
     method4: "{{ common_default_connection_settings.stdout_lines[1] }}"
-    may_fail4: false
+    may_fail4: "{{ false if (common_online_requires_ipv4 | bool) else (common_default_connection_settings.stdout_lines[2] == 'yes') }}"
+    method6: "{{ 'manual' if (common_hetzner_ipv6 | bool) else omit }}"
+    ip6: "{{ [common_hetzner_ipv6_address] if (common_hetzner_ipv6 | bool) else omit }}"
+    gw6: "{{ common_hetzner_ipv6_gateway if (common_hetzner_ipv6 | bool) else omit }}"
     state: present
   become: true
+  no_log: "{{ common_hetzner_ipv6 | bool }}"
   when:
     - common_default_connection_settings.stdout_lines is defined
+    - common_default_connection_settings.stdout_lines | length >= 3
     - common_default_connection_settings.stdout_lines[0] == '802-3-ethernet'
 
 # Gated on the directory, as podman's drop-in is: creating it here would read to
