@@ -18,8 +18,12 @@ ExecStart={{ dev_claude_bin }} remote-control
 # floods the journal. StandardError defaults to inheriting stdout, so pin it.
 StandardOutput=null
 StandardError=journal
+# Exponential backoff bounds sustained crash-loops such as expired OAuth
+# awaiting /login, while StartLimitIntervalSec=0 still recovers unattended.
 Restart=always
 RestartSec=30
+RestartSteps=5
+RestartMaxDelaySec=15min
 
 [Install]
 WantedBy=default.target

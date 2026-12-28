@@ -158,8 +158,9 @@ manager runs without a login session, installs each unit under
 `~/.config/systemd/user/`, and sets `Environment=PATH=` to include `~/.local/bin`
 and `~/.bun/bin` ahead of the system directories so remote sessions resolve
 user-installed tools and `bun`. `claude-remote-control.service` has
-`Restart=always` with no start-limit, which recovers it after the ~10-minute
-network-outage timeout.
+`Restart=always` with no start-limit and exponential backoff (`RestartSec=30` to
+`15min` over 5 steps): it recovers on its own after a ~10-minute network-outage
+timeout or `/login`, without flooding the journal when credentials expire.
 
 Claude's unit sends stdout to `/dev/null`: the redrawn status display floods the
 journal and exposes the session links to anyone who can read it. Runtime notices
