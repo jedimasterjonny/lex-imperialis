@@ -56,6 +56,9 @@
     r2_pull_dest: /home/jonny/backups/exactis
     r2_pull_access_key_id: "{{ r2_librarium_readonly_access_key_id }}"
     r2_pull_secret_access_key: "{{ r2_librarium_readonly_secret_access_key }}"
+    # Silence denied-packet kernel logging on the workstation so routine LAN
+    # traffic does not evict dmesg history.
+    firewalld_log_denied: "off"
     # Close node_exporter (now source-scoped to auspex below) and the retired
     # ad-hoc dev-server ports globally.
     firewalld_disabled_ports:
