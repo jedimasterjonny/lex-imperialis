@@ -3,7 +3,8 @@ name: lexmechanic
 description: >-
   Read-only health sweep of the whole lex-imperialis estate (the "wander"). It
   fans out one read-only agent per fleet host to read journals, kernel logs,
-  every container's logs, caddy, storage, SMART, SELinux, timers and arbites.
+  every container's logs, caddy, storage, SMART, SELinux/AppArmor, timers and
+  arbites.
   Meanwhile the main session reads Prometheus history, UniFi state and its event
   log, the NAS, GitHub (`lex-imperialis` and `exactis`), GCP across the org and
   three projects, and the public sites. It then checks the headline claims
@@ -133,7 +134,9 @@ Standing benign patterns to pass to every agent, together with whatever the
 baseline adds:
 
 - the schedule's reboot and backup windows;
-- every target blipping around the Saturday UniFi update rows;
+- brief blips across targets during the Saturday UniFi update rows (only while
+  the update lasts — prolonged post-blip failures such as wedged container DNS
+  are not benign);
 - the i915 `intel_bios.c:2813` WARN at every Beelink boot (a VBT firmware quirk);
 - aardvark-dns "Transaction … is destructive" / exit 125 units at shutdown;
 - btrfs "qgroup marked inconsistent" at snapper snapshots;
@@ -308,16 +311,21 @@ printed in London time. Routine `tofu-plan`, `tofu-apply`, `github-action-*`,
 
 - **The sites:** the targets of the first `http_2xx` group in
   `playbooks/auspex.yml` (the second is solar's services). For each, read the
-  status, `cf-cache-status` and HSTS from `curl -s -i <url>` filtered with
-  `grep -iE '^(HTTP/|cf-cache-status|strict-transport-security)'`. Add a
-  cache-buster to prove the origin answers (`DYNAMIC`).
+  status, `cf-cache-status`, HSTS and any `X-Pingback` header from
+  `curl -s -i <url>` filtered with
+  `grep -iE '^(HTTP/|cf-cache-status|strict-transport-security|x-pingback)'`.
+  Add a cache-buster to prove the origin answers (`DYNAMIC`) and keeps
+  `X-Pingback` suppressed on WordPress even while the edge WAF blocks the
+  enumeration paths below.
 - **WordPress only:** check user enumeration stays closed:
-  `/wp-json/wp/v2/users` and `/?rest_route=/wp/v2/users` answer 404, and
-  `/?author=1` redirects home. Print only
+  `/wp-json/wp/v2/users` and `/?rest_route=/wp/v2/users` answer `403` (edge WAF
+  block) or `404` (origin hardening), and `/?author=1` answers `403` or
+  redirects home. Print only
   `curl -s -i <url> | grep -iE '^(HTTP/|location|x-pingback)'`, and flag any
-  `X-Pingback` header. XML-RPC stays on for Jetpack by design, so
-  `xmlrpc.php` answering is not a finding. Never attempt a login. If the
-  harness refuses these GETs, record "not checked".
+  `200`, any redirect to an author URL, or any `X-Pingback` header. XML-RPC
+  stays on for Jetpack by design, so `xmlrpc.php` answering is not a finding.
+  Never attempt a login. If the harness refuses these GETs, record "not
+  checked".
 - **Hetzner:** `curl -s` `status.hetzner.com` for incidents that overlap anything
   odd on rogue-trader. A flapping probe on the storage-box gateway while
   rogue-trader's own scrapes stay up points at Hetzner's resolvers, not the
