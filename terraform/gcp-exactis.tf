@@ -46,6 +46,8 @@ locals {
     "iap.googleapis.com",
     "cloudscheduler.googleapis.com",
     "monitoring.googleapis.com",
+    # Required for read-only posture checks (`gcloud org-policies list --project=...`).
+    "orgpolicy.googleapis.com",
   ]
 
   exactis_app_secrets = [

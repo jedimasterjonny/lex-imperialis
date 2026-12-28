@@ -23,6 +23,8 @@ locals {
     "cloudresourcemanager.googleapis.com",
     "cloudbilling.googleapis.com",
     "storage.googleapis.com",
+    # Required for read-only posture checks (`gcloud org-policies list --project=...`).
+    "orgpolicy.googleapis.com",
   ]
   github_repo            = "jedimasterjonny/lex-imperialis"
   github_owner_id        = "46541898"
