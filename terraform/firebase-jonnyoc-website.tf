@@ -79,9 +79,9 @@ resource "google_project" "website" {
     "firebase-core" = "disabled"
   }
 
-  # The org enforced skipDefaultNetworkCreation; keep the project network-free so
-  # a rebuild matches. auto_create_network is a create-time-only field.
-  auto_create_network = false
+  # Rely on the org-enforced compute.skipDefaultNetworkCreation constraint instead
+  # of auto_create_network = false, which enables compute.googleapis.com on create
+  # to delete the default VPC and leaves it enabled.
 
   # Belt-and-braces against accidental teardown of the one retained project:
   # deletion_policy blocks the delete API call, prevent_destroy blocks the plan.
