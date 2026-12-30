@@ -124,8 +124,7 @@ resource "google_project" "exactis" {
   org_id          = "983523067919"
   billing_account = "016014-E934D1-BF77DC"
 
-  auto_create_network = false
-  deletion_policy     = "PREVENT"
+  deletion_policy = "PREVENT"
 
   lifecycle {
     prevent_destroy = true

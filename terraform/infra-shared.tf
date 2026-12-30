@@ -48,8 +48,6 @@ resource "google_project" "infra_shared" {
   org_id          = "983523067919"
   billing_account = "016014-E934D1-BF77DC"
 
-  auto_create_network = false
-
   # Hosts the WIF pool + CI SAs the whole keyless pipeline depends on, and
   # tofu-apply can't recreate it (no project-create). Belt-and-braces against
   # accidental or auto-apply teardown: deletion_policy = "PREVENT" blocks the
