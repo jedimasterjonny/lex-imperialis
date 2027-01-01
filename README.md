@@ -37,13 +37,13 @@ This has a side effect I never considered before I began: a repo that describes 
 
 Tumbleweed on the Beelinks, MicroOS on the VPS, DSM on the NAS, Raspberry Pi OS on the Pi — whose fan needs an RP1 PWM driver openSUSE's aarch64 kernel lacks. Workloads are rootful podman quadlets.
 
-Backends publish no host port at all: they sit on caddy's network and drop a snippet into `/etc/caddy/sites/`. A DNS-01 wildcard issues their certs, so an internal service gets TLS without ever facing the internet. plex is the exception — isolated on its own container network with its service port published for LAN clients, and still fronted by caddy for TLS. Container state is a named volume, never a host bind mount.
+Backends publish no host port at all: they are fronted by caddy and sit on its network. DNS-01 issues their certs, under a wildcard for the fleet's subdomains, so an internal service gets TLS without ever facing the internet. plex and Uptime Kuma are the exceptions — each isolated on its own container network with its service port published on the LAN, and still fronted by caddy for TLS. Container state is a named volume, never a host bind mount.
 
 `solar` runs the media stack — prowlarr, flaresolverr, sonarr, radarr, lidarr, beets, recyclarr, plex, tautulli, transmission — with media over NFSv4 from the NAS. All but beets, plex, recyclarr and tautulli are netns-confined to the wireguard container: the tunnel drops and their network drops with it.
 
 `rogue-trader` serves the public WordPress site behind the same caddy role and joins the fleet over WireGuard, which carries its scrape and its backup. Its root is read-only: packages come from the `packer/` image, not its play.
 
-`auspex` runs Prometheus to scrape the fleet, blackbox_exporter probes the public sites, and Alertmanager sends what fires. Grafana runs on `solar`, pointed at `auspex`. node_exporter runs on every host but the NAS, and cadvisor on the workload hosts. unpoller polls the UniFi controller, since the network hardware runs no exporter of its own. Liveness is a blackbox probe over the network; a container's own healthcheck exists only to restart it when stuck, and anything that must not be killed mid-flight carries none at all.
+`auspex` runs Prometheus to scrape the fleet, blackbox_exporter probes internal and public endpoints, and Alertmanager sends what fires. Uptime Kuma keeps a status page beside them; Grafana runs on `solar`, pointed at `auspex`. node_exporter runs on every host but the NAS, and cadvisor on the workload hosts. unpoller polls the UniFi controller, since the network hardware runs no exporter of its own. Liveness is a blackbox probe over the network; a container's own healthcheck exists only to restart it when stuck, and anything that must not be killed mid-flight carries none at all.
 
 Updates run unattended and staggered: `solar` Monday as the canary, `auspex` Tuesday, the VPS midweek, `scholam` last, so one bad update cannot brick the fleet in a single night. One timer per host, with the distribution's own update timers masked, and every run writes its outcome as a metric so a silent failure alerts.
 
@@ -128,9 +128,9 @@ flowchart TD
 ## Layout
 
 - `roles/` — where the work is. Each ships a README covering its variables and contracts.
-- `playbooks/` — one play per host, and the play is that host's spec: its `roles:` and `vars:` are the whole story. `site.yml` is the fleet in one run.
+- `playbooks/` — one play per host, and the play is that host's spec: its roles and vars are the whole story. `site.yml` is the fleet in one run; `container-refresh.yml` swaps bumped container images in place.
 - `inventory/` — `hosts.yml` declares the fleet; `group_vars/all/` holds the shared vars and the vault.
-- `terraform/` — OpenTofu for the cloud edge: Cloudflare zones, the Hetzner firewall, the GCP projects behind the site and keyless CI. State in GCS, applied on merge.
+- `terraform/` — OpenTofu for the cloud edge: Cloudflare zones, the Hetzner firewall and the GCP projects behind the site, keyless CI and other workloads. State in GCS, applied on merge.
 - `jonnyoc-site/` — Hugo source for the personal site, built and deployed to Firebase Hosting by CI.
 - `packer/` — a two-stage build for an openSUSE MicroOS image for the VPS, since Hetzner ships none.
 
@@ -138,13 +138,13 @@ flowchart TD
 
 `make check PLAY=<host>` dry-runs a host (`--check --diff`); `make apply PLAY=<host>` is the real thing. `PLAY=site` is the fleet in one run, `scholam` last so a run never restarts its own timer mid-apply. Both decrypt the vault from `.vault_pass`; tasks that render secrets set `no_log`, so `--diff` stays clean. Check mode is best-effort — an unguarded `command` is skipped, not run, so a dry run under-reports what an apply would change.
 
-The standing exception is `arbites`: a root timer on `scholam` that pulls `origin/main` every 15 minutes and, when it has advanced, applies `site.yml` — so a merged change reaches the fleet with no manual apply. `touch /var/lib/arbites/pause` holds it; `systemctl disable --now arbites.timer` stops it.
+The standing exception is `arbites`: a systemd timer on `scholam` that pulls `origin/main` every 15 minutes and reconciles whenever it has advanced — so a merged change reaches the fleet with no manual apply. `touch /var/lib/arbites/pause` holds it; `systemctl disable --now arbites.timer` stops it.
 
 ## Testing
 
 Molecule, three tiers — two free, one billed:
 
-- `default` — incus container on Tumbleweed. `make test ROLE=<role>`
+- `default` — incus containers on Tumbleweed, Debian or both. `make test ROLE=<role>`
 - `libvirt` — full-boot VM, where a container can't exercise the role. `make test-vm ROLE=<role>`
 - `hetzner` — the VM tier's CI form on a real Hetzner VM, since Hetzner cannot nest KVM. `make test-hetzner ROLE=<role>`
 
@@ -154,30 +154,33 @@ Every role ships a container or VM scenario — a VM scenario implies a Hetzner 
 
 GitHub Actions workflows:
 
-- `lint` — the pre-commit set on every PR and every push to `main`, plus a gitleaks scan of the checked-out commit.
-- `molecule` — the role tests. A discover job diffs the PR: a changed role runs whichever tiers it ships along with any role that consumes it through `include_role`, a change outside `roles/` is exercised through the `motd` harness, and a docs-only change runs nothing.
-- `terraform` — `tofu plan` on a PR, applied to live cloud infrastructure on merge.
+- `lint` — the pre-commit set on every PR and every push to `main`, plus a gitleaks scan of the commit history.
+- `molecule` — the role tests. A discover job diffs the PR: a changed role runs whichever tiers it ships along with any role that consumes it through `include_role`, and a shared fleet or toolchain change is exercised through the `motd` harness.
+- `terraform` — `tofu plan` on a PR, applied to live cloud infrastructure on merge unless destructive, plus a weekly drift check.
 - `firebase` — the Hugo site: built on a PR, deployed to the live channel on merge.
+- `hugo-gosum-autofix` — completes `go.sum` on Renovate's Hugo theme bumps, amending the PR via `lexographer`.
+- `claude-review` — advisory Claude Code review on PRs carrying the `review` label.
 
 Actions are pinned by commit SHA. No workflow holds a vault password: the Hetzner and Cloudflare tokens CI needs are secrets of their own, so the in-repo vault stays operator-only. GCP, and the terraform state bucket, authenticate keylessly through Workload Identity Federation.
 
 ## Secrets
 
-Everything lives in one `ansible-vault` file, `inventory/group_vars/all/vault.yml` — encrypted whole, one vault id, no inline `!vault` strings. Vault variables are scoped by host and purpose, and mapped onto a role's generic variable in the play's `vars:`; one named identically to a role's default is picked up from `group_vars/all` with no wiring at all.
+Every secret in git lives in one `ansible-vault` file, `inventory/group_vars/all/vault.yml` — encrypted whole, one vault id, no inline `!vault` strings. Vault variables are scoped by host and purpose, and mapped onto a role's generic variable in the play's `vars:`; one named identically to a role's default is picked up from `group_vars/all` with no wiring at all.
 
 OpenTofu cannot read a vault, so its provider tokens are sourced through `bin/vault-var.sh` into `TF_VAR_` at run time.
 
-On a host, a secret is rendered into a 0600 `EnvironmentFile` that the quadlet references rather than into the world-readable unit, and the task that writes it sets `no_log`.
+On a host, a secret is rendered into a 0600 `EnvironmentFile` or standalone file rather than into a world-readable unit, and the task that writes it sets `no_log`.
 
 ## Bootstrap and recovery
 
-Three one-shot entry points in `bootstrap/` — idempotent, apart from `rogue-trader.yml`'s rebuild path, which re-images the disk every run:
+Three one-shot entry points in `bootstrap/` — idempotent, apart from `rogue-trader.yml`'s rebuild path, which re-images the disk every run — plus a first-boot seed for the Pi:
 
 - `host.sh` — run as root on a fresh Tumbleweed install, before the host joins the inventory. Installs sshd and the key-only `ansible` account `scholam` connects as; everything past "Ansible can log in and escalate" belongs to the `common` role.
 - `incus.yml` — sets up the molecule runner, the one host molecule cannot provision for itself.
 - `rogue-trader.yml` — creates the Hetzner VM from the MicroOS snapshot `packer/` builds, or re-images the existing one in place; Ignition gives it the `ansible` account at first boot, and its play does the rest.
+- `auspex-user-data.yaml` — cloud-init seed dropped onto the Pi's boot partition; gives `auspex` the same account and sshd on first boot.
 
-Recovery walks the same path: re-bootstrap the host, run its play to rebuild everything declarative, then restore its podman volumes from the restic repository on the NAS. `docs/disaster-recovery.md` covers it host by host, along with what the backup does and does not hold; `docs/backups.md` is the backup architecture in full.
+Recovery walks the same path: re-bootstrap the host, run its play to rebuild everything declarative, then restore its state from the restic repositories on the NAS. `docs/disaster-recovery.md` covers it host by host, along with what the backup does and does not hold; `docs/backups.md` is the backup architecture in full.
 
 ## Open source
 
